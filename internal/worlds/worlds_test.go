@@ -512,6 +512,70 @@ func TestStartedLoadingStopsAcceptingTheContext(t *testing.T) {
 	}
 }
 
+func TestSameDocumentNavigationKeepsTheWorld(t *testing.T) {
+	r, s, fake, _ := setup(t, cdp.ModeStandard)
+	w, err := r.Isolated(ctxT(t), s, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := string(w.FrameID)
+	stopped := s.Listen("Page.frameStoppedLoading")
+	defer stopped.Close()
+	// emit sends events and returns once the session has handled them all.
+	emit := func(events ...map[string]any) {
+		t.Helper()
+		for _, ev := range events {
+			if err := fake.Emit("S1", ev["method"].(string), ev["params"]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := fake.Emit("S1", "Page.frameStoppedLoading", map[string]any{"frameId": frame}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-stopped.C():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the events were not handled")
+		}
+	}
+	ev := func(method string, params map[string]any) map[string]any {
+		return map[string]any{"method": method, "params": params}
+	}
+	started := func(typ string) map[string]any {
+		return ev("Page.frameStartedNavigating", map[string]any{"frameId": frame, "url": "https://a.test/", "loaderId": "L1", "navigationType": typ})
+	}
+	loading := ev("Page.frameStartedLoading", map[string]any{"frameId": frame})
+	within := ev("Page.navigatedWithinDocument", map[string]any{"frameId": frame, "url": "https://a.test/#x", "navigationType": "fragment"})
+
+	// What Chrome sends for history.back() within the document, then for
+	// history.pushState and a fragment change, which report no start.
+	emit(started("historySameDocument"), loading, within)
+	emit(loading, within)
+	emit(started("sameDocument"), loading, within)
+	if !r.IsOurContext(s, w.ContextID) || r.Len(s) != 1 {
+		t.Fatalf("a same-document navigation dropped the world: ours=%v, %d worlds", r.IsOurContext(s, w.ContextID), r.Len(s))
+	}
+	if w2, err := r.Isolated(ctxT(t), s, ""); err != nil || w2 != w {
+		t.Errorf("after same-document navigations = %+v, %v", w2, err)
+	}
+	if n := len(requests(fake, "Page.createIsolatedWorld")); n != 1 {
+		t.Errorf("%d world creations, want 1", n)
+	}
+
+	// A cross-document navigation still stops accepting the context as
+	// soon as it starts.
+	for _, typ := range []string{"differentDocument", "reload", "historyDifferentDocument"} {
+		cur, err := r.Isolated(ctxT(t), s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		emit(started(typ))
+		if r.IsOurContext(s, cur.ContextID) || r.Len(s) != 0 {
+			t.Errorf("%s navigation start kept context %d", typ, cur.ContextID)
+		}
+	}
+}
+
 func TestBindingsOnlyFollowFramesThatHadAWorld(t *testing.T) {
 	r, s, fake, _ := setup(t, cdp.ModeStandard)
 	ctx := ctxT(t)

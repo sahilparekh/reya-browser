@@ -4,9 +4,9 @@
 // Each browser connection gets one Registry with a world name that is random
 // per session (10–16 lowercase letters), so pages cannot look for a fixed
 // name. Worlds are created lazily, per frame, with Page.createIsolatedWorld,
-// and cached with a generation counter: a navigation or detach of the frame
-// drops the entry, and a world whose creation raced with a navigation is not
-// kept.
+// and cached with a generation counter: a cross-document navigation or a
+// detach of the frame drops the entry (a same-document navigation keeps it),
+// and a world whose creation raced with a navigation is not kept.
 //
 // Scripts run through a handle to the world's global object
 // (Runtime.callFunctionOn with an objectId) rather than through a numeric
@@ -35,6 +35,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
@@ -100,6 +101,13 @@ type Registry struct {
 	changed  chan struct{} // closed and replaced whenever the cache changes
 	done     chan struct{}
 	wg       sync.WaitGroup
+
+	// navStarts is set once the browser has sent Page.frameStartedNavigating,
+	// which tells same-document navigations apart. From then on
+	// Page.frameStartedLoading, which Chrome also sends for same-document
+	// navigations (history.pushState, fragment changes), no longer drops
+	// worlds.
+	navStarts atomic.Bool
 }
 
 type sessionState struct {
@@ -219,8 +227,24 @@ func (r *Registry) state(s *cdp.Session) *sessionState {
 		// A navigation that is about to replace the document: stop
 		// accepting the world's context id now rather than when the new
 		// document commits (a renderer swap can reuse ids before
-		// Page.frameNavigated arrives).
+		// Page.frameNavigated arrives). Same-document navigations keep
+		// the document, and with it the world.
+		s.OnEvent(page.FrameStartedNavigating.Method, func(ev cdp.Event) {
+			r.navStarts.Store(true)
+			var p page.EventFrameStartedNavigating
+			if jsonv2.Unmarshal(ev.Params, &p, jsonv2.AllowInvalidUTF8(true)) == nil && !sameDocument(p.NavigationType) {
+				r.invalidate(st, p.FrameID, invalidateLoading)
+			}
+		}),
+		// Browsers older than Page.frameStartedNavigating only announce a
+		// load. Chrome sends this for same-document navigations too, so
+		// it is used only until the browser has shown it reports
+		// navigation starts (each cross-document navigation reports its
+		// start before its load).
 		s.OnEvent(page.FrameStartedLoading.Method, func(ev cdp.Event) {
+			if r.navStarts.Load() {
+				return
+			}
 			var p page.EventFrameStartedLoading
 			if jsonv2.Unmarshal(ev.Params, &p, jsonv2.AllowInvalidUTF8(true)) == nil {
 				r.invalidate(st, p.FrameID, invalidateLoading)
@@ -275,6 +299,12 @@ func (r *Registry) state(s *cdp.Session) *sessionState {
 		}
 	}()
 	return st
+}
+
+// sameDocument reports whether a navigation of type t keeps the document.
+func sameDocument(t page.FrameStartedNavigatingNavigationType) bool {
+	return t == page.FrameStartedNavigatingNavigationTypeSameDocument ||
+		t == page.FrameStartedNavigatingNavigationTypeHistorySameDocument
 }
 
 type invalidation int

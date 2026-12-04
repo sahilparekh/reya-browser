@@ -274,24 +274,84 @@ func TestChromeWorldSurvivesSameDocumentNavigation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	creates := func() int {
+		n := 0
+		for _, e := range env.b.Conn().Audit().Entries() {
+			if e.Method == "Page.createIsolatedWorld" && e.SessionID == string(s.ID()) && e.Verdict != cdp.VerdictDenied {
+				n++
+			}
+		}
+		return n
+	}
+	before := creates()
+	within := s.ListenBuffered(page.NavigatedWithinDocument.Method, 64)
+	defer within.Close()
+	// settled waits until the session has handled every event up to the
+	// same-document navigation to url (any url if empty), so that a world
+	// dropped by one of them is seen here rather than some time later.
+	settled := func(i int, url string) {
+		t.Helper()
+		for {
+			select {
+			case ev, ok := <-within.C():
+				if !ok {
+					t.Fatalf("navigation %d: the event stream ended: %v", i, within.Err())
+				}
+				var p page.EventNavigatedWithinDocument
+				if err := json.Unmarshal(ev, &p); err != nil {
+					t.Fatal(err)
+				}
+				if url == "" || p.URL == url {
+					return
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("navigation %d: no same-document navigation to %q reported", i, url)
+			}
+		}
+	}
+	check := func(i int) {
+		t.Helper()
+		if !env.reg.IsOurContext(s, w.ContextID) || env.reg.Len(s) != 1 {
+			t.Fatalf("navigation %d dropped the world: ours=%v, %d worlds", i, env.reg.IsOurContext(s, w.ContextID), env.reg.Len(s))
+		}
+		w2, err := env.reg.Isolated(ctxT(t), s, "")
+		if err != nil {
+			t.Fatalf("navigation %d: %v", i, err)
+		}
+		if w2 != w {
+			t.Errorf("same-document navigation %d changed the world: %+v -> %+v", i, w, w2)
+		}
+	}
+	var hrefs []string
 	for i := range 10 {
 		var href string
 		env.value(t, s, fmt.Sprintf(`function () {
 			if (%d %% 2) { location.hash = 'h%d' } else { history.pushState(null, '', '?s=%d') }
 			return location.href
 		}`, i, i, i), &href)
-		w2, err := env.reg.Isolated(ctxT(t), s, "")
-		if err != nil {
-			t.Fatalf("navigation %d: %v", i, err)
-		}
-		if w2.ContextID != w.ContextID {
-			t.Errorf("same-document navigation %d changed the world: %d -> %d", i, w.ContextID, w2.ContextID)
-		}
+		settled(i, href)
+		check(i)
 		var now string
 		env.value(t, s, `function () { return location.href }`, &now)
 		if now != href || env.reg.Len(s) != 1 {
 			t.Errorf("navigation %d: href %q, want %q; %d worlds", i, now, href, env.reg.Len(s))
 		}
+		hrefs = append(hrefs, href)
+	}
+	// Going back within the document is a browser-side navigation, which
+	// Chrome reports as starting.
+	for i := 10; i < 13; i++ {
+		env.value(t, s, `function () { history.back(); return 1 }`, nil)
+		settled(i, "")
+		check(i)
+		var now string
+		env.value(t, s, `function () { return location.href }`, &now)
+		if want := hrefs[len(hrefs)-1-(i-9)]; now != want {
+			t.Errorf("back %d: href %q, want %q", i, now, want)
+		}
+	}
+	if n := creates() - before; n != 0 {
+		t.Errorf("%d isolated worlds created after same-document navigations, want 0", n)
 	}
 }
 
