@@ -1,0 +1,71 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/tools"
+)
+
+// A call cancelled while its browser is being found is reported as cancelled, not as the
+// failure the cancellation caused on the way.
+func TestCancelledDuringDiscoveryIsReportedAsCancelled(t *testing.T) {
+	started := make(chan struct{})
+	_, a, _ := reviewService(t, func(o *runtime.Options) {
+		o.Resolve = func(ctx context.Context, _ string) (browser.Binary, error) {
+			close(started)
+			<-ctx.Done()
+			return browser.Binary{}, action.New("BROWSER_NOT_FOUND", "no browser was found", "Install Chrome.")
+		}
+	})
+	reg, err := a.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(WithCaller(context.Background(), session.Caller{Owner: "review:a"}))
+	go func() {
+		<-started
+		cancel()
+	}()
+	done := make(chan *tools.Result, 1)
+	go func() {
+		done <- reg.Invoke(ctx, &tools.Call{Tool: "open", Args: json.RawMessage(`{"url":"https://app.test/"}`), Owner: "review:a"})
+	}()
+	select {
+	case r := <-done:
+		if r.Error == nil || r.Error.Code != action.CodeCancelled {
+			t.Fatalf("result = %+v", r.Error)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the call did not end")
+	}
+}
+
+// finish turns any failure of a call whose context was cancelled into CANCELLED, and leaves a
+// completed action alone.
+func TestFinishReportsCancellation(t *testing.T) {
+	_, a, _ := reviewService(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r, _ := a.finish(ctx, &tools.Call{Tool: "click"}, nil, nil, action.New("ELEMENT_NOT_FOUND", "no element", "snapshot"))
+	if r.OK || r.Error == nil || r.Error.Code != action.CodeCancelled {
+		t.Errorf("error = %+v", r.Error)
+	}
+	r, _ = a.finish(ctx, &tools.Call{Tool: "click"}, &tools.Result{OK: true, Changed: true}, nil, nil)
+	if !r.OK || r.Error != nil {
+		t.Errorf("a completed action became %+v", r.Error)
+	}
+	// Deadlines are not cancellations.
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer dcancel()
+	r, _ = a.finish(dctx, &tools.Call{Tool: "wait"}, nil, nil, action.New("WAIT_TIMEOUT", "no match", "retry"))
+	if r.Error == nil || r.Error.Code != "WAIT_TIMEOUT" {
+		t.Errorf("deadline = %+v", r.Error)
+	}
+}

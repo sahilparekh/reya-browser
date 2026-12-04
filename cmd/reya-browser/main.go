@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 
+	"github.com/reya-ai/reya-browser/internal/cli"
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/tools"
 )
 
 // Set by the release build via -ldflags.
@@ -32,6 +34,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "help", "--help", "-h":
 		usage(stdout)
 		return 0
+	case "mcp":
+		return runMCP(args[1:], os.Stdin, stdout, stderr)
 	case "paths":
 		d, err := config.ResolveDirs()
 		if err != nil {
@@ -42,7 +46,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 			d.Data, d.ConfigFile(), d.Cache, d.Run, d.Logs)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "reya-browser: %q is not implemented yet (pre-alpha)\n", args[0])
+		if isVaultCommand(args) {
+			env, err := defaultVaultEnv(stderr)
+			if err != nil {
+				fmt.Fprintln(stderr, "reya-browser:", err)
+				return 1
+			}
+			return runVault(args, env, stdout, stderr)
+		}
+		if spec, ok := cli.Lookup(tools.Default(), args[0]); ok {
+			return runTool(spec, args[1:], os.Stdin, stdout, stderr)
+		}
+		fmt.Fprintf(stderr, "reya-browser: unknown command %q; run `reya-browser help`\n", args[0])
 		return 2
 	}
 }
@@ -51,11 +66,27 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `reya-browser: a lightweight, stealthy, multi-session browser for AI agents (pre-alpha)
 
 Usage:
-  reya-browser <command>
+  reya-browser <command> [arguments]
+  reya-browser <tool> [positional …] [--flag value …] [--json]
 
 Commands:
+  mcp       serve the browser tools over MCP on stdin/stdout
   version   print version information
   paths     print data, config, cache, run and log directories
+  secret add NAME --domains SITE   store a secret in the vault (prompts for the value)
+  secret remove NAME               delete a secret from the vault
   help      show this help
+
+Tools (reya-browser <tool> --help for flags):
+`)
+	for _, s := range tools.Default().All() {
+		if s.Planned {
+			continue
+		}
+		fmt.Fprintf(w, "  %-10s %s\n", s.Name, s.Description)
+	}
+	fmt.Fprint(w, `
+Without the background service each tool command runs its own browser session, which ends with
+the command: put several steps on one page into one batch call.
 `)
 }

@@ -78,6 +78,10 @@ type ToolSpec struct {
 	HumanOnly bool
 	// Stream marks a tool that may block for long and report progress while it runs.
 	Stream bool
+	// Planned marks a tool whose engine is not built yet. Its definition stays in the catalog, but
+	// a served registry (see [Registry.Bind]) leaves it out of tool lists and help; calling it by
+	// name returns NOT_IMPLEMENTED with a hint.
+	Planned bool
 	// CLI holds the command line mapping.
 	CLI CLI
 	// Examples has at least one example per `action` value (or one example if the tool has none).

@@ -11,7 +11,7 @@ import (
 
 // TestRenderSuccess checks the compact text form of a successful action.
 //
-// Test 10-ENV-01 (text rendering of the envelope).
+// Text rendering of the envelope.
 func TestRenderSuccess(t *testing.T) {
 	r := &Result{
 		OK: true, Session: "default", Tab: "t1", URL: "https://app.test/dashboard", Title: "Dashboard",
@@ -34,7 +34,7 @@ snapshot diff (31 refs):
 
 // TestRenderDataAndArtifacts checks tool-specific output in text mode.
 //
-// Test 10-ENV-01 (data, pre-rendered text and artifacts).
+// Data, pre-rendered text and artifacts.
 func TestRenderDataAndArtifacts(t *testing.T) {
 	r := &Result{
 		OK: true, Session: "default",
@@ -57,7 +57,7 @@ func TestRenderDataAndArtifacts(t *testing.T) {
 
 // TestNoticeCollapse checks that long notice lists collapse into a pointer to the event log.
 //
-// Test 10-ENV-01: an envelope with 12 notices renders 8 of them plus
+// An envelope with 12 notices renders 8 of them plus
 // "! +4 more notices — events({since:N})" where N is just before the first hidden one.
 func TestNoticeCollapse(t *testing.T) {
 	var notices []Notice
@@ -110,7 +110,7 @@ func TestNoticeCollapse(t *testing.T) {
 
 // TestRenderError checks the error form.
 //
-// Test 10-ENV-02: an error result is an error (MCP isError:true) and renders as
+// An error result is an error (MCP isError:true) and renders as
 // `error CODE: message — hint: …`.
 func TestRenderError(t *testing.T) {
 	r := ErrorResult(action.New("ELEMENT_COVERED", `@e7 is covered by @e31 "Accept cookies"`, "click @e31 first"))
@@ -142,7 +142,7 @@ func TestRenderError(t *testing.T) {
 
 // TestRenderJSON checks that JSON mode is the plain envelope.
 //
-// Tests 10-ENV-01 and 10-ENV-02 (JSON envelope for REST and --json).
+// JSON envelope for REST and --json.
 func TestRenderJSON(t *testing.T) {
 	r := ErrorResult(action.New("ELEMENT_COVERED", "covered", "click @e31 first"))
 	r.Session = "default"
@@ -165,7 +165,7 @@ func TestRenderJSON(t *testing.T) {
 
 // TestUnescapeHTML checks that only real <-style escapes are undone.
 //
-// Registry-side guard for 10-CTX-01 (compact tool list).
+// Registry-side guard (compact tool list).
 func TestUnescapeHTML(t *testing.T) {
 	in := `{"a":"<secret>X</secret> & \\u003c \n"}`
 	want := `{"a":"<secret>X</secret> & \\u003c \n"}`
@@ -180,7 +180,7 @@ func TestUnescapeHTML(t *testing.T) {
 
 // TestRenderBlocksCannotForgeLines checks multi-line bodies and single-line fields.
 //
-// Test 10-ENV-01 (page-controlled text cannot add envelope lines).
+// Page-controlled text cannot add envelope lines.
 func TestRenderBlocksCannotForgeLines(t *testing.T) {
 	r := &Result{
 		OK:       true,

@@ -28,10 +28,10 @@ var canonicalActions = map[string][]string{
 	"act":       {"press", "type", "hover", "scroll", "drag", "focus", "mouse"},
 	"tabs":      {"list", "switch", "new", "close", "follow"},
 	"dialog":    {"list", "accept", "dismiss", "choose"},
-	"downloads": {"list", "get"},
+	"downloads": {"list", "get", "wait"},
 	"network":   {"list", "get", "har", "stats", "clear", "route", "unroute", "routes"},
-	"session":   {"create", "list", "get", "close", "configure", "attach"},
-	"profile":   {"list", "create", "clone", "delete", "check", "export", "import"},
+	"session":   {"create", "list", "get", "close", "configure", "release", "renew"},
+	"profile":   {"list", "get", "create", "clone", "rename", "delete"},
 	"secret":    {"list", "describe", "request"},
 	"human":     {"wait", "resume", "status", "cancel", "login"},
 	"record":    {"start", "stop", "status", "log", "export", "save", "run", "patch", "show", "list", "delete"},
@@ -39,7 +39,7 @@ var canonicalActions = map[string][]string{
 
 // TestRegistryInvariants checks the invariants every registered tool must hold.
 //
-// Test 10-REG-01: names are unique and match ^[a-z]+$, descriptions are 1..200 chars, every
+// Names are unique and match ^[a-z]+$, descriptions are 1..200 chars, every
 // parameter (nested ones included) has a description, every object schema derived from a struct
 // has additionalProperties:false, and every `enum` tag value is listed in the schema.
 func TestRegistryInvariants(t *testing.T) {
@@ -148,7 +148,7 @@ func checkEnums(t *testing.T, tool string, typ reflect.Type, s *jsonschema.Schem
 
 // TestToolCount checks the size and order of the tool list.
 //
-// Test 10-REG-02: at most 25 tools are registered; at v0.1 exactly the 21 canonical tools, in order.
+// At most 25 tools are registered; at v0.1 exactly the 21 canonical tools, in order.
 func TestToolCount(t *testing.T) {
 	names := Default().Names()
 	if len(names) > MaxTools {
@@ -161,7 +161,7 @@ func TestToolCount(t *testing.T) {
 
 // TestCanonicalActions pins every `action` enum to the canonical surface.
 //
-// Test 10-REG-01 (action enums are part of the stable surface).
+// Action enums are part of the stable surface.
 func TestCanonicalActions(t *testing.T) {
 	for _, s := range All() {
 		want := canonicalActions[s.Name]
@@ -173,7 +173,7 @@ func TestCanonicalActions(t *testing.T) {
 
 // TestRegisterRejectsBadSpecs checks that a registry refuses specs that would break the invariants.
 //
-// Tests 10-REG-01 and 10-REG-02 (enforcement at registration time).
+// Enforcement at registration time.
 func TestRegisterRejectsBadSpecs(t *testing.T) {
 	type described struct {
 		A string `json:"a,omitempty" jsonschema:"An a"`
@@ -226,11 +226,13 @@ func TestRegisterRejectsBadSpecs(t *testing.T) {
 	}
 }
 
-// featureMap maps roadmap features to the tool, action or parameter that delivers them.
+// featureMap maps features to the tool, action or parameter that delivers them. Features whose
+// engine is not built yet (attaching to a running browser, cookie export and import, sign-in
+// checks without a browser, HTTP sign-in from the vault, proxies and fingerprint presets) are
+// left out until their parameters return to the schema.
 // Entries are "tool", "tool action" or "tool .param.path".
 var featureMap = map[string][]string{
 	"sessions create/list/get/close":            {"session create", "session list", "session get", "session close"},
-	"attach to a running Chrome":                {"session attach", "session .cdp_url"},
 	"headful or headless":                       {"session .headless"},
 	"named persistent profiles":                 {"profile create", "profile list", "profile delete", "profile clone"},
 	"ephemeral profile by default":              {"session .profile", "open .profile"},
@@ -247,18 +249,15 @@ var featureMap = map[string][]string{
 	"tabs list/switch/close/new":                {"tabs list", "tabs switch", "tabs close", "tabs new"},
 	"file upload":                               {"fill .value", "fill .fields"},
 	"downloads with completion events":          {"downloads list", "downloads get", "wait .for"},
-	"JS dialogs":                                {"dialog accept", "dialog dismiss", "session .dialog_policy"},
+	"JS dialogs":                                {"dialog accept", "dialog dismiss"},
 	"permission prompts":                        {"session .permissions", "dialog .kind"},
 	"network capture and query":                 {"network list", "network get", "network .filter.url", "network .filter.status"},
 	"HAR export":                                {"network har"},
 	"console logs and JS exceptions":            {"console .level"},
-	"secret placeholders":                       {"fill .fields", "act .text", "session .proxy"},
+	"secret placeholders":                       {"fill .fields", "act .text"},
 	"secret names only":                         {"secret list", "secret describe"},
 	"login for a human":                         {"human login", "human .until"},
 	"FedCM account chooser":                     {"dialog choose", "dialog .account"},
-	"profile check without Chrome":              {"profile check", "profile .domain"},
-	"cookie export (JSON, Netscape)":            {"profile export", "profile .format"},
-	"HTTP basic auth from the vault":            {"dialog .secret"},
 	"pause / resume / hands-off":                {"human wait", "human resume", "human cancel", "human status"},
 	"CAPTCHA hand-off":                          {"wait .for", "human wait"},
 	"secret request":                            {"secret request", "secret .purpose", "secret .domains"},
@@ -268,17 +267,16 @@ var featureMap = map[string][]string{
 	"request interception, asset blocking":      {"network route", "network unroute", "network routes", "session .block"},
 	"deterministic replay":                      {"record save", "record run", "record patch"},
 	"event stream":                              {"events .since", "events .wait_ms"},
-	"proxies per session":                       {"session .proxy"},
-	"fingerprint profiles, engine selection":    {"session .fingerprint", "session .engine"},
+	"engine selection":                          {"session .engine"},
 	"batching":                                  {"batch .steps"},
 	"token budgets":                             {"open .max_tokens", "snapshot .max_tokens", "read .max_tokens"},
 	"observation after an action":               {"click .observe", "fill .observe", "act .observe"},
 	"parallel sessions (session on every call)": {"open .session", "click .session", "events .session"},
 }
 
-// TestFeatureMap resolves every roadmap feature to an existing tool, action or parameter.
+// TestFeatureMap resolves every planned feature to an existing tool, action or parameter.
 //
-// Test 10-REG-03: every feature maps to an existing tool + action/param.
+// Every feature maps to an existing tool + action/param.
 func TestFeatureMap(t *testing.T) {
 	for feature, refs := range featureMap {
 		for _, ref := range refs {
@@ -311,7 +309,7 @@ func TestFeatureMap(t *testing.T) {
 
 // TestActionsHaveHandlersAndExamples runs every documented example through the registry.
 //
-// Test 10-REG-05: each `action` enum value has a handler (here the NOT_IMPLEMENTED stub, reached
+// Each `action` enum value has a handler (here the NOT_IMPLEMENTED stub, reached
 // after validation) and a CLI example; every example's JSON args are valid.
 func TestActionsHaveHandlersAndExamples(t *testing.T) {
 	ctx := context.Background()
@@ -356,7 +354,7 @@ func TestActionsHaveHandlersAndExamples(t *testing.T) {
 
 // TestToolListBudget measures the serialized tool list with the chars/4 token estimate.
 //
-// Registry-side guard for 10-CTX-01: the tools/list JSON must stay within 5,000 tokens.
+// Registry-side guard: the tools/list JSON must stay within 5,000 tokens.
 func TestToolListBudget(t *testing.T) {
 	const budget = 5000
 	b, err := Default().ToolsListJSON()
@@ -380,11 +378,31 @@ func TestToolListBudget(t *testing.T) {
 	if err := json.Unmarshal(b, &parsed); err != nil || len(parsed.Tools) != len(canonicalTools) {
 		t.Fatalf("tool list does not parse: %v (%d tools)", err, len(parsed.Tools))
 	}
+	// What a transport serves leaves out tools that are not built, and stays well inside the
+	// budget: real tokenizers count more than chars/4.
+	const served = 4500
+	r, err := Default().Bind(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := r.ToolsListJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("served tools/list: %d chars ≈ %d tokens (target %d)", len(sb), len(sb)/4, served)
+	if len(sb)/4 > served {
+		t.Errorf("the served tool list is %d tokens, target %d", len(sb)/4, served)
+	}
+	for _, tl := range r.MCPTools() {
+		if s, _ := r.Lookup(tl.Name); s.Planned {
+			t.Errorf("the served list includes %s, which is not built", tl.Name)
+		}
+	}
 }
 
 // TestAnnotations checks read-only classification used while a human is in control.
 //
-// Test 10-REG-01 (annotations).
+// Annotations.
 func TestAnnotations(t *testing.T) {
 	readOnly := []string{"snapshot", "wait", "screenshot", "read", "downloads", "console", "events"}
 	for _, s := range All() {
@@ -412,7 +430,7 @@ func TestAnnotations(t *testing.T) {
 
 // TestInvokeUnknownAndHumanOnly covers the registry's own error paths.
 //
-// Test 10-ENV-04 (UNKNOWN_TOOL, HUMAN_ONLY are agent-actionable errors).
+// UNKNOWN_TOOL, HUMAN_ONLY are agent-actionable errors.
 func TestInvokeUnknownAndHumanOnly(t *testing.T) {
 	ctx := context.Background()
 	res := Invoke(ctx, &Call{Tool: "clik"})
@@ -436,7 +454,7 @@ func TestInvokeUnknownAndHumanOnly(t *testing.T) {
 
 // TestInvokeHandlerErrors checks how handler failures become results.
 //
-// Test 10-ENV-02 (handler errors become error envelopes).
+// Handler errors become error envelopes.
 func TestInvokeHandlerErrors(t *testing.T) {
 	type p struct{}
 	r := NewRegistry()
@@ -472,7 +490,7 @@ func TestInvokeHandlerErrors(t *testing.T) {
 
 // TestDestructiveActions checks action-level destructive marking.
 //
-// Test 10-REG-01 (annotations: tools that can discard state are reported as destructive).
+// Annotations: tools that can discard state are reported as destructive.
 func TestDestructiveActions(t *testing.T) {
 	want := map[string]string{"session": "close", "network": "clear", "tabs": "close", "profile": "delete", "record": "delete"}
 	for tool, act := range want {
@@ -499,7 +517,7 @@ func TestDestructiveActions(t *testing.T) {
 
 // TestAliasCollisions checks that aliases never shadow tool names or each other.
 //
-// Test 10-REG-01 (names unique, including CLI aliases).
+// Names unique, including CLI aliases.
 func TestAliasCollisions(t *testing.T) {
 	type p struct{}
 	mk := func(name string, aliases ...string) *ToolSpec {
@@ -527,7 +545,7 @@ func TestAliasCollisions(t *testing.T) {
 // TestPanicAndInternalErrors checks that handler panics and raw errors become INTERNAL results
 // with a reference id, and that the cause reaches the hook only.
 //
-// Test 10-ENV-02 (errors are agent-safe envelopes).
+// Errors are agent-safe envelopes.
 func TestPanicAndInternalErrors(t *testing.T) {
 	var gotRef string
 	var gotCause error

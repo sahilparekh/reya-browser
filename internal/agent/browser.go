@@ -1,0 +1,161 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/tabs"
+	"github.com/reya-ai/reya-browser/internal/tools"
+)
+
+// ---- tabs ----
+
+func (a *Agent) tabs(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+	p, bad := decode[tools.TabsParams](a, ctx, c)
+	if bad != nil {
+		return bad, nil
+	}
+	acc := session.Drive
+	if p.Action == "list" || p.Action == "" {
+		acc = session.Read
+	}
+	return a.run(ctx, c, p.Session, acc, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
+		return a.tabsCore(ctx, b, p, false)
+	})
+}
+
+func (a *Agent) tabsCore(ctx context.Context, b *runtime.Browser, p tools.TabsParams, quiet bool) (*tools.Result, error) {
+	before := b.Tabs.ActiveTab()
+	res, err := b.Tabs.HandleTabs(ctx, tabs.TabsRequest{Action: p.Action, Tab: p.Tab, URL: p.URL, Follow: p.Follow})
+	if err != nil {
+		return nil, err
+	}
+	r := &tools.Result{OK: true, Tab: res.Active, Data: res, Text: renderTabs(res)}
+	if p.Action == "new" || p.Action == "close" || (p.Action == "switch" && res.Active != before) {
+		r.Changed = true
+	}
+	if !quiet && res.Active != "" && (p.Action == "switch" || p.Action == "new" || (p.Action == "close" && res.Active != before)) {
+		a.observeInto(ctx, b, r, res.Active, "diff", a.maxTokens)
+	}
+	return r, nil
+}
+
+// renderTabs renders a tab list, one line per tab.
+func renderTabs(res tabs.TabsResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "active %s · follow %s\n", res.Active, res.Follow)
+	for _, t := range res.Tabs {
+		mark := " "
+		if t.Active {
+			mark = "*"
+		}
+		line := fmt.Sprintf("%s %s %s", mark, t.ID, t.Kind)
+		if t.Opener != nil && *t.Opener != "" {
+			line += " (from " + *t.Opener + ")"
+		}
+		line += " · " + clip(t.Title, 80) + " · " + clip(t.URL, 200)
+		if t.Dialog != "" {
+			line += " · dialog " + t.Dialog + " waiting"
+		}
+		b.WriteString(line + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// ---- dialog ----
+
+func (a *Agent) dialog(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+	p, bad := decode[tools.DialogParams](a, ctx, c)
+	if bad != nil {
+		return bad, nil
+	}
+	acc := session.Drive
+	if p.Action == "list" {
+		acc = session.Read
+	}
+	return a.run(ctx, c, p.Session, acc, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
+		return a.dialogCore(ctx, b, p, false)
+	})
+}
+
+func (a *Agent) dialogCore(ctx context.Context, b *runtime.Browser, p tools.DialogParams, quiet bool) (*tools.Result, error) {
+	req := tabs.DialogRequest{Action: p.Action, ID: p.ID, Kind: p.Kind, Account: p.Account}
+	if p.Text != "" {
+		t := p.Text
+		req.Text = &t
+	}
+	res, err := b.Tabs.HandleDialog(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	r := &tools.Result{OK: true, Tab: res.Tab, Data: res}
+	if p.Action == "list" {
+		r.Text = renderDialogs(res.Pending)
+		return r, nil
+	}
+	r.Changed = true
+	if !quiet && res.Tab != "" {
+		a.observeInto(ctx, b, r, res.Tab, "diff", a.maxTokens)
+	}
+	return r, nil
+}
+
+func renderDialogs(ds []tabs.Dialog) string {
+	if len(ds) == 0 {
+		return "no dialog is waiting"
+	}
+	var b strings.Builder
+	for _, d := range ds {
+		line := fmt.Sprintf("%s %s on %s", d.ID, d.Kind, d.Tab)
+		switch {
+		case d.Type != "":
+			line += fmt.Sprintf(" · %s: %q", d.Type, clip(d.Message, 300))
+		case d.Title != "":
+			line += fmt.Sprintf(" · %q, %d accounts", clip(d.Title, 200), len(d.Accounts))
+		case d.Mode != "":
+			line += " · file chooser (" + d.Mode + ")"
+		}
+		b.WriteString(line + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// ---- downloads ----
+
+func (a *Agent) downloads(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+	p, bad := decode[tools.DownloadsParams](a, ctx, c)
+	if bad != nil {
+		return bad, nil
+	}
+	return a.run(ctx, c, p.Session, session.Read, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
+		res, err := b.Tabs.HandleDownloads(ctx, tabs.DownloadsRequest{Action: p.Action, ID: p.ID, TimeoutMS: p.TimeoutMS})
+		if err != nil {
+			return nil, err
+		}
+		r := &tools.Result{OK: true, Data: res, Text: renderDownloads(res)}
+		for _, d := range res.Downloads {
+			if d.Path != "" && d.State == "completed" {
+				r.Artifacts = append(r.Artifacts, tools.Artifact{Kind: "download", ID: d.ID, Path: d.Path, Bytes: d.Bytes})
+			}
+		}
+		return r, nil
+	})
+}
+
+func renderDownloads(res tabs.DownloadsResult) string {
+	if len(res.Downloads) == 0 {
+		return "no downloads yet"
+	}
+	var b strings.Builder
+	for _, d := range res.Downloads {
+		line := fmt.Sprintf("%s %s · %s · %d bytes", d.ID, d.State, clip(d.Name, 120), d.Bytes)
+		if d.Error != "" {
+			line += " · " + clip(d.Error, 200)
+		}
+		b.WriteString(line + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}

@@ -16,6 +16,7 @@ type RecordParams struct {
 func recordTool() *ToolSpec {
 	return &ToolSpec{
 		Name:               "record",
+		Planned:            true,
 		Title:              "Record and replay",
 		Description:        "Record the session (DOM, video, actions), export a trace, or save the run as a replay script and run it without a model.",
 		Params:             RecordParams{},

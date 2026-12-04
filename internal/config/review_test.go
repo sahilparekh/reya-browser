@@ -90,7 +90,7 @@ func TestReviewWarnsOnLooseTokenFile(t *testing.T) {
 	}
 }
 
-// Regression: non-loopback bind and malformed bind values validate fine; the spec says a non-loopback
+// Regression: non-loopback bind and malformed bind values validate fine; a non-loopback
 // bind needs an API token. (Validate is the only gate in this package.)
 func TestReviewBindValidated(t *testing.T) {
 	for _, b := range []string{"0.0.0.0", "not an address!", "127.0.0.1:9333", "http://x"} {
@@ -121,8 +121,8 @@ func TestReviewEnvParsing(t *testing.T) {
 		key  string
 		want string
 	}{
-		{map[string]string{"REYA_BROWSER_SESSIONS_DEFAULT_HEADLESS": "TRUE"}, "sessions.default_headless", "true"},
-		{map[string]string{"REYA_BROWSER_SESSIONS_DEFAULT_HEADLESS": " 1 "}, "sessions.default_headless", "true"},
+		{map[string]string{"REYA_BROWSER_BROWSER_RAISE_WINDOW": "TRUE"}, "browser.raise_window", "true"},
+		{map[string]string{"REYA_BROWSER_BROWSER_RAISE_WINDOW": " 1 "}, "browser.raise_window", "true"},
 		{map[string]string{"REYA_BROWSER_SERVER_PORT": " 0 "}, "server.port", "0"},
 		{map[string]string{"REYA_BROWSER_SERVER_ALLOWED_HOSTS": "a.test, b.test,,"}, "server.allowed_hosts", `["a.test", "b.test"]`},
 		{map[string]string{"REYA_BROWSER_SERVER_ALLOWED_HOSTS": `["a.test"]`}, "server.allowed_hosts", `["a.test"]`},
@@ -132,7 +132,7 @@ func TestReviewEnvParsing(t *testing.T) {
 		{map[string]string{"REYA_BROWSER_POLICY_DIALOG_ALERT": "dismiss"}, "policy.dialog.alert", `"dismiss"`},
 		{map[string]string{"REYA_BROWSER_MCP_MAX_TOKENS": "20000"}, "mcp.max_tokens", "20000"},
 		// An empty variable is "unset": the file value stays.
-		{map[string]string{"REYA_BROWSER_SESSIONS_MAX": ""}, "sessions.max", "8"},
+		{map[string]string{"REYA_BROWSER_SESSIONS_MAX": ""}, "sessions.max", "4"},
 	}
 	for _, c := range ok {
 		l, err := rload(t, "", c.env)
@@ -159,7 +159,7 @@ func TestReviewEnvParsing(t *testing.T) {
 		{map[string]string{"REYA_BROWSER_SERVER_PORT": "80.5"}, "integer"},
 		{map[string]string{"REYA_BROWSER_SERVER_PORT": "0x50"}, "integer"},
 		{map[string]string{"REYA_BROWSER_SESSIONS_MAX": "0"}, "sessions.max"},
-		{map[string]string{"REYA_BROWSER_SESSIONS_DEFAULT_HEADLESS": "yes"}, "true or false"},
+		{map[string]string{"REYA_BROWSER_BROWSER_RAISE_WINDOW": "yes"}, "true or false"},
 		{map[string]string{"REYA_BROWSER_SESSIONS_IDLE_TIMEOUT": "-5m"}, "negative"},
 		{map[string]string{"REYA_BROWSER_SESSIONS_IDLE_TIMEOUT": "30"}, "duration"},
 		{map[string]string{"REYA_BROWSER_SESSIONS_IDLE_TIMEOUT": "1d"}, "duration"},

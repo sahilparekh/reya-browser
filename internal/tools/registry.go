@@ -33,6 +33,8 @@ type Registry struct {
 	mu     sync.RWMutex
 	specs  []*ToolSpec
 	byName map[string]*ToolSpec
+	// served is set on registries returned by Bind: they list only the tools that are built.
+	served bool
 }
 
 // NewRegistry returns an empty registry.
@@ -156,6 +158,22 @@ func (r *Registry) All() []*ToolSpec {
 	return slices.Clone(r.specs)
 }
 
+// Listed returns the tools a client is shown: all of them in the catalog, and in a served
+// registry (see [Registry.Bind]) only the tools that are built.
+func (r *Registry) Listed() []*ToolSpec {
+	all := r.All()
+	if !r.served {
+		return all
+	}
+	out := all[:0]
+	for _, s := range all {
+		if !s.Planned {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // Lookup finds a tool by name or CLI alias.
 func (r *Registry) Lookup(name string) (*ToolSpec, bool) {
 	r.mu.RLock()
@@ -221,6 +239,47 @@ func runHandler(ctx context.Context, spec *ToolSpec, c *Call) (res *Result) {
 		res.OK = false
 	}
 	return res
+}
+
+// Bind returns a new registry holding the same tools in the same order, where every tool named in
+// handlers runs that handler. Tools left out keep their current handler. Schemas, rules and
+// examples are shared with r; neither registry may be changed afterwards through the specs. The
+// result is a served registry: its lists leave out Planned tools.
+func (r *Registry) Bind(handlers map[string]Handler) (*Registry, error) {
+	out := NewRegistry()
+	out.served = true
+	used := 0
+	for _, s := range r.All() {
+		c := *s
+		if h, ok := handlers[s.Name]; ok {
+			if h == nil {
+				return nil, fmt.Errorf("tools: nil handler for %s", s.Name)
+			}
+			c.Handler = h
+			used++
+		}
+		out.specs = append(out.specs, &c)
+		out.byName[c.Name] = &c
+	}
+	if used != len(handlers) {
+		var unknown []string
+		for name := range handlers {
+			if _, ok := out.byName[name]; !ok {
+				unknown = append(unknown, name)
+			}
+		}
+		sort.Strings(unknown)
+		return nil, fmt.Errorf("tools: handlers for unknown tools: %s", strings.Join(unknown, ", "))
+	}
+	return out, nil
+}
+
+// NotImplementedWith returns a handler that reports the tool as not built yet, with a hint that
+// says what to do instead.
+func NotImplementedWith(hint string) Handler {
+	return func(_ context.Context, c *Call) (*Result, error) {
+		return nil, action.New(CodeNotImplemented, c.Tool+" is not implemented in this build", hint)
+	}
 }
 
 // NotImplemented is the handler for tools whose behavior is not built yet.
@@ -448,7 +507,7 @@ func (s *ToolSpec) MCPAnnotations() map[string]bool {
 
 // MCPTools returns the tools as an MCP tools/list would describe them.
 func (r *Registry) MCPTools() []MCPTool {
-	specs := r.All()
+	specs := r.Listed()
 	out := make([]MCPTool, len(specs))
 	for i, s := range specs {
 		out[i] = MCPTool{

@@ -1,0 +1,273 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/reya-ai/reya-browser/internal/agent"
+	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/mcp"
+	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/tools"
+)
+
+// runMCP serves MCP on stdin and stdout until the client closes stdin or a signal arrives.
+// stdout carries only protocol messages; diagnostics go to stderr or the log file.
+func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	toolList := fs.String("tools", "", `tools to expose: "all" or a comma-separated list`)
+	prefix := fs.String("tool-prefix", "", "prefix for every tool name, for clients that do not namespace tools")
+	structured := fs.Bool("structured", false, "add the JSON result as structured content")
+	maxTokens := fs.Int("max-tokens", 0, "default cap on returned page text, in tokens")
+	headless := fs.Bool("headless", false, "start sessions without a window")
+	headed := fs.Bool("headed", false, "start sessions with a window")
+	logFile := fs.String("log-file", "", "write diagnostics to this file instead of stderr")
+	verbose := fs.Bool("verbose", false, "log debug details")
+	secretsFile := fs.String("secrets-file", "", "hand over secrets from this JSON file (needs secrets.source host or vault+host)")
+	secretsFD := fs.Int("secrets-fd", -1, "hand over secrets read from this inherited file descriptor, then closed")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "Usage: reya-browser mcp [flags]\n\nServe the browser tools over MCP on stdin/stdout.\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "reya-browser mcp: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *headless && *headed {
+		fmt.Fprintln(stderr, "reya-browser mcp: --headless and --headed contradict each other")
+		return 2
+	}
+
+	var flags []config.Flag
+	if *toolList != "" {
+		flags = append(flags, config.Flag{Key: "mcp.tools", Value: *toolList, Name: "--tools"})
+	}
+	if *prefix != "" {
+		flags = append(flags, config.Flag{Key: "mcp.tool_prefix", Value: *prefix, Name: "--tool-prefix"})
+	}
+	if *structured {
+		flags = append(flags, config.Flag{Key: "mcp.structured", Value: "true", Name: "--structured"})
+	}
+	maxSet := false
+	fs.Visit(func(f *flag.Flag) { maxSet = maxSet || f.Name == "max-tokens" })
+	if maxSet && *maxTokens <= 0 {
+		fmt.Fprintln(stderr, "reya-browser mcp: --max-tokens must be a positive number")
+		return 2
+	}
+	if maxSet {
+		flags = append(flags, config.Flag{Key: "mcp.max_tokens", Value: strconv.Itoa(*maxTokens), Name: "--max-tokens"})
+	}
+	if *headless || *headed {
+		flags = append(flags, config.Flag{Key: "browser.headless", Value: strconv.FormatBool(*headless),
+			Name: map[bool]string{true: "--headless", false: "--headed"}[*headless]})
+	}
+	loaded, err := config.LoadDefault(flags...)
+	if err != nil {
+		fmt.Fprintln(stderr, "reya-browser mcp:", err)
+		return 1
+	}
+	for _, w := range loaded.Warnings {
+		fmt.Fprintln(stderr, "reya-browser mcp: warning:", w)
+	}
+	// The tool filter and prefix are checked before anything starts.
+	if _, err := mcp.CheckTools(tools.Default(), loaded.Config.MCP.Tools, loaded.Config.MCP.ToolPrefix); err != nil {
+		fmt.Fprintln(stderr, "reya-browser mcp:", err)
+		return 1
+	}
+	dirs, err := config.ResolveDirs()
+	if err != nil {
+		fmt.Fprintln(stderr, "reya-browser mcp:", err)
+		return 1
+	}
+	if err := dirs.Ensure(); err != nil {
+		fmt.Fprintln(stderr, "reya-browser mcp:", err)
+		return 1
+	}
+
+	logOut := stderr
+	if *logFile != "" {
+		f, err := os.OpenFile(*logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			fmt.Fprintln(stderr, "reya-browser mcp: log file:", err)
+			return 1
+		}
+		defer f.Close()
+		logOut = f
+	}
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: level}))
+
+	setup := mcpSetup{Config: loaded.Config, Dirs: dirs, Log: log}
+	if *secretsFile != "" || *secretsFD >= 0 {
+		data, err := readHostSecrets(*secretsFile, *secretsFD)
+		if err != nil {
+			fmt.Fprintln(stderr, "reya-browser mcp:", err)
+			return 1
+		}
+		setup.HostSecrets = data
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	code := serveMCP(ctx, setup, stdin, stdout)
+	if code != 0 {
+		fmt.Fprintln(stderr, "reya-browser mcp: stopped with an error; see the log")
+	}
+	return code
+}
+
+// mcpSetup is what serveMCP needs; tests fill it with a test browser and directories.
+type mcpSetup struct {
+	Config  config.Config
+	Dirs    config.Dirs
+	Log     *slog.Logger
+	Runtime func(*runtime.Options)
+	// HostSecrets is a hand-over document of secrets for the host source; it is wiped after use.
+	HostSecrets []byte
+}
+
+// readHostSecrets reads the secrets hand-over from a file (a regular file of this user that only
+// they may read) or an inherited descriptor (3 or above).
+func readHostSecrets(path string, fd int) ([]byte, error) {
+	if path != "" && fd >= 0 {
+		return nil, errors.New("give --secrets-file or --secrets-fd, not both")
+	}
+	var f *os.File
+	if path != "" {
+		var err error
+		if f, err = openSecretsFile(path); err != nil {
+			return nil, err
+		}
+	} else {
+		if fd < 3 {
+			return nil, fmt.Errorf("secrets fd %d is standard input, output or error; pass another descriptor", fd)
+		}
+		f = os.NewFile(uintptr(fd), "secrets-fd")
+		if f == nil {
+			return nil, fmt.Errorf("secrets fd %d is not open", fd)
+		}
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, errors.New("the secrets hand-over could not be read")
+	}
+	return data, nil
+}
+
+// serveMCP runs the engine in this process and serves one MCP connection on r and w.
+func serveMCP(ctx context.Context, s mcpSetup, r io.Reader, w io.Writer) int {
+	ro := runtime.Options{Config: s.Config, Dirs: s.Dirs, Version: version, Logger: s.Log}
+	if s.Runtime != nil {
+		s.Runtime(&ro)
+	}
+	svc, err := runtime.New(ctx, ro)
+	if err != nil {
+		s.Log.Error("the browser service could not start", "err", err)
+		return 1
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		svc.Close(cctx)
+	}()
+	var onInit func(context.Context, session.Caller)
+	if len(s.HostSecrets) > 0 {
+		grant, err := handOver(svc, s.HostSecrets, s.Log)
+		clear(s.HostSecrets)
+		if err != nil {
+			s.Log.Error("secrets hand-over refused", "err", err)
+			return 1
+		}
+		onInit = grant
+	}
+	tools.SetInternalErrorHook(func(ref string, cause error) {
+		s.Log.Error("internal error", "ref", ref, "err", svc.Mask(cause.Error()))
+	})
+	defer tools.SetInternalErrorHook(nil)
+
+	ag := agent.New(svc)
+	reg, err := ag.Registry()
+	if err != nil {
+		s.Log.Error("tool registry", "err", err)
+		return 1
+	}
+	cfg := svc.Config().MCP
+	srv, err := mcp.New(mcp.Options{
+		Registry:     reg,
+		Render:       func(r *tools.Result) string { return ag.Render(r, tools.ModeText) },
+		RenderJSON:   func(r *tools.Result) string { return ag.Render(r, tools.ModeJSON) },
+		Mask:         svc.Mask,
+		WithCaller:   agent.WithCaller,
+		OnDisconnect: ag.Disconnect,
+		OnInitialize: onInit,
+		Version:      version,
+		Instructions: mcp.Instructions,
+		Tools:        cfg.Tools,
+		Prefix:       cfg.ToolPrefix,
+		Structured:   cfg.Structured,
+		Logger:       s.Log,
+	})
+	if err != nil {
+		s.Log.Error("mcp server", "err", err)
+		return 1
+	}
+	if err := srv.Serve(ctx, r, w); err != nil && !errors.Is(err, context.Canceled) {
+		s.Log.Error("mcp connection", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// handOver checks host-supplied secrets and returns the hook that grants them to the agent of
+// this connection when it initializes: they reach the sessions that agent holds, not every
+// session of the process.
+func handOver(svc *runtime.Service, data []byte, log *slog.Logger) (func(context.Context, session.Caller), error) {
+	h := svc.HostSecrets()
+	if h == nil {
+		return nil, errors.New(`secrets were handed over, but secrets.source is not "host" or "vault+host"`)
+	}
+	list, err := runtime.ParseHostSecrets(data)
+	if err != nil {
+		return nil, err
+	}
+	wipe := func() {
+		for i := range list {
+			list[i].Value = ""
+		}
+	}
+	if err := runtime.ValidateHostSecrets(list); err != nil {
+		wipe()
+		return nil, err
+	}
+	var once sync.Once
+	return func(_ context.Context, c session.Caller) {
+		once.Do(func() {
+			defer wipe()
+			if err := h.Grant(c.Owner, list); err != nil {
+				log.Error("secrets hand-over refused", "err", err)
+			}
+		})
+	}, nil
+}

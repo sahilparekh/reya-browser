@@ -4,7 +4,7 @@ import "testing"
 
 // TestDirsTable checks the data, config, cache, run and logs layout for every supported setup.
 //
-// Test 10-CFG-02: REYA_BROWSER_HOME, XDG variables and macOS paths resolve to the documented table,
+// REYA_BROWSER_HOME, XDG variables and macOS paths resolve to the documented table,
 // including the config file path.
 func TestDirsTable(t *testing.T) {
 	cases := []struct {

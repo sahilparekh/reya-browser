@@ -1,0 +1,297 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/page"
+	"github.com/reya-ai/reya-browser/internal/vault"
+)
+
+// SecretSegment is one piece of expanded text: a literal, or a secret value to type in one go.
+// Value is a private copy; wipe it with [WipeSecretSegments] when done.
+type SecretSegment struct {
+	Literal string
+	Name    string
+	Secret  bool
+	Value   []byte
+}
+
+// WipeSecretSegments zeroes the secret values of segs.
+func WipeSecretSegments(segs []SecretSegment) {
+	for i := range segs {
+		clear(segs[i].Value)
+		segs[i].Value = nil
+	}
+}
+
+// SecretSource resolves <secret>NAME</secret> placeholders for sessions and masks the values it
+// holds. The built-in vault is the only source today; adapters reach secrets only through this
+// interface, so another source can be added without touching them. A source never returns a value
+// through anything but Expand.
+type SecretSource interface {
+	// Expand resolves the placeholders in text for one use: the session, the tab and the frame
+	// chain of the field the text lands in (its own frame first). Every placeholder is checked
+	// against its secret's scope and audited by name. Text without placeholders comes back as one
+	// literal segment.
+	Expand(ctx context.Context, u vault.Use, text string) ([]SecretSegment, error)
+	// Knows reports whether the source holds name for a session (by session name).
+	Knows(session, name string) bool
+	// List returns the metadata of the secrets a session may use, never values.
+	List(session string) []vault.Meta
+	// Describe returns one secret's metadata.
+	Describe(session, name string) (vault.Meta, error)
+	// MaskString and MaskBytes replace every value the source holds (and its encodings).
+	MaskString(s string) string
+	MaskBytes(b []byte) []byte
+	// MaskTail is MaskBytes for text cut short: a trailing prefix of a value is hidden too.
+	MaskTail(b []byte) []byte
+	// Hits reports where the source's values (and their encodings) occur in b.
+	Hits(b []byte) []vault.Hit
+	// scope returns the site patterns a session's secret may be used under.
+	scope(session, name string) (domains, embed []vault.Pattern, ok bool)
+}
+
+// ---- vault ----
+
+// vaultSource resolves placeholders from the built-in vault.
+type vaultSource struct {
+	v   *vault.Vault // nil: no vault yet, or it could not be opened (err)
+	err error
+}
+
+func (s *vaultSource) unavailable() error {
+	if s.err != nil {
+		return action.Wrap(s.err, CodeVaultUnavailable, "the secrets vault is not available in this process",
+			"Ask the user to check `reya-browser doctor`; another reya-browser process may hold the vault.")
+	}
+	return action.New(vault.CodeUnknown, "no secrets are stored yet",
+		"Ask the user to add it with `reya-browser secret add NAME --domains SITE`, then retry; never ask for the value in chat.")
+}
+
+func (s *vaultSource) Expand(ctx context.Context, u vault.Use, text string) ([]SecretSegment, error) {
+	if !vault.HasPlaceholder(text) {
+		return []SecretSegment{{Literal: text}}, nil
+	}
+	if s.v == nil {
+		if _, err := vault.ParsePlaceholders(text); err != nil {
+			return nil, err
+		}
+		return nil, s.unavailable()
+	}
+	segs, err := s.v.Expand(ctx, vault.ExpandRequest{Use: u, Text: text})
+	if err != nil {
+		return nil, err
+	}
+	defer vault.WipeSegments(segs)
+	out := make([]SecretSegment, 0, len(segs))
+	for _, sg := range segs {
+		if !sg.IsSecret() {
+			out = append(out, SecretSegment{Literal: sg.Literal})
+			continue
+		}
+		var val []byte
+		if err := sg.Secret.WithValue(func(b []byte) error {
+			val = append([]byte(nil), b...)
+			return nil
+		}); err != nil {
+			WipeSecretSegments(out)
+			return nil, err
+		}
+		out = append(out, SecretSegment{Name: sg.Name, Secret: true, Value: val})
+	}
+	return out, nil
+}
+
+func (s *vaultSource) Knows(_, name string) bool {
+	if s.v == nil {
+		return false
+	}
+	_, err := s.v.Describe(name)
+	return err == nil
+}
+
+func (s *vaultSource) List(string) []vault.Meta {
+	if s.v == nil {
+		return nil
+	}
+	ms, _ := s.v.List(0, 1000)
+	return ms
+}
+
+func (s *vaultSource) Describe(_, name string) (vault.Meta, error) {
+	if s.v == nil {
+		return vault.Meta{}, s.unavailable()
+	}
+	return s.v.Describe(name)
+}
+
+func (s *vaultSource) Hits(b []byte) []vault.Hit {
+	if s.v == nil || len(b) == 0 {
+		return nil
+	}
+	_, hits := s.v.Masker().Mask(b)
+	return hits
+}
+
+func (s *vaultSource) scope(_, name string) (domains, embed []vault.Pattern, ok bool) {
+	if s.v == nil {
+		return nil, nil, false
+	}
+	m, err := s.v.Describe(name)
+	if err != nil || !m.Readable {
+		return nil, nil, false
+	}
+	ds := m.Domains
+	if m.AnyDomain {
+		ds = []string{"*"}
+	}
+	d, err1 := vault.ParsePatterns(ds)
+	e, err2 := vault.ParsePatterns(m.EmbedOrigins)
+	if err1 != nil || err2 != nil {
+		return nil, nil, false
+	}
+	return d, e, true
+}
+
+func (s *vaultSource) MaskString(t string) string {
+	if s.v == nil || t == "" {
+		return t
+	}
+	return s.v.Masker().MaskString(t)
+}
+
+func (s *vaultSource) MaskBytes(b []byte) []byte {
+	if s.v == nil || len(b) == 0 {
+		return b
+	}
+	return s.v.Masker().MaskBytes(b)
+}
+
+func (s *vaultSource) MaskTail(b []byte) []byte {
+	if s.v == nil || len(b) == 0 {
+		return b
+	}
+	return s.v.Masker().MaskTail(b)
+}
+
+// ---- page engine hooks ----
+
+// expand resolves the placeholders in text for a field whose frame chain is origins (the
+// field's own frame first). It returns nil segments when text holds no placeholder. Literal text
+// that holds a stored value in clear is refused unless the field is within that secret's scope:
+// an agent that learned a value must not be able to type it elsewhere.
+func (rt *Session) expand(ctx context.Context, tab string, origins []string, act vault.Action, text string) ([]SecretSegment, error) {
+	if !vault.HasPlaceholder(text) {
+		if err := rt.checkPlaintext(origins, text); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	segs, err := rt.svc.secrets.Expand(ctx, vault.Use{Session: rt.name, Profile: rt.profile, Tab: tab, Origins: origins,
+		Action: act, Actor: vault.ActorAgent}, text)
+	if err != nil {
+		return nil, err
+	}
+	for _, sg := range segs {
+		if !sg.Secret {
+			if err := rt.checkPlaintext(origins, sg.Literal); err != nil {
+				WipeSecretSegments(segs)
+				return nil, err
+			}
+		}
+	}
+	return segs, nil
+}
+
+// checkPlaintext refuses literal text that contains a known secret value (or a retired one) on
+// a field outside that secret's scope.
+func (rt *Session) checkPlaintext(origins []string, text string) error {
+	if text == "" {
+		return nil
+	}
+	src := rt.svc.secrets
+	for _, h := range src.Hits([]byte(text)) {
+		d, e, ok := src.scope(rt.name, h.Name)
+		if ok && CheckFrameChain(h.Name, d, e, origins) == nil {
+			continue
+		}
+		return action.New(vault.CodePlaintextDenied,
+			fmt.Sprintf("the text holds the value of %s in clear, and this field is outside its sites", h.Name),
+			"Use <secret>"+h.Name+"</secret> instead of the value; it is only typed on the sites it was given for.")
+	}
+	return nil
+}
+
+// current returns the session's running browser, or nil.
+func (rt *Session) current() *Browser {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cur
+}
+
+// transform is the page engine's TextTransform for one tab: placeholders become secret
+// segments, after the source checked the field's whole frame chain against the secret's scope.
+// It runs for every field at the moment it is typed, so each field of a multi-field fill and
+// each step of a batch is authorised on its own, against the frame it lands in.
+func (rt *Session) transform(tab string) page.TextTransform {
+	return func(ctx context.Context, f page.FieldContext, text string) ([]page.Segment, error) {
+		segs, err := rt.expand(ctx, tab, f.Origins, vault.ActionFill, text)
+		if err != nil {
+			return nil, err
+		}
+		if segs == nil {
+			return []page.Segment{{Text: text}}, nil
+		}
+		defer WipeSecretSegments(segs)
+		for _, sg := range segs {
+			if sg.Secret {
+				if b := rt.current(); b != nil {
+					b.markSecret(ctx, tab, false)
+				}
+				break
+			}
+		}
+		out := make([]page.Segment, 0, len(segs))
+		for _, sg := range segs {
+			if !sg.Secret {
+				out = append(out, page.Segment{Text: sg.Literal})
+				continue
+			}
+			out = append(out, page.Segment{Text: string(sg.Value), Secret: true, Name: sg.Name})
+		}
+		return out, nil
+	}
+}
+
+// resolvePrompt expands placeholders in a prompt() answer. frames are the dialog's frame
+// origins, innermost first.
+func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text string) (string, error) {
+	segs, err := rt.expand(ctx, "", frames, vault.ActionType, text)
+	if err != nil {
+		return "", err
+	}
+	if segs == nil {
+		return text, nil
+	}
+	defer WipeSecretSegments(segs)
+	// The answer reaches the page's script directly: the tab with the prompt now holds it.
+	if br := rt.current(); br != nil {
+		for _, d := range br.Tabs.Dialogs() {
+			if d.Kind == "js" && d.Type == "prompt" {
+				br.markSecret(ctx, d.Tab, true)
+			}
+		}
+	}
+	var b strings.Builder
+	for _, sg := range segs {
+		if sg.Secret {
+			b.Write(sg.Value)
+		} else {
+			b.WriteString(sg.Literal)
+		}
+	}
+	return b.String(), nil
+}

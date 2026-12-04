@@ -2,30 +2,26 @@ package tools
 
 // SessionParams are the parameters of `session`.
 type SessionParams struct {
-	Action       string            `json:"action" jsonschema:"What to do" enum:"create,list,get,close,configure,attach"`
-	Name         string            `json:"name,omitempty" jsonschema:"Session name (default: current)"`
-	Profile      string            `json:"profile,omitempty" jsonschema:"Saved profile (default: throwaway)"`
-	Engine       string            `json:"engine,omitempty" jsonschema:"Browser engine (default chrome)" enum:"chrome,cloak"`
-	Headless     *bool             `json:"headless,omitempty" jsonschema:"Run without a window"`
-	Proxy        string            `json:"proxy,omitempty" jsonschema:"scheme://user:<secret>NAME</secret>@host:port"`
-	Fingerprint  string            `json:"fingerprint,omitempty" jsonschema:"Fingerprint preset"`
-	Viewport     string            `json:"viewport,omitempty" jsonschema:"Size such as 1280x800"`
-	Permissions  map[string]string `json:"permissions,omitempty" jsonschema:"Per permission, e.g. geolocation" enum:"grant,deny"`
-	DialogPolicy map[string]string `json:"dialog_policy,omitempty" jsonschema:"Per alert, confirm, prompt, beforeunload" enum:"accept,dismiss"`
-	Block        []string          `json:"block,omitempty" jsonschema:"Resource kinds to block" enum:"images,fonts,media,ads"`
-	CDPURL       string            `json:"cdp_url,omitempty" jsonschema:"attach: DevTools URL"`
+	Action      string            `json:"action" jsonschema:"What to do; release keeps it open for others" enum:"create,list,get,close,configure,release,renew"`
+	Name        string            `json:"name,omitempty" jsonschema:"Session name (default: current)"`
+	Profile     string            `json:"profile,omitempty" jsonschema:"Saved profile (default: throwaway)"`
+	Engine      string            `json:"engine,omitempty" jsonschema:"Browser engine (default chrome)" enum:"chrome"`
+	Headless    *bool             `json:"headless,omitempty" jsonschema:"Run without a window"`
+	Viewport    string            `json:"viewport,omitempty" jsonschema:"Size such as 1280x800"`
+	Permissions map[string]string `json:"permissions,omitempty" jsonschema:"Per permission, e.g. geolocation" enum:"grant,deny"`
+	Block       []string          `json:"block,omitempty" jsonschema:"Resource kinds to block" enum:"images,fonts,media,ads"`
+	LeaseTTLS   int               `json:"lease_ttl_s,omitempty" jsonschema:"create, renew: lease seconds" min:"1" max:"7200"`
 }
 
 func sessionTool() *ToolSpec {
 	return &ToolSpec{
 		Name:               "session",
 		Title:              "Browser sessions",
-		Description:        "Create, attach, list, inspect, configure or close browser sessions; each is its own Chrome with its own profile and proxy.",
+		Description:        "Create, list, inspect, configure or close browser sessions; each is its own Chrome with its own profile.",
 		Params:             SessionParams{},
 		Annotations:        Annotations{},
 		ReadOnlyActions:    []string{"list", "get"},
 		DestructiveActions: []string{"close"},
-		Check:              actionNeeds(map[string][]string{"attach": {"cdp_url"}}),
 		CLI:                CLI{Positionals: []string{"action", "name"}},
 		Examples: []Example{
 			{CLI: "session create a --profile acme", Args: `{"action":"create","name":"a","profile":"acme"}`},
@@ -33,7 +29,8 @@ func sessionTool() *ToolSpec {
 			{CLI: "session get", Args: `{"action":"get"}`},
 			{CLI: "session close", Args: `{"action":"close"}`},
 			{CLI: "session configure --block images,fonts", Args: `{"action":"configure","block":["images","fonts"]}`},
-			{CLI: "session attach mine --cdp-url ws://127.0.0.1:9222/devtools/browser/x", Args: `{"action":"attach","name":"mine","cdp_url":"ws://127.0.0.1:9222/devtools/browser/x"}`},
+			{CLI: "session release a", Args: `{"action":"release","name":"a"}`},
+			{CLI: "session renew --lease-ttl-s 1800", Args: `{"action":"renew","lease_ttl_s":1800}`},
 		},
 		Handler: NotImplemented,
 	}
@@ -41,37 +38,33 @@ func sessionTool() *ToolSpec {
 
 // ProfileParams are the parameters of `profile`.
 type ProfileParams struct {
-	Action string `json:"action" jsonschema:"check: is a site login live, expired or absent" enum:"list,create,clone,delete,check,export,import"`
-	Name   string `json:"name,omitempty" jsonschema:"Profile name"`
-	To     string `json:"to,omitempty" jsonschema:"clone: new profile name"`
-	Domain string `json:"domain,omitempty" jsonschema:"check, export: site domain"`
-	Format string `json:"format,omitempty" jsonschema:"export: cookie file format (default json)" enum:"json,netscape"`
-	Path   string `json:"path,omitempty" jsonschema:"import: cookie file to read"`
+	Action  string `json:"action" jsonschema:"What to do" enum:"list,get,create,clone,rename,delete"`
+	Name    string `json:"name,omitempty" jsonschema:"Profile name"`
+	To      string `json:"to,omitempty" jsonschema:"clone, rename: new name"`
+	Confirm bool   `json:"confirm,omitempty" jsonschema:"delete: must be true; cannot be undone"`
 }
 
 func profileTool() *ToolSpec {
 	return &ToolSpec{
 		Name:               "profile",
 		Title:              "Login profiles",
-		Description:        "Manage saved login profiles: list, create, clone, delete, check if a site login is live/expired/absent, export or import cookies.",
+		Description:        "Manage saved login profiles: list, inspect, create, clone, rename or delete.",
 		Params:             ProfileParams{},
 		Annotations:        Annotations{Destructive: true},
-		ReadOnlyActions:    []string{"list", "check", "export"},
+		ReadOnlyActions:    []string{"list", "get"},
 		DestructiveActions: []string{"delete"},
 		Check: actionNeeds(map[string][]string{
-			"create": {"name"}, "delete": {"name"}, "clone": {"name", "to"},
-			"check": {"name", "domain"}, "export": {"name", "domain"}, "import": {"name", "path"},
+			"get": {"name"}, "create": {"name"}, "delete": {"name", "confirm"}, "clone": {"name", "to"}, "rename": {"name", "to"},
 		}),
 		HumanActions: []string{"kill"},
-		CLI:          CLI{Positionals: []string{"action", "name", "domain"}},
+		CLI:          CLI{Positionals: []string{"action", "name"}},
 		Examples: []Example{
 			{CLI: "profile list", Args: `{"action":"list"}`},
+			{CLI: "profile get acme", Args: `{"action":"get","name":"acme"}`},
 			{CLI: "profile create acme", Args: `{"action":"create","name":"acme"}`},
 			{CLI: "profile clone acme --to acme2", Args: `{"action":"clone","name":"acme","to":"acme2"}`},
-			{CLI: "profile delete acme2", Args: `{"action":"delete","name":"acme2"}`},
-			{CLI: "profile check acme app.test", Args: `{"action":"check","name":"acme","domain":"app.test"}`},
-			{CLI: "profile export acme app.test --format netscape", Args: `{"action":"export","name":"acme","domain":"app.test","format":"netscape"}`},
-			{CLI: "profile import acme --path cookies.json", Args: `{"action":"import","name":"acme","path":"cookies.json"}`},
+			{CLI: "profile rename acme2 --to acme3", Args: `{"action":"rename","name":"acme2","to":"acme3"}`},
+			{CLI: "profile delete acme3 --confirm", Args: `{"action":"delete","name":"acme3","confirm":true}`},
 		},
 		Handler: NotImplemented,
 	}

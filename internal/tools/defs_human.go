@@ -14,6 +14,7 @@ type HumanParams struct {
 func humanTool() *ToolSpec {
 	return &ToolSpec{
 		Name:            "human",
+		Planned:         true,
 		Title:           "Hand off to a human",
 		Description:     "Hand control to a human: pause for a CAPTCHA, 2FA or manual step and wait, open a login page for them, resume, cancel, or status.",
 		Params:          HumanParams{},

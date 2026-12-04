@@ -37,7 +37,7 @@ type PageParams struct {
 
 // ObserveParams chooses the observation returned after an action.
 type ObserveParams struct {
-	Observe string `json:"observe,omitempty" jsonschema:"What to return" enum:"diff,snapshot,screenshot,none"`
+	Observe string `json:"observe,omitempty" jsonschema:"What to return" enum:"diff,snapshot,none"`
 }
 
 // BudgetParams caps the size of returned text.

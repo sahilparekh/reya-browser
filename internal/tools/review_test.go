@@ -27,7 +27,7 @@ func rvValidate(t *testing.T, tool, args string) error {
 	return s.Validate(json.RawMessage(args))
 }
 
-// The exact D1 surface: names, order and action enums.
+// The exact surface: names, order and action enums.
 func TestReviewCanonicalSurface(t *testing.T) {
 	want := map[string][]string{
 		"open": nil, "snapshot": nil, "click": nil, "fill": nil, "batch": nil, "wait": nil, "screenshot": nil,
@@ -124,8 +124,8 @@ func TestReviewReadOnlyMapping(t *testing.T) {
 		"tabs":    {"switch", "new", "close", "follow"},
 		"dialog":  {"accept", "dismiss", "choose"},
 		"network": {"clear", "route", "unroute"},
-		"session": {"create", "close", "configure", "attach"},
-		"profile": {"create", "clone", "delete", "import"},
+		"session": {"create", "close", "configure", "attach", "release", "renew"},
+		"profile": {"create", "clone", "rename", "delete", "import"},
 		"secret":  {"request"},
 		"human":   {"wait", "resume", "cancel", "login"},
 		"record":  {"start", "stop", "export", "save", "run", "patch", "delete"},
@@ -209,7 +209,7 @@ func TestReviewValidCallsAccepted(t *testing.T) {
 		{"fill", `{"fields":{},"submit":"enter"}`},
 		{"act", `{"action":"mouse","x":10.5,"y":3}`},
 		{"session", `{"action":"create","headless":false}`},
-		{"session", `{"action":"configure","permissions":{"geolocation":"grant"},"dialog_policy":{"alert":"accept"}}`},
+		{"session", `{"action":"configure","permissions":{"geolocation":"grant"}}`},
 		{"record", `{"action":"patch","name":"x","step":"s1","op":"replace","step_def":{"a":{"b":[1,2,{"c":null}]}}}`},
 		{"batch", `{"steps":[{"tool":"fill","args":{"fields":{"@e1":["a"]}}},{"tool":"wait","args":{"for":"network_idle","session":null}}]}`},
 		{"network", `{"action":"route","route":{"match":"**","action":"mock","status":404,"headers":{"a":"b"}}}`},
@@ -243,7 +243,7 @@ func TestReviewInvalidCallsRejected(t *testing.T) {
 		{"network", `{"action":"route","route":{"match":"x","action":"mock","status":200.5}}`, "integer"},
 		{"network", `{"action":"route","route":{"match":"x","action":"mock","headers":{"a":1}}}`, "string"},
 		{"session", `{"action":"create","headless":"yes"}`, "true or false"},
-		{"session", `{"action":"configure","dialog_policy":{"alert":"maybe"}}`, "not one of"},
+		{"session", `{"action":"configure","permissions":{"geolocation":"maybe"}}`, "not one of"},
 		{"session", `{"action":"configure","block":"images"}`, "list"},
 		{"events", `{"since":"x"}`, "integer"},
 		{"events", `{"since":1e400}`, ""}, // overflows float64 -> invalid JSON number for Go
@@ -321,10 +321,10 @@ func TestReviewNumericRanges(t *testing.T) {
 	for _, c := range []struct{ tool, args string }{
 		{"open", `{"url":"x","max_tokens":-5}`},
 		{"open", `{"url":"x","max_tokens":0}`},
-		{"open", `{"url":"x","max_tokens":999999999}`}, // spec: hard cap 20000
+		{"open", `{"url":"x","max_tokens":999999999}`}, // hard cap 20000
 		{"wait", `{"for":"time","value":"5","timeout_ms":-1}`},
-		{"wait", `{"for":"human","timeout_ms":99999999999}`}, // spec: max 3600000
-		{"events", `{"wait_ms":99999999}`},                   // spec: long-poll <= 60000
+		{"wait", `{"for":"human","timeout_ms":99999999999}`}, // max 3600000
+		{"events", `{"wait_ms":99999999}`},                   // long-poll <= 60000
 		{"events", `{"since":-3}`},
 		{"network", `{"action":"route","route":{"match":"x","action":"mock","status":-1}}`},
 		{"network", `{"action":"route","route":{"match":"x","action":"mock","status":99999}}`},

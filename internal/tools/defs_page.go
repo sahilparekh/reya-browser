@@ -7,6 +7,7 @@ type OpenParams struct {
 	Profile   string `json:"profile,omitempty" jsonschema:"Saved login profile to use"`
 	NewTab    bool   `json:"new_tab,omitempty" jsonschema:"Open in a new tab"`
 	WaitUntil string `json:"wait_until,omitempty" jsonschema:"Load state to wait for (default load)" enum:"load,domcontentloaded,networkidle,none"`
+	Headless  *bool  `json:"headless,omitempty" jsonschema:"No window; only when this call starts the session"`
 	SessionParam
 	ObserveParams
 	BudgetParams
@@ -156,14 +157,14 @@ func actTool() *ToolSpec {
 
 // BatchStep is one step of `batch`.
 type BatchStep struct {
-	Tool string         `json:"tool" jsonschema:"Tool to run" enum:"open,click,fill,act,wait,tabs,dialog"`
+	Tool string         `json:"tool" jsonschema:"Tool to run" enum:"open,snapshot,click,fill,act,wait,tabs,dialog"`
 	Args map[string]any `json:"args,omitempty" jsonschema:"That tool's arguments"`
 }
 
 // BatchParams are the parameters of `batch`.
 type BatchParams struct {
 	Steps           []BatchStep `json:"steps" jsonschema:"Steps to run" min:"1" max:"50"`
-	ContinueOnError bool        `json:"continue_on_error,omitempty" jsonschema:"Keep going after a failed step"`
+	ContinueOnError bool        `json:"continue_on_error,omitempty" jsonschema:"Keep going after a failed step (a refused secret still stops)"`
 	SessionParam
 }
 
@@ -171,7 +172,7 @@ func batchTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "batch",
 		Title:       "Run steps",
-		Description: "Run open/click/fill/act/wait/tabs/dialog steps in order in one call; stops at the first error. For multi-step forms.",
+		Description: "Run open/snapshot/click/fill/act/wait/tabs/dialog steps in order in one call, observing once at the end; stops at the first error.",
 		Params:      BatchParams{},
 		Annotations: Annotations{OpenWorld: true},
 		Check:       checkBatch,
@@ -186,7 +187,7 @@ func batchTool() *ToolSpec {
 
 // WaitParams are the parameters of `wait`.
 type WaitParams struct {
-	For       string `json:"for" jsonschema:"Condition to wait for" enum:"url,title,text,element,gone,request,network_idle,download,popup,human,time"`
+	For       string `json:"for" jsonschema:"Condition to wait for" enum:"url,title,text,element,gone,request,network_idle,download,popup,time"`
 	Value     string `json:"value,omitempty" jsonschema:"Pattern, @ref, download id, or ms"`
 	Match     string `json:"match,omitempty" jsonschema:"Comparison (default contains)" enum:"contains,equals,not_contains,not_equals,glob,regex"`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Max wait in ms (default 30000)" min:"0" max:"3600000"`
@@ -197,7 +198,7 @@ func waitTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "wait",
 		Title:       "Wait for condition",
-		Description: "Wait for a URL/title/text/element condition, a request, network idle, a download, a popup, or a human hand-back.",
+		Description: "Wait for a URL/title/text/element condition, a request, network idle, a download, a popup, or a fixed time.",
 		Params:      WaitParams{},
 		Annotations: Annotations{ReadOnly: true, OpenWorld: true},
 		Check:       checkWait,
@@ -205,7 +206,6 @@ func waitTool() *ToolSpec {
 		CLI:         CLI{Positionals: []string{"for", "value"}},
 		Examples: []Example{
 			{CLI: "wait url /dashboard", Args: `{"for":"url","value":"/dashboard"}`},
-			{CLI: "wait human", Args: `{"for":"human"}`},
 			{CLI: "wait download dl1", Args: `{"for":"download","value":"dl1"}`},
 		},
 		Handler: NotImplemented,
@@ -223,6 +223,7 @@ type ScreenshotParams struct {
 func screenshotTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "screenshot",
+		Planned:     true,
 		Title:       "Screenshot",
 		Description: "Capture the viewport, full page or an element as an image (secrets masked). Only when pixels matter; prefer snapshot.",
 		Params:      ScreenshotParams{},

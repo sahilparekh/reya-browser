@@ -6,6 +6,7 @@ type NetworkFilter struct {
 	Type   []string `json:"type,omitempty" jsonschema:"Resource types, e.g. document, fetch, xhr, script, image"`
 	Method string   `json:"method,omitempty" jsonschema:"HTTP method"`
 	Status string   `json:"status,omitempty" jsonschema:"Status such as 404, 4xx or 2xx-3xx"`
+	Scope  string   `json:"scope,omitempty" jsonschema:"nav: active tab since its last page load (default); session: all" enum:"nav,session"`
 }
 
 // NetworkRoute is a rule that blocks, mocks or modifies matching requests.

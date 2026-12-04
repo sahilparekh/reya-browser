@@ -9,3 +9,4 @@ ROADMAP.md
 /*.test
 *.out
 .DS_Store
+/cmd/reya-browser/reya-browser

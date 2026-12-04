@@ -28,7 +28,7 @@ func validate(t *testing.T, tool, args string) *action.Error {
 
 // TestUnknownKeyIsNamed checks strict argument validation.
 //
-// Test 10-ENV-04: an unknown key {"urll":…} yields INVALID_PARAMS naming urll, with
+// An unknown key {"urll":…} yields INVALID_PARAMS naming urll, with
 // "did you mean url" and the list of valid params in the hint.
 func TestUnknownKeyIsNamed(t *testing.T) {
 	e := validate(t, "open", `{"urll":"https://example.com"}`)
@@ -52,7 +52,7 @@ func TestUnknownKeyIsNamed(t *testing.T) {
 
 // TestValidationProblems covers the other schema checks.
 //
-// Test 10-ENV-04 (wrong types, bad enum values, nested unknown keys, missing required keys).
+// Wrong types, bad enum values, nested unknown keys, missing required keys.
 func TestValidationProblems(t *testing.T) {
 	cases := []struct {
 		tool, args string
@@ -68,7 +68,7 @@ func TestValidationProblems(t *testing.T) {
 		{"open", `{`, []string{"not valid JSON"}},
 		{"open", `{"go":"bak"}`, []string{`go: "bak" is not one of back|forward|reload`, "did you mean back"}},
 		{"tabs", `{}`, []string{`missing required param "action"`}},
-		{"tabs", `{"action":"swich","target_tab":"t2"}`, []string{"did you mean switch"}},
+		{"tabs", `{"action":"swich","tab":"t2"}`, []string{"did you mean switch"}},
 		{"network", `{"action":"list","filter":{"urll":"x"}}`, []string{`unknown param "filter.urll"`, "did you mean filter.url"}},
 		{"network", `{"action":"route","route":{"match":"x"}}`, []string{`missing required param "route.action"`}},
 		{"network", `{"action":"route","route":{"match":"x","action":"drop"}}`, []string{`route.action: "drop" is not one of block|mock|modify`}},
@@ -106,7 +106,7 @@ func TestValidationProblems(t *testing.T) {
 
 // TestDecode checks typed decoding of arguments, including the value-typed fill values.
 //
-// Test 10-ENV-04 (decoding rejects unknown keys too).
+// Decoding rejects unknown keys too.
 func TestDecode(t *testing.T) {
 	p, err := Decode[FillParams](json.RawMessage(`{"fields":{"@e1":"Acme","@e2":true,"@e3":["a.pdf","b.pdf"]},"submit":"@e9","session":"a"}`))
 	if err != nil {

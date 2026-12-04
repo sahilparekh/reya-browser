@@ -1,0 +1,173 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/page"
+	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/tools"
+)
+
+// browserFn is the core of a tool: it runs on a session's browser and returns the tool's result.
+// Failures of the page are results (with Error set); a returned error is a failure of the call.
+type browserFn func(ctx context.Context, b *runtime.Browser) (*tools.Result, error)
+
+// run resolves the session for a call (ref, else the transport's, else the caller's current
+// one), runs fn on it with the given access, and completes the result with every layer's notices.
+func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.Access, fn browserFn) (*tools.Result, error) {
+	if ref == "" && c != nil {
+		ref = c.Session
+	}
+	var (
+		r          *tools.Result
+		name, tab  string
+		background []action.Notice
+	)
+	sn, err := a.svc.Use(ctx, CallerOf(ctx, c), ref, acc, func(ctx context.Context, b *runtime.Browser) error {
+		name = b.Session().Name()
+		res, err := fn(ctx, b)
+		if err != nil {
+			er := errResult(err)
+			if res != nil {
+				er.Notices = res.Notices
+			}
+			res = er
+		}
+		addTabNotices(res, b.Tabs.TakeNotices())
+		tab = b.Tabs.ActiveTab()
+		background = b.Session().Notices()
+		r = res
+		return err
+	})
+	if r != nil {
+		addActionNotices(r, background)
+		if r.Session == "" {
+			r.Session = name
+		}
+		if r.Tab == "" {
+			r.Tab = tab
+		}
+	}
+	return a.finish(ctx, c, r, sn, err)
+}
+
+// decode decodes a call's arguments, or returns the finished error result.
+func decode[T any](a *Agent, ctx context.Context, c *tools.Call) (T, *tools.Result) {
+	p, err := tools.Decode[T](c.Args)
+	if err != nil {
+		r, _ := a.finish(ctx, c, nil, nil, err)
+		return p, r
+	}
+	return p, nil
+}
+
+// fail finishes a call that failed before reaching a session.
+func (a *Agent) fail(ctx context.Context, c *tools.Call, err error) (*tools.Result, error) {
+	return a.finish(ctx, c, nil, nil, err)
+}
+
+// ---- page actions ----
+
+// actSpec is one input action on a tab.
+type actSpec struct {
+	tab       string
+	targets   []string
+	observe   string
+	maxTokens int
+	// quiet runs the action inside a batch: no observation and no follow-up snapshot.
+	quiet bool
+	run   func(ctx context.Context, p *page.Page, cm page.Common) *action.Result
+}
+
+// pageAct runs an input action with the tab layer around it (stale refs, dialogs, popups). When
+// the action moved the agent to another tab (a followed popup, or back to the opener when the
+// popup closed), the observation is of the tab the agent is on now.
+func (a *Agent) pageAct(ctx context.Context, b *runtime.Browser, s actSpec) (*tools.Result, error) {
+	mode, note := observeMode(s.observe, "diff")
+	if s.quiet {
+		mode, note = "none", nil
+	}
+	cm := page.Common{Observe: mode, MaxTokens: a.budget(s.maxTokens)}
+	out, err := b.Act(ctx, runtime.ActOptions{Tab: s.tab, Targets: s.targets}, func(ctx context.Context, p *page.Page) *action.Result {
+		return s.run(ctx, p, cm)
+	})
+	if err != nil {
+		r := errResult(err)
+		addTabNotices(r, out.Notices)
+		r.Tab = out.Active
+		return r, nil
+	}
+	r := fromAction(out.Result)
+	if note != nil {
+		r.Notices = append(r.Notices, *note)
+	}
+	// The tab layer reports popups and dialogs with their ids; drop the page engine's shorter
+	// notices of the same kind.
+	tabTypes := map[string]bool{}
+	for _, n := range out.Notices {
+		tabTypes[n.Type] = true
+	}
+	if len(tabTypes) > 0 {
+		kept := r.Notices[:0]
+		for _, n := range r.Notices {
+			if !tabTypes[n.Type] {
+				kept = append(kept, n)
+			}
+		}
+		r.Notices = kept
+	}
+	addTabNotices(r, out.Notices)
+	r.Tab = out.Active
+	// An action that a dialog or a closing tab interrupted after it acted is already reported as
+	// done by the runtime, with what happened; nothing else is turned into success here.
+	if r.OK && mode != "none" && out.Active != "" && out.Active != out.Tab {
+		a.observeInto(ctx, b, r, out.Active, "diff", cm.MaxTokens)
+		r.Changed = true
+		kept := r.Notices[:0]
+		for _, n := range r.Notices {
+			if n.Type != "snapshot_failed" {
+				kept = append(kept, n)
+			}
+		}
+		r.Notices = kept
+	}
+	return r, nil
+}
+
+// observeNow returns an observation of a tab without acting on it: a diff against the last one
+// the agent saw of that tab, or the whole page when it has seen none.
+func observeNow(ctx context.Context, b *runtime.Browser, tab, mode string, maxTokens int) *action.Result {
+	p, _, err := b.Page(tab)
+	if err != nil {
+		return action.Fail("observe", err)
+	}
+	return p.Wait(ctx, page.WaitOptions{Common: page.Common{Observe: mode, MaxTokens: maxTokens}, TimeMS: 1})
+}
+
+// observeInto replaces r's observation with one of tab.
+func (a *Agent) observeInto(ctx context.Context, b *runtime.Browser, r *tools.Result, tab, mode string, maxTokens int) {
+	o := observeNow(ctx, b, tab, mode, maxTokens)
+	if o == nil || o.Error != nil {
+		return
+	}
+	if s := o.Snapshot; s != nil {
+		r.Snapshot = &tools.Snapshot{Kind: s.Mode, Refs: s.Refs, Text: s.Text, Truncated: s.Truncated}
+		b.SetRefTab(tab)
+	}
+	r.URL, r.Title, r.Tab = o.URL, o.Title, tab
+}
+
+// stepArgs returns a batch step's arguments with the observation turned off.
+func stepArgs(args map[string]any, observe bool) (json.RawMessage, error) {
+	m := make(map[string]any, len(args)+1)
+	for k, v := range args {
+		m[k] = v
+	}
+	if observe {
+		m["observe"] = "none"
+	}
+	return json.Marshal(m)
+}

@@ -11,7 +11,7 @@ import (
 
 // TestSecret checks that the API token never prints and is still usable.
 //
-// Test 10-CFG-01 (secrets: String, GoString, JSON and text encodings are masked; Reveal is not).
+// Secrets: String, GoString, JSON and text encodings are masked; Reveal is not.
 func TestSecret(t *testing.T) {
 	s := Secret("hunter2")
 	j, _ := json.Marshal(s)
@@ -31,7 +31,7 @@ func TestSecret(t *testing.T) {
 
 // TestBindValidation covers server.bind syntax and the API token requirement.
 //
-// Test 10-CFG-01 (server.bind: IP or hostname, no port or scheme; non-loopback needs a token).
+// Server.bind: IP or hostname, no port or scheme; non-loopback needs a token.
 func TestBindValidation(t *testing.T) {
 	ok := []string{"127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost", "LOCALHOST"}
 	for _, b := range ok {
@@ -65,7 +65,7 @@ func TestBindValidation(t *testing.T) {
 
 // TestFileTypeErrors checks that type mismatches name the dotted key, never a Go field path.
 //
-// Test 10-CFG-01 (file type errors name the key; bare integers for durations are rejected).
+// File type errors name the key; bare integers for durations are rejected.
 func TestFileTypeErrors(t *testing.T) {
 	cases := map[string]string{
 		"[server]\nport = \"9333\"\n":        "config.toml:2: server.port: expected an integer, got a string",
@@ -91,7 +91,7 @@ func TestFileTypeErrors(t *testing.T) {
 
 // TestFileBOM checks that a leading UTF-8 byte order mark is ignored.
 //
-// Test 10-CFG-01 (files saved by editors that add a BOM still load).
+// Files saved by editors that add a BOM still load.
 func TestFileBOM(t *testing.T) {
 	l, err := rload(t, "\uFEFF[sessions]\nmax = 7\n", nil)
 	if err != nil || l.Config.Sessions.Max != 7 {
@@ -101,7 +101,7 @@ func TestFileBOM(t *testing.T) {
 
 // TestEnvExtras covers the update opt-out variable and unknown variable warnings.
 //
-// Test 10-CFG-01 (REYA_BROWSER_NO_UPDATE_CHECK; unknown REYA_BROWSER_* variables warn with a suggestion).
+// REYA_BROWSER_NO_UPDATE_CHECK; unknown REYA_BROWSER_* variables warn with a suggestion.
 func TestEnvExtras(t *testing.T) {
 	l, err := rload(t, "", map[string]string{NoUpdateCheckEnv: "1"})
 	if err != nil || l.Config.Update.Check {
@@ -131,7 +131,7 @@ func TestEnvExtras(t *testing.T) {
 
 // TestEntriesAreValidTOML checks that `config show` output parses back and masks URL secrets.
 //
-// Test 10-CFG-01 (Entries renders valid TOML; webhook userinfo and query strings are masked).
+// Entries renders valid TOML; webhook userinfo and query strings are masked.
 func TestEntriesAreValidTOML(t *testing.T) {
 	l, err := rload(t, `[server]
 api_token = "tok"

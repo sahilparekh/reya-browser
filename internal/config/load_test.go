@@ -38,11 +38,11 @@ func envMap(vars map[string]string) func(string) string {
 
 // TestPrecedence checks flags > env > file > defaults, and the origin of each value.
 //
-// Test 10-CFG-01: the same key set by a flag, the environment, the file and the defaults
+// The same key set by a flag, the environment, the file and the defaults
 // resolves by precedence, and the origin tracker (for `config show --origin`) names the source.
 func TestPrecedence(t *testing.T) {
 	d := testDirs(t)
-	path := writeConfig(t, d, "[sessions]\nmax = 4\n")
+	path := writeConfig(t, d, "[sessions]\nmax = 3\n")
 	env := map[string]string{"REYA_BROWSER_SESSIONS_MAX": "6"}
 	flags := []Flag{{Key: "sessions.max", Value: "5", Name: "--max-sessions"}}
 
@@ -56,8 +56,8 @@ func TestPrecedence(t *testing.T) {
 	}{
 		{"flag", flags, env, true, 5, Origin{SourceFlag, "--max-sessions"}},
 		{"env", nil, env, true, 6, Origin{SourceEnv, "REYA_BROWSER_SESSIONS_MAX"}},
-		{"file", nil, nil, true, 4, Origin{SourceFile, path}},
-		{"default", nil, nil, false, 8, Origin{SourceDefault, ""}},
+		{"file", nil, nil, true, 3, Origin{SourceFile, path}},
+		{"default", nil, nil, false, 4, Origin{SourceDefault, ""}},
 	}
 	for _, s := range steps {
 		if !s.file {
@@ -93,7 +93,7 @@ func TestPrecedence(t *testing.T) {
 
 // TestLoadAllSources loads every kind of value from each source.
 //
-// Test 10-CFG-01 (types, lists, durations, nested tables, defaults kept for unset keys).
+// Types, lists, durations, nested tables, defaults kept for unset keys.
 func TestLoadAllSources(t *testing.T) {
 	d := testDirs(t)
 	path := writeConfig(t, d, `
@@ -103,7 +103,9 @@ allowed_hosts = ["rb.local"]
 
 [sessions]
 idle_timeout = "1h30m"
-default_headless = true
+
+[browser]
+raise_window = true
 
 [policy]
 dialog = { confirm = "accept" }
@@ -134,11 +136,11 @@ allowed_roots = ["/srv/files"]
 	if c.Server.Port != 9444 || !slices.Equal(c.Server.AllowedHosts, []string{"rb.local"}) || c.Server.Bind != "127.0.0.2" {
 		t.Errorf("server = %+v", c.Server)
 	}
-	if c.Sessions.IdleTimeout.Std() != 90*time.Minute || !c.Sessions.DefaultHeadless || c.Sessions.Max != 8 {
+	if c.Sessions.IdleTimeout.Std() != 90*time.Minute || !c.Browser.RaiseWindow || c.Sessions.Max != 4 {
 		t.Errorf("sessions = %+v", c.Sessions)
 	}
 	// An inline table sets only the keys it names.
-	if c.Policy.Dialog != (DialogPolicy{Alert: "accept", Confirm: "accept", Prompt: "dismiss", BeforeUnload: "accept"}) {
+	if c.Policy.Dialog != (DialogPolicy{Alert: "accept", Confirm: "accept", Prompt: "ask", BeforeUnload: "accept", AskTimeout: Duration(2 * time.Minute)}) {
 		t.Errorf("dialog = %+v", c.Policy.Dialog)
 	}
 	if o, _ := l.Origin("policy.dialog.alert"); o.Source != SourceDefault {
@@ -194,8 +196,8 @@ allowed_roots = ["/srv/files"]
 
 // TestUnknownKeys checks strict rejection with helpful messages.
 //
-// Test 10-CFG-01 (unknown keys in the file and in flags are rejected, naming the key, the line,
-// the closest valid key and the valid keys of the section).
+// Unknown keys in the file and in flags are rejected, naming the key, the line, the closest valid
+// key and the valid keys of the section.
 func TestUnknownKeys(t *testing.T) {
 	d := testDirs(t)
 	path := writeConfig(t, d, "[sessions]\nmax = 3\nmaxx = 4\n\n[sesions]\nengine = \"chrome\"\n")
@@ -205,7 +207,7 @@ func TestUnknownKeys(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{
-		path + `:3: unknown key "sessions.maxx" (did you mean "sessions.max"?); valid keys in [sessions]: max, default_headless, idle_timeout, engine`,
+		path + `:3: unknown key "sessions.maxx" (did you mean "sessions.max"?); valid keys in [sessions]: max, idle_timeout, engine`,
 		`unknown key "sesions" (did you mean "sessions"?); valid sections:`,
 	} {
 		if !strings.Contains(msg, want) {
@@ -227,7 +229,7 @@ func TestUnknownKeys(t *testing.T) {
 
 // TestBadValues checks type and range errors, which name the key and the value's origin.
 //
-// Test 10-CFG-01 (errors say where a bad value came from).
+// Errors say where a bad value came from.
 func TestBadValues(t *testing.T) {
 	d := testDirs(t)
 	cases := []struct {
@@ -266,7 +268,7 @@ func TestBadValues(t *testing.T) {
 
 // TestDefaultsAreValid checks that the built-in defaults pass validation and round-trip lists.
 //
-// Test 10-CFG-01 (defaults layer).
+// Defaults layer.
 func TestDefaultsAreValid(t *testing.T) {
 	d := testDirs(t)
 	c := Default(d)
@@ -291,7 +293,7 @@ func TestDefaultsAreValid(t *testing.T) {
 
 // TestExplicitFileAndCandidates checks file selection.
 //
-// Test 10-CFG-02 (config file location per OS, including the macOS fallback under ~/.config).
+// Config file location per OS, including the macOS fallback under ~/.config.
 func TestExplicitFileAndCandidates(t *testing.T) {
 	home := t.TempDir()
 	mac, err := resolve(envOf("darwin", home, nil))

@@ -1,0 +1,111 @@
+package agent
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/vault"
+)
+
+// guardPages adds the pages these tests use to the rig's site.
+func guardPages(r *rig) {
+	page := func(path, body string) {
+		r.svcSite.HandleFunc("app.test", "GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, body)
+		})
+	}
+	page("/guard/form", `<!doctype html><meta charset="utf-8"><title>Guard</title>
+<input id="pw" type="password" aria-label="Password">
+<button id="push" onclick="history.pushState(null, '', '/guard/form#step2')">Next step</button>
+<a id="away" href="/guard/plain">Leave</a>`)
+	page("/guard/plain", `<!doctype html><title>Plain</title><p>Nothing secret here</p>`)
+	page("/guard/confirm", `<!doctype html><title>Confirm</title>
+<button id="go" onclick="document.body.dataset.clicked = '1'; confirm('Really?')">Go</button>`)
+	page("/guard/title", `<!doctype html><meta charset="utf-8"><title>`+strings.Repeat("x", 70)+reviewPass+` tail</title><p>t</p>`)
+}
+
+// Once a secret is typed into a page, scripts and raw reads are refused on that tab for as long
+// as that document lives: same-document navigation keeps the block, a new document lifts it.
+func TestEvaluateGuardFollowsTheDocument(t *testing.T) {
+	r := startRig(t)
+	guardPages(r)
+	r.must("open", `{"url":"https://app.test/guard/form"}`)
+	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
+		t.Fatalf("eval before any secret was typed failed:\n%s", text)
+	}
+	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
+	blocked := func(when string) {
+		t.Helper()
+		for _, c := range [][2]string{
+			{"eval", `{"expression":"1+1"}`},
+			{"eval", `{"expression":"1+1","world":"main"}`},
+			{"read", `{"format":"html"}`},
+			{"read", `{}`},
+		} {
+			_, res := r.call(c[0], c[1])
+			if res.Error == nil || res.Error.Code != vault.CodeEvaluateBlocked {
+				t.Errorf("%s: %s %s = %+v", when, c[0], c[1], res.Error)
+			}
+		}
+	}
+	blocked("after the fill")
+	r.must("click", `{"target":"#push"}`)
+	blocked("after a same-document navigation")
+	r.must("click", `{"target":"#away"}`)
+	r.must("wait", `{"for":"title","value":"Plain"}`)
+	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() || !strings.Contains(text, "2") {
+		t.Errorf("eval on the next document:\n%s", text)
+	}
+	if text, res := r.call("read", `{}`); res.IsError() || !strings.Contains(text, "Nothing secret") {
+		t.Errorf("read on the next document:\n%s", text)
+	}
+}
+
+// A click whose page opens a confirm dialog did its work: it is reported as done, says it was
+// interrupted, and the dialog waits for an answer.
+func TestWatchedClickInterruptedByDialog(t *testing.T) {
+	r := startRig(t)
+	guardPages(r)
+	r.must("open", `{"url":"https://app.test/guard/confirm"}`)
+	text, res := r.call("click", `{"target":"#go"}`)
+	if res.IsError() {
+		t.Fatalf("the click was reported as failed:\n%s", text)
+	}
+	d, _ := res.Data.(map[string]any)
+	if d[runtime.Interrupted] != "dialog" {
+		t.Errorf("data = %#v", res.Data)
+	}
+	found := false
+	for _, n := range res.Notices {
+		found = found || n.Type == "action.interrupted"
+	}
+	if !found {
+		t.Errorf("no interrupted notice:\n%s", text)
+	}
+	r.must("dialog", `{"action":"accept"}`)
+	if text, _ := r.call("eval", `{"expression":"document.body.dataset.clicked"}`); !strings.Contains(text, "1") {
+		t.Errorf("the click did not reach the page:\n%s", text)
+	}
+}
+
+// Text cut for display is masked first, and a value cut short by a lower layer (the snapshot
+// header clips long titles) is hidden from its first characters on.
+func TestMaskBeforeCutInTabsAndTitles(t *testing.T) {
+	r := startRig(t)
+	guardPages(r)
+	opened := r.must("open", `{"url":"https://app.test/guard/title"}`)
+	snap := r.must("snapshot", `{}`)
+	tabs := r.must("tabs", `{"action":"list"}`)
+	for _, s := range []string{opened, snap, tabs} {
+		if strings.Contains(s, reviewPass[:6]) {
+			t.Errorf("part of the secret shows:\n%s", s)
+		}
+	}
+	if !strings.Contains(snap, "[secret:APP_PASS") {
+		t.Errorf("the snapshot header does not mark the cut secret:\n%s", snap)
+	}
+}

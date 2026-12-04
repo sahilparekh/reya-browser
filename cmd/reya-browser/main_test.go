@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/reya-ai/reya-browser/internal/tools"
 )
 
 func TestRun(t *testing.T) {
@@ -15,7 +17,19 @@ func TestRun(t *testing.T) {
 		{nil, 0, "Usage:"},
 		{[]string{"version"}, 0, "reya-browser dev"},
 		{[]string{"help"}, 0, "Commands:"},
-		{[]string{"nope"}, 2, "not implemented"},
+		{[]string{"nope"}, 2, "unknown command"},
+		{[]string{"click", "--help"}, 0, "reya-browser click [target]"},
+		{[]string{"click", "--bogus"}, 2, "has no flag --bogus"},
+		{[]string{"open"}, 2, "INVALID_PARAMS"},
+		{[]string{"mcp", "--help"}, 0, "Serve the browser tools"},
+		{[]string{"mcp", "extra"}, 2, "unexpected argument"},
+		{[]string{"mcp", "--headless", "--headed"}, 2, "contradict"},
+		{[]string{"mcp", "--max-tokens", "0"}, 2, "positive"},
+		{[]string{"mcp", "--tools", "screenshot"}, 1, "not available"},
+		{[]string{"mcp", "--tools", "nope"}, 1, "unknown tool"},
+		{[]string{"mcp", "--tool-prefix", "a.b"}, 1, "tool_prefix"},
+		{[]string{"screenshot"}, 1, "NOT_IMPLEMENTED"},
+		{[]string{"snapshot", "--headless", "--headed"}, 2, "contradict"},
 	}
 	for _, c := range cases {
 		var out, errb bytes.Buffer
@@ -25,6 +39,16 @@ func TestRun(t *testing.T) {
 		}
 		if got := out.String() + errb.String(); !strings.Contains(got, c.contains) {
 			t.Errorf("%v: output %q missing %q", c.args, got, c.contains)
+		}
+	}
+}
+
+func TestUsageHidesPlannedTools(t *testing.T) {
+	var out bytes.Buffer
+	usage(&out)
+	for _, s := range tools.Default().All() {
+		if got := strings.Contains(out.String(), "\n  "+s.Name+" "); got == s.Planned {
+			t.Errorf("%s listed=%v planned=%v", s.Name, got, s.Planned)
 		}
 	}
 }

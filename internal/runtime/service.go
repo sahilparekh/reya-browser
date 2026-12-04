@@ -1,0 +1,507 @@
+// Package runtime composes the engine packages into a working browser service: a session manager
+// whose every session gets its network capture, request router, console capture, tab tracker and
+// page engines wired together, with the secrets vault expanding placeholders and masking every
+// text that flows back to an agent.
+//
+// A [Service] is one process's engine. Tool adapters reach a session's browser through
+// [Service.Use], which applies the session manager's lease rules and hands them a [Browser]: the
+// running browser of that session with its tabs and pages.
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/reya-ai/reya-browser/internal/launcher"
+	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/supervisor"
+	"github.com/reya-ai/reya-browser/internal/vault"
+)
+
+// Error codes owned by the runtime.
+const (
+	// CodeVaultUnavailable: the vault exists but this process could not open it.
+	CodeVaultUnavailable action.Code = "VAULT_UNAVAILABLE"
+	// CodeEngineUnavailable: the requested browser engine is not available.
+	CodeEngineUnavailable action.Code = "ENGINE_UNAVAILABLE"
+)
+
+// Options configures a Service.
+type Options struct {
+	// Config is the effective configuration.
+	Config config.Config
+	// Dirs are the resolved directories. Data and Cache are required.
+	Dirs config.Dirs
+	// Version is the binary's version, written into HAR exports.
+	Version string
+
+	// Vault, when set, is the open vault to use; the Service does not close it. When nil the
+	// vault in <data>/vault is opened if it exists (see NoVault).
+	Vault *vault.Vault
+	// NoVault runs without a vault even if one exists: placeholders are refused and nothing is
+	// masked beyond what pages typed.
+	NoVault bool
+	// VaultSources are the key sources for opening <data>/vault. Nil means the default sources
+	// (environment, key file, OS keyring).
+	VaultSources []vault.KeySource
+
+	// Resolve finds the browser binary for an engine. Nil means discovery (system Chrome first).
+	Resolve func(ctx context.Context, engine string) (browser.Binary, error)
+	// Launch is the template for every browser launch (extra arguments, timeouts).
+	Launch launcher.Options
+	// Headless, when set, overrides browser.headless.
+	Headless *bool
+	// SweepOrphans ends browsers a previous run left behind before the first session.
+	SweepOrphans bool
+	// ReapInterval overrides the idle reaper's tick (tests); 0 keeps the default.
+	ReapInterval time.Duration
+
+	// Logger receives diagnostics. Nil discards them. It never receives secret values.
+	Logger *slog.Logger
+}
+
+// Service runs browser sessions for agents.
+type Service struct {
+	o        Options
+	cfg      config.Config
+	log      *slog.Logger
+	bus      *events.Broker
+	profiles *profile.Store
+	mgr      *session.Manager
+
+	vault    *vault.Vault
+	ownVault bool
+	vaultErr error
+	masker   textMasker // every source's values; never nil after New
+	secrets  SecretSource
+	host     *HostSecrets // nil unless secrets.source includes host
+
+	mu       sync.Mutex
+	sessions map[string]*Session // by session id
+	closed   bool
+}
+
+// New starts a Service. Close it when done: it closes every session it started.
+func New(ctx context.Context, o Options) (*Service, error) {
+	if o.Dirs.Data == "" || o.Dirs.Cache == "" {
+		return nil, errors.New("runtime: data and cache directories are required")
+	}
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	s := &Service{o: o, cfg: o.Config, log: log, sessions: map[string]*Session{}}
+	s.bus = events.New(events.Config{})
+
+	if err := s.openSecrets(); err != nil {
+		s.bus.Close()
+		return nil, err
+	}
+	m := s.masker
+	s.bus.AddTransformer(func(e events.Event) (events.Event, bool) {
+		if len(e.Data) > 0 {
+			e.Data = m.MaskBytes(e.Data)
+		}
+		return e, true
+	})
+
+	var err error
+	s.profiles, err = profile.Open(profile.Options{Root: filepath.Join(o.Dirs.Data, "profiles"), Bus: s.bus, Logger: log})
+	if err != nil {
+		s.closeVault()
+		s.bus.Close()
+		return nil, fmt.Errorf("runtime: profiles: %w", err)
+	}
+	ephemeral := filepath.Join(o.Dirs.Cache, "ephemeral")
+	if err := os.MkdirAll(ephemeral, 0o700); err != nil {
+		s.closeVault()
+		s.bus.Close()
+		return nil, fmt.Errorf("runtime: %w", err)
+	}
+	downloads := s.cfg.Downloads.Dir
+	if downloads != "" {
+		if err := os.MkdirAll(downloads, 0o700); err != nil {
+			s.closeVault()
+			s.bus.Close()
+			return nil, fmt.Errorf("runtime: downloads directory: %w", err)
+		}
+	}
+	resolve := o.Resolve
+	if resolve == nil {
+		resolve = discover
+	}
+	headless := s.cfg.Browser.HeadlessFor(hasDisplay())
+	if o.Headless != nil {
+		headless = *o.Headless
+	}
+	idle := s.cfg.Sessions.IdleTimeout.Std()
+	if idle == 0 {
+		idle = -1 // 0 in the config means never
+	}
+	so := session.Options{
+		Profiles:      s.profiles,
+		EphemeralRoot: ephemeral,
+		// Download folders are made here, per session id (see newSession), so a later session
+		// of the same name never sees an earlier one's files.
+		DownloadsRoot: "",
+		RunDir:        o.Dirs.Run,
+		Bus:           s.bus,
+		Resolve:       resolve,
+		Launch:        o.Launch,
+		Supervise:     s.supervise,
+		Defaults:      session.Config{Engine: s.cfg.Sessions.Engine, Headless: &headless},
+		Max:           s.cfg.Sessions.Max,
+		IdleTimeout:   idle,
+		EvictAfter:    s.cfg.Sessions.EvictAfter.Std(),
+		LeaseTTL:      s.cfg.Sessions.LeaseTTL.Std(),
+		ReapInterval:  o.ReapInterval,
+		PrivateReads:  s.cfg.Sessions.PrivateReads,
+		AgentForce:    s.cfg.Sessions.AgentForce,
+		Logger:        log,
+	}
+	s.mgr, err = session.New(so)
+	if err != nil {
+		s.closeVault()
+		s.bus.Close()
+		return nil, fmt.Errorf("runtime: sessions: %w", err)
+	}
+	if o.SweepOrphans {
+		if res, err := s.mgr.SweepOrphans(ctx); err != nil {
+			log.Warn("sweeping browsers left by an earlier run failed", "err", err)
+		} else if n := len(res.Browsers.Reaped); n > 0 {
+			log.Info("ended browsers left by an earlier run", "count", n)
+		}
+	}
+	return s, nil
+}
+
+// discover resolves a browser binary with the operator's environment (REYA_BROWSER_CHROME_PATH)
+// and the installed browsers.
+func discover(ctx context.Context, engine string) (browser.Binary, error) {
+	if engine != "" && engine != browser.EngineChrome {
+		return browser.Binary{}, action.New(CodeEngineUnavailable, fmt.Sprintf("engine %q is not available in this build", engine),
+			`Use engine "chrome".`)
+	}
+	bin, err := browser.Resolve(ctx, browser.DiscoverOpts{})
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return browser.Binary{}, action.Cancelled()
+	}
+	return bin, err
+}
+
+func (s *Service) openVault() error {
+	switch {
+	case s.o.Vault != nil:
+		s.vault = s.o.Vault
+	case s.o.NoVault:
+		return nil
+	default:
+		dir := VaultDir(s.o.Dirs)
+		if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+			return nil // no vault yet: nothing to mask, placeholders are refused
+		}
+		sources := s.o.VaultSources
+		if sources == nil {
+			var err error
+			sources, err = vault.DefaultKeySources(vault.KeyConfig{Keyring: true, Configured: true})
+			if err != nil {
+				s.vaultErr = err
+				s.log.Warn("the vault cannot be opened: no key source", "code", action.CodeOf(err))
+				return nil
+			}
+		}
+		v, err := vault.Open(dir, vault.Options{Sources: sources, DataDir: s.o.Dirs.Data, Logger: s.log})
+		if err != nil {
+			// Placeholders are refused and secret tools report why. Values cannot be masked
+			// either, but no value can be typed by this process without the vault.
+			s.vaultErr = err
+			s.log.Warn("the vault cannot be opened; secrets are unavailable in this process", "code", action.CodeOf(err))
+			return nil
+		}
+		s.vault, s.ownVault = v, true
+	}
+	return nil
+}
+
+// textMasker hides secret values in text.
+type textMasker interface {
+	MaskString(s string) string
+	MaskBytes(b []byte) []byte
+	MaskTail(b []byte) []byte
+}
+
+// openSecrets sets up the configured secret sources: the vault, values handed over by the host
+// program, both, or none.
+func (s *Service) openSecrets() error {
+	src := s.cfg.Secrets.Source
+	if src == "" {
+		src = SourceVault
+	}
+	if src == SourceVault || src == SourceVaultHost {
+		if err := s.openVault(); err != nil {
+			return err
+		}
+	}
+	vs := &vaultSource{v: s.vault, err: s.vaultErr}
+	if src == SourceHost || src == SourceVaultHost {
+		var audit func(vault.AuditEntry) error
+		if s.vault != nil {
+			audit = s.vault.Audit
+		}
+		s.host = newHostSecrets(audit, s.log)
+	}
+	switch src {
+	case SourceOff:
+		s.secrets = offSource{}
+	case SourceHost:
+		s.secrets = s.host
+	case SourceVaultHost:
+		s.secrets = &layered{host: s.host, vault: vs}
+	default:
+		s.secrets = vs
+	}
+	s.masker = s.secrets
+	return nil
+}
+
+// HostSecrets returns the store of secrets handed over by the host program, or nil when the
+// configured source does not include host. Only operator channels may write to it.
+func (s *Service) HostSecrets() *HostSecrets { return s.host }
+
+// SecretsSource returns the configured secrets source name.
+func (s *Service) SecretsSource() string {
+	if s.cfg.Secrets.Source == "" {
+		return SourceVault
+	}
+	return s.cfg.Secrets.Source
+}
+
+func (s *Service) closeVault() {
+	if s.ownVault && s.vault != nil {
+		_ = s.vault.Close()
+	}
+}
+
+// VaultDir is where the vault lives.
+func VaultDir(d config.Dirs) string { return filepath.Join(d.Data, "vault") }
+
+// Close closes every session and releases what the Service holds.
+func (s *Service) Close(ctx context.Context) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	s.mgr.Shutdown(ctx)
+	s.mu.Lock()
+	rts := make([]*Session, 0, len(s.sessions))
+	for _, rt := range s.sessions {
+		rts = append(rts, rt)
+	}
+	s.mu.Unlock()
+	for _, rt := range rts {
+		rt.close()
+	}
+	if s.host != nil {
+		s.host.Close()
+	}
+	s.closeVault()
+	s.bus.Close()
+}
+
+// Config returns the effective configuration.
+func (s *Service) Config() config.Config { return s.cfg }
+
+// Dirs returns the directories.
+func (s *Service) Dirs() config.Dirs { return s.o.Dirs }
+
+// Version returns the binary version the Service was started with.
+func (s *Service) Version() string { return s.o.Version }
+
+// Manager returns the session manager.
+func (s *Service) Manager() *session.Manager { return s.mgr }
+
+// Profiles returns the persistent profile store.
+func (s *Service) Profiles() *profile.Store { return s.profiles }
+
+// Bus returns the event bus.
+func (s *Service) Bus() *events.Broker { return s.bus }
+
+// Vault returns the open vault, or nil with the reason it is not available (nil when there is
+// simply no vault yet).
+func (s *Service) Vault() (*vault.Vault, error) { return s.vault, s.vaultErr }
+
+// Secrets returns the source that resolves secret placeholders.
+func (s *Service) Secrets() SecretSource { return s.secrets }
+
+// Mask hides every vault value in text. It is the last step of every output path.
+func (s *Service) Mask(text string) string {
+	if text == "" {
+		return text
+	}
+	return s.masker.MaskString(text)
+}
+
+// MaskClipped is Mask for text that may hold pieces cut short by a lower layer and marked with
+// "…" (a title or a name in a snapshot): the start of a value just before an ellipsis is hidden
+// too, as "[secret:NAME…]". Starts shorter than six bytes are too ambiguous to hide.
+func (s *Service) MaskClipped(text string) string {
+	out := s.Mask(text)
+	if !strings.Contains(out, "…") {
+		return out
+	}
+	var b strings.Builder
+	rest := out
+	for {
+		i := strings.Index(rest, "…")
+		if i < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		// Only the current line can hold the cut value.
+		seg := rest[:i]
+		head := ""
+		if j := strings.LastIndexByte(seg, '\n'); j >= 0 {
+			head, seg = seg[:j+1], seg[j+1:]
+		}
+		b.WriteString(head)
+		b.Write(s.masker.MaskTail([]byte(seg)))
+		b.WriteString("…")
+		rest = rest[i+len("…"):]
+	}
+}
+
+// MaskBytes is Mask for bytes.
+func (s *Service) MaskBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	return s.masker.MaskBytes(b)
+}
+
+// Use runs fn with the browser of the session named ref (the caller's current or default
+// session when ref is empty), under the lease rules for access.
+func (s *Service) Use(ctx context.Context, c session.Caller, ref string, access session.Access,
+	fn func(ctx context.Context, b *Browser) error) ([]session.Notice, error) {
+	sn, err := s.mgr.Use(ctx, c, ref, access, func(ctx context.Context, ss *session.Session, inst *supervisor.Instance) error {
+		rt := s.runtimeOf(ss.ID())
+		if rt == nil {
+			return action.New(session.CodeNotFound, fmt.Sprintf("session %q is not ready", ss.Name()), "Retry in a moment.")
+		}
+		b, err := rt.browser(ctx, inst)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return action.Cancelled()
+			}
+			return err
+		}
+		// Secrets handed over for this connection reach the sessions it holds.
+		if s.host != nil {
+			if info := ss.Info(); info.Lease != nil && info.Lease.Owner == c.Owner {
+				s.host.Attach(c.Owner, ss.Name())
+			}
+		}
+		if fn == nil {
+			return nil
+		}
+		return fn(ctx, b)
+	})
+	// A call cancelled while its session was being found, started or launched is reported as
+	// cancelled, whatever the step that noticed it said.
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		var ae *action.Error
+		if !errors.As(err, &ae) || ae.Code != action.CodeCancelled {
+			err = action.Cancelled()
+		}
+	}
+	return sn, err
+}
+
+// Session returns the runtime of a session by id, or nil.
+func (s *Service) Session(id string) *Session { return s.runtimeOf(id) }
+
+func (s *Service) runtimeOf(id string) *Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id]
+}
+
+// supervise is called by the session manager for every session it launches: it attaches the
+// session's runtime to the browser's lifecycle.
+func (s *Service) supervise(o *supervisor.Options) {
+	var ss *session.Session
+	for _, x := range s.mgr.Sessions() {
+		if x.ID() == o.Session {
+			ss = x
+			break
+		}
+	}
+	if ss == nil {
+		s.log.Error("a session started that the manager does not list", "session", o.Session)
+		return
+	}
+	rt := newSession(s, ss, o.Launch.Headless)
+	s.mu.Lock()
+	if old := s.sessions[ss.ID()]; old != nil {
+		defer old.close()
+	}
+	s.sessions[ss.ID()] = rt
+	s.mu.Unlock()
+	prev := o.Setup
+	o.Setup = func(ctx context.Context, inst *supervisor.Instance) error {
+		if prev != nil {
+			if err := prev(ctx, inst); err != nil {
+				return err
+			}
+		}
+		return rt.setup(ctx, inst)
+	}
+	go func() {
+		<-ss.Done()
+		rt.close()
+		s.mu.Lock()
+		if s.sessions[ss.ID()] == rt {
+			delete(s.sessions, ss.ID())
+		}
+		s.mu.Unlock()
+		if s.host != nil {
+			s.host.Forget(ss.Name())
+		}
+		s.bus.CloseSession(ss.ID())
+	}()
+}
+
+// sessionDir returns <data>/sessions/<session id>/<sub>, created with mode 0700. Folders are
+// keyed by id, never by name: names are reused, ids are not.
+func (s *Service) sessionDir(id, sub string) (string, error) {
+	dir := filepath.Join(s.o.Dirs.Data, "sessions", id, sub)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// expandHome turns a leading ~ into the home directory.
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}

@@ -18,10 +18,13 @@ import (
 type Config struct {
 	Server    Server    `toml:"server"`
 	Sessions  Sessions  `toml:"sessions"`
+	Browser   Browser   `toml:"browser"`
 	Policy    Policy    `toml:"policy"`
 	HITL      HITL      `toml:"hitl"`
 	Uploads   Uploads   `toml:"uploads"`
 	Downloads Downloads `toml:"downloads"`
+	Network   Network   `toml:"network"`
+	Secrets   Secrets   `toml:"secrets"`
 	MCP       MCP       `toml:"mcp"`
 	Update    Update    `toml:"update"`
 	Webhooks  Webhooks  `toml:"webhooks"`
@@ -45,12 +48,21 @@ type Server struct {
 type Sessions struct {
 	// Max is the number of sessions that may run at once.
 	Max int `toml:"max"`
-	// DefaultHeadless starts new sessions without a window.
-	DefaultHeadless bool `toml:"default_headless"`
 	// IdleTimeout closes a session after this long without calls; 0 never closes it.
 	IdleTimeout Duration `toml:"idle_timeout"`
 	// Engine is the default browser engine: chrome or cloak.
 	Engine string `toml:"engine"`
+	// EvictAfter is how long a session must have been idle before it may be closed to make room
+	// for a new one when the limit is reached.
+	EvictAfter Duration `toml:"evict_after"`
+	// LeaseTTL is how long a session stays reserved for its agent without a call.
+	LeaseTTL Duration `toml:"lease_ttl"`
+	// PrivateReads refuses reads (snapshots, network logs) of a session leased to another live
+	// agent.
+	PrivateReads bool `toml:"private_reads"`
+	// AgentForce lets agents force the release of another agent's live lease. Meant for
+	// single-user setups; by default only a person may.
+	AgentForce bool `toml:"agent_force"`
 }
 
 // Policy configures automatic behavior on pages.
@@ -61,12 +73,14 @@ type Policy struct {
 	Dialog DialogPolicy `toml:"dialog"`
 }
 
-// DialogPolicy is the automatic answer, accept or dismiss, per JavaScript dialog type.
+// DialogPolicy is the answer per JavaScript dialog type: accept or dismiss at once, or ask, which
+// holds the dialog for the agent (a notice tells it) until AskTimeout, then dismisses it.
 type DialogPolicy struct {
-	Alert        string `toml:"alert"`
-	Confirm      string `toml:"confirm"`
-	Prompt       string `toml:"prompt"`
-	BeforeUnload string `toml:"beforeunload"`
+	Alert        string   `toml:"alert"`
+	Confirm      string   `toml:"confirm"`
+	Prompt       string   `toml:"prompt"`
+	BeforeUnload string   `toml:"beforeunload"`
+	AskTimeout   Duration `toml:"ask_timeout"`
 }
 
 // HITL configures human-in-the-loop behavior.
@@ -75,9 +89,31 @@ type HITL struct {
 	AgentReadsWhilePaused bool `toml:"agent_reads_while_paused"`
 }
 
+// Browser configures the browser windows of sessions.
+type Browser struct {
+	// Headless is auto (a visible window when a display exists, none otherwise), true or false.
+	// A session may override it when it is created.
+	Headless string `toml:"headless" env:"REYA_BROWSER_HEADLESS"`
+	// RaiseWindow lets an action bring the session's browser window in front of other
+	// applications. Off by default: tabs are activated inside their window without raising it.
+	RaiseWindow bool `toml:"raise_window"`
+}
+
+// HeadlessFor reports whether sessions start without a window, given whether a display exists.
+func (b Browser) HeadlessFor(display bool) bool {
+	switch strings.ToLower(strings.TrimSpace(b.Headless)) {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	return !display
+}
+
 // Uploads limits which files pages may receive.
 type Uploads struct {
-	// AllowedRoots are directories (a leading ~ means the home directory) files may be uploaded from.
+	// AllowedRoots are directories (a leading ~ means the home directory) files may be uploaded
+	// from, besides each session's own upload and download folders.
 	AllowedRoots []string `toml:"allowed_roots"`
 }
 
@@ -85,6 +121,32 @@ type Uploads struct {
 type Downloads struct {
 	// Dir is the downloads root; each session gets a subdirectory.
 	Dir string `toml:"dir"`
+}
+
+// Network configures network capture.
+type Network struct {
+	// BodyPolicy decides which response bodies are kept as soon as a request finishes: auto
+	// (documents, API calls and other text up to a size cap), all, or none. Bodies not kept can
+	// still be fetched on demand while the browser holds them.
+	BodyPolicy string `toml:"body_policy"`
+	// MaxEntries caps the requests kept per session; the oldest go first.
+	MaxEntries int `toml:"max_entries"`
+	// BodyMaxMB is the largest single body kept, in MiB.
+	BodyMaxMB int `toml:"body_max_mb"`
+	// BodyMemoryMB caps the memory used by kept bodies per session, in MiB.
+	BodyMemoryMB int `toml:"body_memory_mb"`
+	// RedactHeaders are extra header names whose values are hidden.
+	RedactHeaders []string `toml:"redact_headers"`
+	// RedactKeys are extra query, form and JSON key names whose values are hidden.
+	RedactKeys []string `toml:"redact_keys"`
+}
+
+// Secrets configures where <secret>NAME</secret> placeholders get their values.
+type Secrets struct {
+	// Source is vault (the built-in encrypted vault), host (values handed over by the program
+	// that runs reya-browser, kept in memory per session), vault+host (both; a host value shadows
+	// a vault value of the same name in its session), or off (placeholders are refused).
+	Source string `toml:"source"`
 }
 
 // MCP configures the MCP server.
@@ -114,6 +176,21 @@ type Webhooks struct {
 	URLs []string `toml:"urls" redact:"url"`
 }
 
+// MaxToolPrefix is the longest mcp.tool_prefix: MCP clients take tool names of at most 64
+// characters, and the prefix must leave room for every tool name.
+const MaxToolPrefix = 48
+
+// toolNameChars are the characters MCP clients accept in a tool name.
+const toolNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+
+// clipValue shortens a value quoted in an error.
+func clipValue(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
 // MaxObservationTokens is the hard cap for mcp.max_tokens.
 const MaxObservationTokens = 20000
 
@@ -122,20 +199,27 @@ func Default(d Dirs) Config {
 	return Config{
 		Server: Server{Port: 9333, Bind: "127.0.0.1", AllowedHosts: []string{}},
 		Sessions: Sessions{
-			Max:         8,
+			Max:         4,
 			IdleTimeout: Duration(30 * time.Minute),
 			Engine:      "chrome",
+			EvictAfter:  Duration(2 * time.Minute),
+			LeaseTTL:    Duration(10 * time.Minute),
 		},
 		Policy: Policy{
 			PauseOnCaptcha: true,
-			Dialog:         DialogPolicy{Alert: "accept", Confirm: "dismiss", Prompt: "dismiss", BeforeUnload: "accept"},
+			Dialog: DialogPolicy{Alert: "accept", Confirm: "ask", Prompt: "ask", BeforeUnload: "accept",
+				AskTimeout: Duration(2 * time.Minute)},
 		},
 		HITL:      HITL{AgentReadsWhilePaused: true},
-		Uploads:   Uploads{AllowedRoots: []string{"~/Downloads", "~/Documents"}},
+		Browser:   Browser{Headless: "auto"},
+		Uploads:   Uploads{AllowedRoots: []string{}},
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
-		MCP:       MCP{Tools: "all", MaxTokens: 3000},
-		Update:    Update{Check: true, Channel: "stable"},
-		Webhooks:  Webhooks{URLs: []string{}},
+		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
+			RedactHeaders: []string{}, RedactKeys: []string{}},
+		Secrets:  Secrets{Source: "vault"},
+		MCP:      MCP{Tools: "all", MaxTokens: 3000},
+		Update:   Update{Check: true, Channel: "stable"},
+		Webhooks: Webhooks{URLs: []string{}},
 	}
 }
 
@@ -165,12 +249,44 @@ func (c *Config) Validate() error {
 		bad("sessions.max", "%d must be at least 1", c.Sessions.Max)
 	}
 	oneOf("sessions.engine", c.Sessions.Engine, "chrome", "cloak")
-	oneOf("policy.dialog.alert", c.Policy.Dialog.Alert, "accept", "dismiss")
-	oneOf("policy.dialog.confirm", c.Policy.Dialog.Confirm, "accept", "dismiss")
-	oneOf("policy.dialog.prompt", c.Policy.Dialog.Prompt, "accept", "dismiss")
-	oneOf("policy.dialog.beforeunload", c.Policy.Dialog.BeforeUnload, "accept", "dismiss")
+	c.Browser.Headless = strings.ToLower(strings.TrimSpace(c.Browser.Headless))
+	oneOf("browser.headless", c.Browser.Headless, "auto", "true", "false")
+	oneOf("policy.dialog.alert", c.Policy.Dialog.Alert, "accept", "dismiss", "ask")
+	oneOf("policy.dialog.confirm", c.Policy.Dialog.Confirm, "accept", "dismiss", "ask")
+	oneOf("policy.dialog.prompt", c.Policy.Dialog.Prompt, "accept", "dismiss", "ask")
+	oneOf("policy.dialog.beforeunload", c.Policy.Dialog.BeforeUnload, "accept", "dismiss", "ask")
+	if t := c.Policy.Dialog.AskTimeout.Std(); t > 0 && (t < time.Second || t > time.Hour) {
+		bad("policy.dialog.ask_timeout", "%s must be between 1s and 1h (0 means the default)", c.Policy.Dialog.AskTimeout)
+	}
+	if t := c.Sessions.LeaseTTL.Std(); t > 2*time.Hour {
+		bad("sessions.lease_ttl", "%s is longer than the 2h maximum", c.Sessions.LeaseTTL)
+	}
+	oneOf("network.body_policy", c.Network.BodyPolicy, "auto", "all", "none")
+	if c.Network.MaxEntries < 100 || c.Network.MaxEntries > 1_000_000 {
+		bad("network.max_entries", "%d must be between 100 and 1000000", c.Network.MaxEntries)
+	}
+	if c.Network.BodyMaxMB < 1 || c.Network.BodyMaxMB > 1024 {
+		bad("network.body_max_mb", "%d must be between 1 and 1024", c.Network.BodyMaxMB)
+	}
+	if c.Network.BodyMemoryMB < 1 || c.Network.BodyMemoryMB > 8192 {
+		bad("network.body_memory_mb", "%d must be between 1 and 8192", c.Network.BodyMemoryMB)
+	}
+	for _, h := range c.Network.RedactHeaders {
+		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, " :\r\n") {
+			bad("network.redact_headers", "%q is not a header name", h)
+		}
+	}
+	for _, k := range c.Network.RedactKeys {
+		if strings.TrimSpace(k) == "" {
+			bad("network.redact_keys", "names must not be empty")
+		}
+	}
+	oneOf("secrets.source", c.Secrets.Source, "vault", "host", "vault+host", "off")
 	if c.MCP.MaxTokens < 1 || c.MCP.MaxTokens > MaxObservationTokens {
 		bad("mcp.max_tokens", "%d must be between 1 and %d", c.MCP.MaxTokens, MaxObservationTokens)
+	}
+	if p := c.MCP.ToolPrefix; len(p) > MaxToolPrefix || strings.TrimLeft(p, toolNameChars) != "" {
+		bad("mcp.tool_prefix", "%q must be at most %d letters, digits, '_' or '-'", clipValue(p, 80), MaxToolPrefix)
 	}
 	if strings.TrimSpace(c.MCP.Tools) == "" {
 		bad("mcp.tools", `must be "all" or a comma-separated list of tool names`)
