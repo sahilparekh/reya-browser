@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head><title>Configuring the HTTP client — Widget SDK documentation</title><base href="https://docs.widget.test/v2/guide/"></head>
+<body>
+<div class="topbar"><a href="/">Widget SDK</a> <a href="/v2/api/">API reference</a> <a href="https://github.test/widget/sdk">GitHub</a></div>
+<div class="container">
+<nav class="sidebar toc" role="navigation">
+  <ul>
+    <li><a href="install.html">Installation</a></li>
+    <li><a href="quickstart.html">Quickstart</a></li>
+    <li><a href="client.html" class="active">Configuring the HTTP client</a>
+      <ul><li><a href="#timeouts">Timeouts</a></li><li><a href="#retries">Retries</a></li><li><a href="#proxies">Proxies</a></li></ul></li>
+    <li><a href="auth.html">Authentication</a></li>
+  </ul>
+</nav>
+<div class="content documentation" role="main">
+<h1>Configuring the HTTP client</h1>
+<p>Every request the SDK makes goes through a single <code>Client</code>. You can tune its timeouts, retry policy and proxy settings when you create it. The defaults are safe for most applications, but long-running jobs usually want longer timeouts and more retries.</p>
+<div class="admonition note"><p class="admonition-title">Note</p><p>Options set on a request override the client's defaults for that request only.</p></div>
+<h2 id="timeouts">Timeouts</h2>
+<p>Use <code>WithTimeout</code> to bound the whole request, including reading the body:</p>
+<div class="highlight highlight-source-go"><pre><span class="kd">client</span> := widget.NewClient(
+	widget.WithTimeout(30 * time.Second),
+	widget.WithUserAgent("my-app/1.0"),
+)
+</pre></div>
+<p>On the command line, the same setting is an environment variable:</p>
+<pre><code class="language-shell">export WIDGET_TIMEOUT=30s
+widget fetch --url https://api.widget.test/items</code></pre>
+<h2 id="retries">Retries</h2>
+<p>Failed requests are retried with exponential backoff. The table lists the options:</p>
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>MaxRetries</code></td><td>3</td><td>How many times a request is retried.</td></tr>
+<tr><td><code>MinBackoff</code></td><td>100ms</td><td>Delay before the first retry.</td></tr>
+<tr><td><code>RetryOn</code></td><td>5xx, 429</td><td>Status codes that are retried | including rate limits.</td></tr>
+</tbody>
+</table>
+<p>In JavaScript the option names are camel-cased:</p>
+<pre class="brush: js;">const client = new Client({ maxRetries: 5, minBackoff: "200ms" });
+// Template literals contain backticks: `${client.name}`
+</pre>
+<h2 id="proxies">Proxies</h2>
+<p>The client honours <code>HTTPS_PROXY</code>. To set a proxy explicitly, see <a href="../api/client.html#WithProxy">WithProxy</a> in the API reference.</p>
+<pre>plain preformatted text
+    with indentation kept</pre>
+<div class="footer-nav"><a href="quickstart.html">← Quickstart</a> <a href="auth.html">Authentication →</a></div>
+</div>
+</div>
+<footer><p>Docs licensed under CC BY 4.0. <a href="/edit">Edit this page</a></p></footer>
+</body>
+</html>

@@ -1,0 +1,20 @@
+<html><title>Broken &amp; messy</title>
+<body>
+<div><p>Unclosed paragraph one
+<p>Unclosed paragraph <b>bold <i>bold-italic</b> italic?</i> two
+<ul><li>item one<li>item two<li>item <a href="/x">three
+</ul>
+</div></div></span>
+<table><tr><td>cell 1<td>cell 2<tr><td>cell 3<td>cell 4</table>
+<p>Entities: &lt;tag&gt; &amp;amp; &copy; &nbsp;spaced&nbsp;&nbsp;out &#169; &#x1F600; &bogus; &#0; &#xD800;</p>
+<p>Markdown-looking text: # not a heading, *not emphasis*, _nor this_, [not](a link), `not code`, 1. not a list, | pipe |</p>
+<math><mi>x</mi><mo>=</mo><mn>2</mn></math>
+<svg><title>chart</title><text>SVG TEXT</text><![CDATA[ cdata inside svg ]]></svg>
+<p>CDATA outside foreign content: <![CDATA[ not really cdata ]]> end.</p>
+<p>Control chars: a&#x7;b&#x1B;c</p>
+<script>document.write("<p>INJECTED</p>")</script>
+<template><p>TEMPLATE CONTENT</p></template>
+<p hidden>HIDDEN ATTR</p>
+<div style="visibility:hidden">INVISIBLE</div>
+<div style="DISPLAY : NONE !important">DISPLAY NONE</div>
+<p>Trailing text without closing tags

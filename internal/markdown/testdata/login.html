@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><title>Sign in</title></head>
+<body>
+<h1>Sign in to your account</h1>
+<form id="login" action="/session" method="post" aria-label="Sign in">
+  <input type="hidden" name="authenticity_token" value="HIDDEN-TOKEN-abc123">
+  <label for="email">Email address</label>
+  <input id="email" type="email" name="email" value="alice@example.test" required>
+  <label for="pw">Password</label>
+  <input id="pw" type="password" name="password" value="hunter2-SECRET-VALUE" required>
+  <label><input type="checkbox" name="remember" checked> Remember me</label>
+  <fieldset><legend>Sign-in method</legend>
+    <label><input type="radio" name="m" value="pw" checked> Password</label>
+    <label><input type="radio" name="m" value="otp"> One-time code</label>
+  </fieldset>
+  <input type="text" name="otp" autocomplete="one-time-code" placeholder="6-digit code" value="914273">
+  <textarea name="note" aria-label="Note">TEXTAREA-SECRET-CONTENT</textarea>
+  <input type="submit" value="Sign in">
+  <a href="/password/reset">Forgot password?</a>
+</form>
+<p>New here? <a href="/signup">Create an account</a>.</p>
+<p>Search outside a form: <input type="search" aria-label="Site search" value="QUERY-VALUE-SHOULD-NOT-SHOW"> <button type="button">Find</button></p>
+</body></html>

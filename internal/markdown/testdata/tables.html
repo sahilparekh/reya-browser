@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><title>Quarterly results</title></head>
+<body>
+<h1>Quarterly results</h1>
+<p>Revenue by region for the last four quarters. All figures are in thousands.</p>
+<table class="data">
+<caption>Revenue by region</caption>
+<thead>
+<tr><th rowspan="2">Region</th><th colspan="2">H1</th><th colspan="2">H2</th></tr>
+<tr><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th></tr>
+</thead>
+<tbody>
+<tr><td>North</td><td>120</td><td>135</td><td>140</td><td>151</td></tr>
+<tr><td rowspan="2">South</td><td>98</td><td>101</td><td>99</td><td>120</td></tr>
+<tr><td>97</td><td>100</td><td>98</td><td>119</td></tr>
+<tr><td>West <em>(new)</em></td><td colspan="4">not reported</td></tr>
+</tbody>
+<tfoot><tr><td>Total</td><td>315</td><td>336</td><td>337</td><td>390</td></tr></tfoot>
+</table>
+<h2>Contacts</h2>
+<table>
+<tr><td>Name</td><td>Office</td><td>Phone</td></tr>
+<tr><td>Ana Ruiz</td><td>Lisbon</td><td>+351 21 000 0000</td></tr>
+<tr><td>Tom Hale</td><td>Leeds</td><td>+44 113 000 0000</td></tr>
+</table>
+<h2>Layout</h2>
+<table role="presentation" width="100%"><tr><td>
+  <p>This page uses a table for layout. The paragraph inside should be rendered as text, not as a table cell.</p>
+  <table><tr><th>Inner key</th><th>Inner value</th></tr><tr><td>alpha</td><td>1</td></tr><tr><td>beta</td><td>2</td></tr></table>
+</td><td><p>Second layout column with its own text.</p></td></tr></table>
+<h2>Nested inside a data table</h2>
+<table>
+<tr><th>Product</th><th>Variants</th></tr>
+<tr><td>Kettle</td><td><table><tr><td>Red</td><td>£30</td></tr><tr><td>Blue</td><td>£32</td></tr></table></td></tr>
+</table>
+<h2>Single column</h2>
+<table><tr><td>Only one column here</td></tr><tr><td>And another row</td></tr></table>
+</body></html>
