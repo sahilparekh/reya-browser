@@ -443,14 +443,25 @@ func TestSyncHandlers(t *testing.T) {
 			close(done)
 		}
 	})
+	// The wildcard handler may run after the named one for the same event,
+	// so it signals its own completion.
 	var all atomic.Int64
-	removeAll := page.OnEvent(cdp.AllEvents, func(cdp.Event) { all.Add(1) })
+	allDone := make(chan struct{})
+	removeAll := page.OnEvent(cdp.AllEvents, func(cdp.Event) {
+		if all.Add(1) == 1000 {
+			close(allDone)
+		}
+	})
 	for i := range 1000 {
 		if err := fake.Emit("P", "Test.seq", map[string]int{"I": i}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	<-done
+	select {
+	case <-allDone:
+	case <-ctx.Done():
+	}
 	removeAll()
 	if !slices.IsSorted(order) || len(order) != 1000 {
 		t.Fatalf("handler saw %d events, sorted=%v", len(order), slices.IsSorted(order))
