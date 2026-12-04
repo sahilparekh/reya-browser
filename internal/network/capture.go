@@ -99,6 +99,9 @@ func (r *Recorder) Attach(ctx context.Context, t Target, tab string) error {
 	on(evWSFrameError, r.onWSFrameError)
 	on(evWSClosed, r.onWSClosed)
 	on(evEventSourceMessage, r.onEventSource)
+	if ot, ok := t.(overflowTarget); ok {
+		removes = append(removes, ot.OnOverflow(r.onOverflow))
+	}
 	if ts.typ == "page" {
 		on(evPageDOMContentLoaded, func(ts *targetState, ev cdp.Event) { r.onPageTiming(ts, ev, false) })
 		on(evPageLoadEventFired, func(ts *targetState, ev cdp.Event) { r.onPageTiming(ts, ev, true) })
@@ -192,11 +195,13 @@ func (r *Recorder) detached(sid target.SessionID) {
 		if e.State != StatePending {
 			continue
 		}
-		e.State, e.Error = StateFailed, "target closed"
+		// The page or frame went away (a popup closing itself, a tab
+		// closed): its requests were cut off, not failed.
+		e.State, e.Error = StateAborted, "target closed"
 		e.RespBody = &BodyRef{State: BodyEvicted, Note: "the target closed before the response finished"}
-		r.st.failed++
+		r.st.aborted++
 		r.touchLocked(e)
-		r.publishLocked("network.failed", e.Tab, map[string]any{"id": e.ID, "error": e.Error})
+		r.publishLocked("network.aborted", e.Tab, map[string]any{"id": e.ID, "error": e.Error})
 		r.finishFlightLocked(fl)
 	}
 	delete(r.targets, sid)
@@ -392,6 +397,7 @@ type requestWillBeSent struct {
 	RedirectResponse     *cdpResponse `json:"redirectResponse"`
 	Type                 string       `json:"type"`
 	FrameID              string       `json:"frameId"`
+	DocumentURL          string       `json:"documentURL"`
 }
 
 // ---- handlers ----
@@ -471,6 +477,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 	e.ReqHeaders, n = r.redactHeaders(raw, &e.Clipped)
 	e.Redactions += n
 	e.Initiator = r.initiatorLocked(p.Initiator)
+	e.Internal = isInternalURL(p.Request.URL) || isInternalURL(p.DocumentURL) || isInternalURL(p.Initiator.URL)
 	e.RespBody = &BodyRef{State: BodyPendingS}
 	if len(fl.hops) > 0 {
 		prev := fl.last()
@@ -822,7 +829,7 @@ func (r *Recorder) onFailed(ts *targetState, ev cdp.Event) {
 	if e.State != StatePending {
 		return
 	}
-	e.State = StateFailed
+	e.State = classifyFailure(e, p.ErrorText, p.Canceled, p.BlockedReason)
 	e.End = p.Timestamp
 	e.Error, _ = r.red.Text(p.ErrorText)
 	e.Canceled = p.Canceled
@@ -833,11 +840,79 @@ func (r *Recorder) onFailed(ts *targetState, ev cdp.Event) {
 	if e.Type == "other" && p.Type != "" {
 		e.Type = strings.ToLower(p.Type)
 	}
-	e.RespBody = &BodyRef{State: BodyEmpty, Note: "the request failed"}
-	r.st.failed++
+	switch e.State {
+	case StateDownload:
+		e.RespBody = &BodyRef{State: BodyEmpty, Note: "the response became a download"}
+		r.st.downloads++
+	case StateAborted:
+		e.RespBody = &BodyRef{State: BodyEmpty, Note: "the request was aborted"}
+		r.st.aborted++
+	default:
+		e.RespBody = &BodyRef{State: BodyEmpty, Note: "the request failed"}
+		r.st.failed++
+	}
 	r.touchLocked(e)
 	r.finishFlightLocked(fl)
-	r.publishLocked("network.failed", e.Tab, map[string]any{"id": e.ID, "error": e.Error, "blocked": e.Blocked != ""})
+	r.publishLocked("network."+e.State, e.Tab, map[string]any{"id": e.ID, "error": e.Error, "blocked": e.Blocked != ""})
+}
+
+// classifyFailure decides what a loadingFailed means for e. A request that
+// already has a 2xx response never fails: it became a download or its
+// transfer was cut short. A cancelled request (navigation away, a closing
+// popup, an aborted fetch) is aborted, unless something blocked it.
+func classifyFailure(e *Entry, errText string, canceled bool, blocked string) string {
+	if e.Status >= 200 && e.Status < 300 {
+		if isDownload(e) {
+			return StateDownload
+		}
+		return StateAborted
+	}
+	if blocked != "" {
+		return StateFailed
+	}
+	if e.Status > 0 {
+		// A response arrived; a 4xx or 5xx still counts as failed through
+		// its status.
+		return StateAborted
+	}
+	if canceled || errText == "net::ERR_ABORTED" {
+		return StateAborted
+	}
+	return StateFailed
+}
+
+// isDownload reports whether a successful response is one the browser
+// downloads instead of rendering.
+func isDownload(e *Entry) bool {
+	if cd := strings.ToLower(strings.TrimSpace(headerValue(e.RespHeaders, "content-disposition"))); strings.HasPrefix(cd, "attachment") {
+		return true
+	}
+	if e.Type != "document" && e.Type != "other" {
+		return false
+	}
+	mt := strings.ToLower(e.Mime)
+	switch {
+	case mt == "", strings.HasPrefix(mt, "text/"), strings.HasPrefix(mt, "image/"), strings.HasPrefix(mt, "video/"),
+		strings.HasPrefix(mt, "audio/"), strings.Contains(mt, "html"), strings.Contains(mt, "xml"),
+		strings.Contains(mt, "json"), mt == "application/pdf", strings.Contains(mt, "javascript"):
+		return false
+	}
+	return true
+}
+
+// isInternalURL reports whether u belongs to the browser itself rather than
+// to a page: internal schemes, and the new-tab page served from the web.
+func isInternalURL(u string) bool {
+	if u == "" {
+		return false
+	}
+	l := strings.ToLower(u)
+	for _, p := range []string{"chrome://", "chrome-untrusted://", "chrome-extension://", "devtools://", "chrome-search://", "chrome-native://"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return strings.Contains(l, "/_/chrome/newtab")
 }
 
 func (r *Recorder) onServedFromCache(ts *targetState, ev cdp.Event) {
@@ -912,6 +987,60 @@ func (r *Recorder) NoteIntercept(cdpRequestID, rule, do string) {
 func isNoResource(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, browserNoResourceMessage) || strings.Contains(msg, "No data found")
+}
+
+// overflowTarget is implemented by *cdp.Session: it reports events its
+// mailbox shed.
+type overflowTarget interface {
+	OnOverflow(fn func(dropped int)) (remove func())
+}
+
+var _ overflowTarget = (*cdp.Session)(nil)
+
+// Inflight reports the requests of the page target id, and of frames in the
+// same tab, that have started and not yet finished, failed or been aborted.
+// Long-lived streams (WebSocket, EventSource), beacons, browser-internal
+// traffic, worker requests and requests pending longer than
+// Limits.InflightCutoff are not counted. It satisfies the page engine's
+// network tracker, for network-idle waits.
+func (r *Recorder) Inflight(id target.ID) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var page *targetState
+	for _, ts := range r.targets {
+		if ts.typ == "page" && !ts.detached && ts.t.TargetID() == id {
+			page = ts
+			break
+		}
+	}
+	if page == nil {
+		return 0
+	}
+	sessions := map[target.SessionID]bool{page.t.ID(): true}
+	if page.tab != "" {
+		for sid, ts := range r.targets {
+			if ts.typ == "iframe" && ts.tab == page.tab {
+				sessions[sid] = true
+			}
+		}
+	}
+	now := r.now()
+	n := 0
+	for _, fl := range r.flights {
+		e := fl.last()
+		if e.State != StatePending || !sessions[e.reqTarget] || e.WS != nil || e.Internal {
+			continue
+		}
+		switch e.Type {
+		case "websocket", "eventsource", "ping", "cspviolationreport":
+			continue
+		}
+		if !e.Start.IsZero() && now.Sub(e.Start) > r.lim.InflightCutoff {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // redText redacts free text, then cuts it to max bytes.

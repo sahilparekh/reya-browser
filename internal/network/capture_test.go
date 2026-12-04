@@ -216,7 +216,7 @@ func TestFailuresCancelAndCORS(t *testing.T) {
 		"errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "inspector"})
 	g.flush("S1")
 	a, c, b := g.entry("r1"), g.entry("r2"), g.entry("r3")
-	if a.State != StateFailed || !a.Canceled || a.Error != "net::ERR_ABORTED" {
+	if a.State != StateAborted || !a.Canceled || a.Error != "net::ERR_ABORTED" || a.Failed() {
 		t.Fatalf("abort %+v", a)
 	}
 	if c.CORS != "MissingAllowOriginHeader" {
@@ -229,8 +229,12 @@ func TestFailuresCancelAndCORS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := g.rec.List(f); res.Total != 3 {
+	if res := g.rec.List(f); res.Total != 2 {
 		t.Fatalf("failed filter: %d", res.Total)
+	}
+	f, _ = ParseQuery(Query{Status: "aborted", Scope: "session"}, time.Now())
+	if res := g.rec.List(f); res.Total != 1 || res.Entries[0].ID != "r1" {
+		t.Fatalf("aborted filter: %+v", res.Entries)
 	}
 	// Default type filter still shows the failed image.
 	f, _ = ParseQuery(Query{Scope: "session"}, time.Now())
@@ -238,12 +242,12 @@ func TestFailuresCancelAndCORS(t *testing.T) {
 		t.Fatalf("default list hides failed static: %+v", res.Entries)
 	}
 	line, _ := g.rec.Notice(0, "")
-	if !strings.HasPrefix(line, "net: 3 failed — r1 GET /abort ERR_ABORTED; r2 GET /x ERR_FAILED") || !strings.Contains(line, "(1 static)") {
+	if !strings.HasPrefix(line, "net: 2 failed — r2 GET /x ERR_FAILED") || !strings.Contains(line, "(1 static)") || strings.Contains(line, "abort") {
 		t.Fatalf("notice %q", line)
 	}
 }
 
-func TestDetachedTargetFailsItsPendingRequests(t *testing.T) {
+func TestDetachedTargetAbortsItsPendingRequests(t *testing.T) {
 	g := newRig(t, Config{Limits: Limits{DetachGrace: 20 * time.Millisecond}})
 	g.attach("S2", "worker", "t1")
 	g.emit("S2", "Network.requestWillBeSent", request("W1", "GET", "https://app.test/w", "Fetch", map[string]any{"loaderId": ""}))
@@ -251,8 +255,8 @@ func TestDetachedTargetFailsItsPendingRequests(t *testing.T) {
 	if err := g.fake.Detach("", "S2"); err != nil {
 		t.Fatal(err)
 	}
-	g.waitUntil("pending request failed", func() bool { return g.entry("r1").State == StateFailed })
-	if e := g.entry("r1"); e.Error != "target closed" || e.Target != "worker" {
+	g.waitUntil("pending request aborted", func() bool { return g.entry("r1").State == StateAborted })
+	if e := g.entry("r1"); e.Error != "target closed" || e.Target != "worker" || e.Failed() {
 		t.Fatalf("%+v", e)
 	}
 }

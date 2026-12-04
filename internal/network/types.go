@@ -27,6 +27,14 @@ const (
 	StateRedirected = "redirected"
 	StateDone       = "done"
 	StateFailed     = "failed"
+	// StateAborted: the request was cancelled rather than failing: the page
+	// navigated away or closed (a popup calling window.close), a script
+	// aborted it, or the transfer stopped after a successful response.
+	// Error keeps the browser's reason. Not a failure.
+	StateAborted = "aborted"
+	// StateDownload: a successful response that the browser turned into a
+	// download (the network request ends as aborted). Not a failure.
+	StateDownload = "download"
 )
 
 // Body states.
@@ -162,6 +170,10 @@ type Entry struct {
 	State    string `json:"state"`
 	Error    string `json:"error,omitempty"`
 	Canceled bool   `json:"canceled,omitempty"`
+	// Internal marks the browser's own traffic: chrome://, chrome-untrusted://,
+	// chrome-extension:// and devtools:// documents and workers, and the
+	// new-tab page's background fetches. Hidden unless a filter asks.
+	Internal bool   `json:"internal,omitempty"`
 	Blocked  string `json:"blocked,omitempty"`
 	CORS     string `json:"cors,omitempty"`
 
@@ -192,6 +204,9 @@ func (e *Entry) DurationMS() float64 {
 }
 
 // Failed reports whether the request failed or got an HTTP error status.
+//
+// A request with a 2xx status is never failed: aborted transfers and
+// downloads have their own states.
 func (e *Entry) Failed() bool { return e.State == StateFailed || e.Status >= 400 }
 
 // snapshot copies e for use outside the recorder lock. Body refs and timing

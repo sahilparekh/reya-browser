@@ -65,6 +65,8 @@ func ListLine(s Summary) string {
 		if s.Error == "" {
 			b.WriteString("failed")
 		}
+	case s.State == StateAborted && s.Status == 0:
+		b.WriteString("aborted")
 	case s.Status > 0:
 		b.WriteString(strconv.Itoa(s.Status))
 	default:
@@ -84,6 +86,10 @@ func ListLine(s Summary) string {
 		b.WriteString(" pending")
 	case s.State == StateFailed && s.Status > 0:
 		b.WriteString(" " + shortError(s.Error))
+	case s.State == StateDownload:
+		b.WriteString(" download")
+	case s.State == StateAborted && s.Status > 0:
+		b.WriteString(" aborted")
 	default:
 		if s.Size > 0 {
 			b.WriteString(" " + HumanBytes(s.Size))
@@ -301,6 +307,8 @@ func (r *Recorder) Detail(ctx context.Context, id string, o DetailOptions) (stri
 		status = strings.TrimSpace(strconv.Itoa(e.Status) + " " + e.StatusText)
 	case e.State == StateFailed:
 		status = shortError(e.Error)
+	case e.State == StateAborted:
+		status = "aborted"
 	}
 	meta := []string{e.Type}
 	if e.Protocol != "" {
@@ -330,6 +338,12 @@ func (r *Recorder) Detail(ctx context.Context, id string, o DetailOptions) (stri
 		init += " (stack needs debug mode)"
 	}
 	fmt.Fprintf(&b, "target: %s %s · frame %s · initiator: %s\n", e.Target, e.Tab, frame, init)
+	switch e.State {
+	case StateAborted:
+		b.WriteString("aborted (not a failure): " + e.Error + "\n")
+	case StateDownload:
+		b.WriteString("download: the browser saved the response instead of rendering it\n")
+	}
 	if e.State == StateFailed {
 		fail := "error: " + e.Error
 		if e.Canceled {

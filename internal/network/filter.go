@@ -29,7 +29,7 @@ type Query struct {
 	URL    string // substring, glob or /regex/ (see URLMatcher)
 	Method string // csv: GET,POST
 	Type   string // csv of resource types or groups (api, static, all); !x hides successful x. Default !static.
-	Status string // 200, 2xx, 400-599, 2xx-3xx, !2xx, failed, pending; csv
+	Status string // 200, 2xx, 400-599, 2xx-3xx, !2xx, failed, pending, aborted, download; csv
 	Since  string // RFC3339, -30s, or a cursor n123
 	Until  string
 	After  string // cursor n123: entries changed after it
@@ -38,6 +38,9 @@ type Query struct {
 
 	HasBody *bool
 	Limit   int // tail: the last Limit matches; default 50
+	// Internal includes the browser's own traffic (internal pages,
+	// extensions, the new-tab page), hidden by default.
+	Internal bool
 }
 
 // DefaultListLimit is the default Query.Limit.
@@ -46,7 +49,8 @@ const DefaultListLimit = 50
 // MaxListLimit caps Query.Limit.
 const MaxListLimit = 1000
 
-// Filter is a compiled query. The zero Filter matches every entry.
+// Filter is a compiled query. The zero Filter matches every entry except
+// the browser's own traffic (see Internal).
 type Filter struct {
 	Scope     string
 	Tab       string // "" means all tabs
@@ -63,8 +67,11 @@ type Filter struct {
 	After, Before      uint64
 
 	HasBody *bool
-	Q       string
-	QRe     *regexp.Regexp
+	// Internal includes browser-internal entries (Entry.Internal), which
+	// are hidden otherwise.
+	Internal bool
+	Q        string
+	QRe      *regexp.Regexp
 
 	Limit int
 
@@ -167,6 +174,9 @@ func ParseQuery(q Query, now time.Time) (*Filter, error) {
 		return nil, err
 	}
 	f.HasBody = q.HasBody
+	if f.Internal = q.Internal; f.Internal {
+		f.desc = append(f.desc, "browser-internal included")
+	}
 
 	if s := q.Q; s != "" {
 		if len(s) > maxPatternLen {
@@ -288,6 +298,7 @@ type statusTerm struct {
 	lo, hi  int // inclusive HTTP status range
 	failed  bool
 	pending bool
+	state   string // aborted or download
 }
 
 // ParseStatus parses a comma-separated list of 200, 2xx, 400-599, 2xx-3xx,
@@ -323,6 +334,10 @@ func parseStatusTerm(p string) (statusTerm, error) {
 		return statusTerm{failed: true}, nil
 	case "pending":
 		return statusTerm{pending: true}, nil
+	case "aborted", "canceled", "cancelled":
+		return statusTerm{state: StateAborted}, nil
+	case "download", "downloads":
+		return statusTerm{state: StateDownload}, nil
 	}
 	lo, hi, isRange := strings.Cut(p, "-")
 	a, err := parseStatusBound(lo, false)
@@ -354,7 +369,7 @@ func parseStatusBound(s string, upper bool) (int, error) {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 100 || n > 599 || len(s) != 3 {
-		return 0, badFilter("status %q is not 100-599, a class such as 2xx, failed or pending", s)
+		return 0, badFilter("status %q is not 100-599, a class such as 2xx, failed, pending, aborted or download", s)
 	}
 	return n, nil
 }
@@ -365,6 +380,8 @@ func (t statusTerm) match(e *Entry) bool {
 		return e.State == StateFailed
 	case t.pending:
 		return e.State == StatePending
+	case t.state != "":
+		return e.State == t.state
 	}
 	return e.Status >= t.lo && e.Status <= t.hi
 }
@@ -392,6 +409,9 @@ func (m *StatusMatcher) Match(e *Entry) bool {
 
 // matchMeta checks everything except scope, cursors and q.
 func (f *Filter) matchMeta(e *Entry) bool {
+	if e.Internal && !f.Internal {
+		return false
+	}
 	if f.Tab != "" && e.Tab != f.Tab {
 		return false
 	}

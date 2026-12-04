@@ -7,6 +7,8 @@ import (
 
 type counters struct {
 	requests, finished, failed  uint64
+	aborted, downloads          uint64
+	eventsDropped               uint64
 	evicted, cleared            uint64
 	byType                      map[string]uint64
 	wireBytes, bodyBytes        int64
@@ -59,6 +61,8 @@ type Stats struct {
 	Requests  uint64            `json:"requests"`
 	ByType    map[string]uint64 `json:"by_type"`
 	Failed    uint64            `json:"failed"`
+	Aborted   uint64            `json:"aborted"`   // cancelled, not failed
+	Downloads uint64            `json:"downloads"` // responses that became downloads
 	Status    map[string]int    `json:"status"`
 	WireBytes int64             `json:"wire_bytes"`
 	BodyBytes int64             `json:"body_bytes"`
@@ -100,6 +104,10 @@ type StoreStats struct {
 	// OrphansDropped counts early ExtraInfo events forgotten for space
 	// before their request arrived; those requests lack raw headers.
 	OrphansDropped uint64 `json:"orphans_dropped"`
+	// EventsDropped counts browser events the connection shed for the
+	// attached targets (any domain) before capture saw them; entries may be
+	// incomplete when it is not zero.
+	EventsDropped uint64 `json:"events_dropped"`
 }
 
 // Stats returns the counters.
@@ -107,7 +115,7 @@ func (r *Recorder) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := Stats{
-		Requests: r.st.requests, Failed: r.st.failed,
+		Requests: r.st.requests, Failed: r.st.failed, Aborted: r.st.aborted, Downloads: r.st.downloads,
 		ByType: map[string]uint64{}, Status: map[string]int{},
 		WireBytes: r.st.wireBytes, BodyBytes: r.st.bodyBytes,
 		WS: WSStats{Sockets: r.st.sockets, FramesSent: r.st.framesSent, FramesRecv: r.st.framesRecv},
@@ -140,6 +148,7 @@ func (r *Recorder) Stats() Stats {
 		BodiesStored: r.st.bodiesStored, BodiesInMemory: n, BodiesMemBytes: b, BodiesEvicted: ev,
 		BodiesSkipped: r.st.bodiesSkipped, MessagesStored: msgs, MessageBytes: r.msgBytes,
 		MessagesDropped: r.st.messagesDropped, OrphansDropped: r.orphans.evicted,
+		EventsDropped: r.st.eventsDropped,
 	}
 	return s
 }

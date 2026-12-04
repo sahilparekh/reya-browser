@@ -142,6 +142,10 @@ func (r *Recorder) Close() {
 	for w := range r.waiters {
 		w.signal()
 	}
+	if r.drops.timer != nil {
+		r.drops.timer.Stop()
+		r.drops.timer = nil
+	}
 	r.flushDropsLocked(true)
 	r.mu.Unlock()
 	for _, rm := range removes {
@@ -297,22 +301,52 @@ func (r *Recorder) publishLocked(typ, tab string, data any) {
 // second, as network.dropped.
 type dropReport struct {
 	entries, bodies, messages uint64
+	events                    uint64 // shed by the connection's mailbox
 	last                      time.Time
+	timer                     *time.Timer // a deferred report is scheduled
 }
 
 func (r *Recorder) flushDropsLocked(force bool) {
 	d := &r.drops
-	if d.entries+d.bodies+d.messages == 0 {
+	if d.entries+d.bodies+d.messages+d.events == 0 {
 		return
 	}
 	now := r.now()
 	if !force && now.Sub(d.last) < time.Second {
+		// Report the rest within the second even if nothing else happens.
+		if d.timer == nil && !r.closed {
+			wait := max(time.Second-now.Sub(d.last), 10*time.Millisecond)
+			d.timer = time.AfterFunc(wait, func() {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.drops.timer = nil
+				if !r.closed {
+					r.flushDropsLocked(true)
+				}
+			})
+		}
 		return
 	}
 	r.publishLocked("network.dropped", "", map[string]any{
-		"count": d.entries + d.bodies + d.messages, "entries": d.entries, "bodies": d.bodies, "messages": d.messages,
+		"count": d.entries + d.bodies + d.messages + d.events, "entries": d.entries, "bodies": d.bodies,
+		"messages": d.messages, "events": d.events,
 	})
-	d.entries, d.bodies, d.messages, d.last = 0, 0, 0, now
+	d.entries, d.bodies, d.messages, d.events, d.last = 0, 0, 0, 0, now
+}
+
+// onOverflow counts events the connection shed for one of our targets.
+func (r *Recorder) onOverflow(n int) {
+	if n <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.st.eventsDropped += uint64(n)
+	r.drops.events += uint64(n)
+	r.flushDropsLocked(false)
 }
 
 // evictionLog remembers the update sequences of recently evicted entries,

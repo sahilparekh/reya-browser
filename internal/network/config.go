@@ -70,6 +70,10 @@ type Limits struct {
 	DetachGrace time.Duration
 	// MaxWaiters caps concurrent Wait calls.
 	MaxWaiters int
+	// InflightCutoff is the age past which a pending request no longer
+	// counts for Inflight: long polls would otherwise keep a page from ever
+	// being idle.
+	InflightCutoff time.Duration
 }
 
 // DefaultLimits are the limits used for zero fields.
@@ -96,6 +100,7 @@ var DefaultLimits = Limits{
 	EnableTimeout:         5 * time.Second,
 	DetachGrace:           2 * time.Second,
 	MaxWaiters:            64,
+	InflightCutoff:        10 * time.Second,
 }
 
 func (l Limits) withDefaults() Limits {
@@ -137,6 +142,7 @@ func (l Limits) withDefaults() Limits {
 	setD(&l.EnableTimeout, d.EnableTimeout)
 	setD(&l.DetachGrace, d.DetachGrace)
 	set(&l.MaxWaiters, d.MaxWaiters)
+	setD(&l.InflightCutoff, d.InflightCutoff)
 	return l
 }
 

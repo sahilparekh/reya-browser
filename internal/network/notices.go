@@ -37,6 +37,9 @@ func (r *Recorder) Notice(after uint64, mode string) (string, uint64) {
 		if e.UpdSeq <= after {
 			continue
 		}
+		if e.Internal {
+			continue // the browser's own traffic
+		}
 		if e.Seq > after {
 			total++
 		}
