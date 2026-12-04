@@ -85,6 +85,14 @@ type Options struct {
 	// OnRegister runs under the manager's lock and must not call back into the manager.
 	OnRegister   func(id, name string)
 	OnUnregister func(id string)
+	// Prepare runs for every launch once the profile is ready and Supervise has run, just before
+	// the browser starts. It may change the launch (p.Supervisor.Launch) and queue notices for
+	// the creator. A non-nil error stops the launch. The cleanup it returns (if any) runs once,
+	// after the session's browser is gone for good or the launch failed.
+	Prepare func(ctx context.Context, p *Prep) (cleanup func(), err error)
+	// Describe adds what other layers know to a session's Info (it runs without the session's
+	// lock held).
+	Describe func(s *Session, i *Info)
 
 	// Defaults fill in what a create leaves open (engine, headless, viewport).
 	Defaults Config
@@ -696,6 +704,7 @@ func (m *Manager) Create(ctx context.Context, c Caller, cfg Config) (*Session, [
 	go m.watch(s, sup)
 	notices = append(notices, Notice{Type: EventCreated, Session: s.name,
 		Text: fmt.Sprintf("session %q created (%s) and leased to you", s.name, profileLabel(s.profile))})
+	notices = append(notices, s.takeLaunchNotices()...)
 	return s, notices, nil
 }
 
@@ -909,6 +918,7 @@ func (m *Manager) bindProfile(ctx context.Context, s *Session, cfg Config) (*pro
 
 // abandon removes a session whose creation failed.
 func (m *Manager) abandon(s *Session) {
+	s.runCleanup()
 	s.mu.Lock()
 	b, eph := s.binding, s.ephemeral
 	s.binding, s.ephemeral = nil, nil
@@ -1206,6 +1216,7 @@ func (m *Manager) release(ctx context.Context, s *Session, force bool) {
 			m.log.Warn("the session's browser could not be confirmed gone", "session", s.id, "err", err)
 		}
 	}
+	s.runCleanup()
 	if b != nil {
 		if err := b.Touch(); err != nil {
 			m.log.Warn("could not update the profile's metadata", "profile", b.Name(), "err", err)

@@ -505,7 +505,9 @@ func (p *Page) pointerRouted(ctx context.Context, h *handle, pt input.Point) (bo
 	if err := p.callOn(ctx, h.sess, h.obj, jsArmRoute, nil, nil); err != nil {
 		return false, err
 	}
-	if err := p.drv.Move(ctx, p.s, pt, 0); err != nil {
+	// The probe is one move straight to the point: a humanized path would first cross the page
+	// around the frame, and send nothing at all when the pointer already rests there.
+	if err := p.drv.Move(WithInputMode(ctx, input.ModeOff), p.s, pt, 0); err != nil {
 		return false, err
 	}
 	deadline := time.Now().Add(routeGrace)

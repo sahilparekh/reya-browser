@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 )
 
 // Viewport is the browser window size.
@@ -51,11 +52,28 @@ type Config struct {
 	// IdleTimeout closes the session after this long without calls (when no live owner holds
 	// it); 0 means the manager's default, negative means never.
 	IdleTimeout time.Duration
+	// Proxy is the upstream proxy: a URL whose credentials, if any, are <secret>NAME</secret>
+	// placeholders; ProxyOff for none; empty for the profile's own proxy, else the configured
+	// default. With a profile, a proxy given here (or ProxyOff) becomes the profile's own.
+	Proxy string
+	// ProxySecret names the secret holding the proxy's credentials (user:password, or a
+	// basic_auth secret), for a proxy URL without placeholders.
+	ProxySecret string
+	// Input is the input mode (off, fast, careful); empty means the configured mode.
+	Input string
+	// Locale (BCP 47, such as de-DE) and Timezone (IANA, such as Europe/Berlin) place the
+	// session's persona there; with a profile, its stored persona is moved and pinned.
+	Locale   string
+	Timezone string
 }
 
+// ProxyOff in Config.Proxy runs a session without a proxy.
+const ProxyOff = "off"
+
 var (
-	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-	idRE   = regexp.MustCompile(`^s_[a-z2-7]{6}$`)
+	secretNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	nameRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	idRE         = regexp.MustCompile(`^s_[a-z2-7]{6}$`)
 )
 
 // ValidateName checks a user-chosen session name. Names that look like generated ids are
@@ -85,6 +103,27 @@ func (c Config) validate() error {
 	}
 	if c.LeaseTTL < 0 {
 		return configErr("the lease time must not be negative", "Omit it for the default (10 minutes).")
+	}
+	switch c.Input {
+	case "", "off", "fast", "careful":
+	default:
+		return configErr(fmt.Sprintf("unknown input mode %q", clip(c.Input, 40)), `Use "off", "fast" or "careful".`)
+	}
+	switch {
+	case c.Proxy == "" && c.ProxySecret != "":
+		return action.ProxyInvalid("proxy_secret is given without a proxy")
+	case c.Proxy == ProxyOff && c.ProxySecret != "":
+		return action.ProxyInvalid("proxy_secret is given with the proxy off")
+	case c.ProxySecret != "" && !secretNameRE.MatchString(c.ProxySecret):
+		return action.ProxyInvalid("proxy_secret must be a secret's name, such as PROXY_LOGIN")
+	case c.Proxy != "" && c.Proxy != ProxyOff:
+		spec, err := proxy.ParseSpec(c.Proxy)
+		if err != nil {
+			return action.ProxyInvalid(err.Error())
+		}
+		if spec.HasCredentials() && c.ProxySecret != "" {
+			return action.ProxyInvalid("the URL names its credentials with placeholders and proxy_secret names them too; give one")
+		}
 	}
 	return nil
 }

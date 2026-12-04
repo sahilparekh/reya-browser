@@ -31,6 +31,7 @@ func (a *Agent) batch(ctx context.Context, c *tools.Call) (*tools.Result, error)
 				`open the profile first, then run the batch`))
 		}
 	}
+	ctx = withHumanize(ctx, p.Humanize) // a step's own style wins
 	return a.run(ctx, c, p.Session, session.Drive, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
 		out := &tools.Result{OK: true}
 		var steps []map[string]any

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 )
 
 // EnvPrefix starts every configuration environment variable.
@@ -442,6 +445,13 @@ func checkLeaf(t reflect.Type, v any) string {
 	case t.Kind() == reflect.Bool:
 		want = "true or false"
 		_, ok = v.(bool)
+	case t.Kind() == reflect.Float64:
+		want = "a number"
+		switch v.(type) {
+		case int64, float64:
+		default:
+			ok = false
+		}
 	case t.Kind() == reflect.Slice:
 		want = "a list of strings"
 		list, isList := v.([]any)
@@ -578,7 +588,7 @@ type field struct {
 	index  []int
 	typ    reflect.Type
 	env    string // extra environment variable name, besides the derived one
-	redact string // "url": mask userinfo and query strings when shown
+	redact string // "url": mask userinfo and query strings when shown; "proxy": mask a proxy URL's user info
 }
 
 func (f field) envNames() []string {
@@ -650,6 +660,12 @@ func setFromString(v reflect.Value, raw string) error {
 			return fmt.Errorf("%q is not true or false", raw)
 		}
 		v.SetBool(b)
+	case reflect.Float64:
+		f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("%q is not a number", raw)
+		}
+		v.SetFloat(f)
 	case reflect.Slice:
 		items := []string{}
 		trimmed := strings.TrimSpace(raw)
@@ -673,7 +689,7 @@ func setFromString(v reflect.Value, raw string) error {
 }
 
 // formatValue renders v as a TOML value. Secrets print masked through their TextMarshaler;
-// redact "url" masks the credentials in URLs.
+// redact "url" masks the credentials in URLs, redact "proxy" the user info of a proxy URL.
 func formatValue(v reflect.Value, redact string) string {
 	if m, ok := v.Interface().(encoding.TextMarshaler); ok {
 		b, _ := m.MarshalText()
@@ -681,7 +697,16 @@ func formatValue(v reflect.Value, redact string) string {
 	}
 	switch v.Kind() {
 	case reflect.String:
+		if redact == "proxy" {
+			return tomlString(proxy.MaskURL(v.String()))
+		}
 		return tomlString(v.String())
+	case reflect.Float64:
+		f := strconv.FormatFloat(v.Float(), 'f', -1, 64)
+		if !strings.ContainsAny(f, ".eEn") {
+			f += ".0"
+		}
+		return f
 	case reflect.Slice:
 		parts := make([]string, v.Len())
 		for i := range v.Len() {

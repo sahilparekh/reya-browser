@@ -21,23 +21,47 @@ func (p *Page) rememberSecret(value, name string) {
 	if value == "" {
 		return
 	}
+	p.frags.Add("", name, value)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, ok := p.secretVals[value]; !ok {
-		p.secretVals[value] = name
-		p.secretOrder = append(p.secretOrder, value)
-		// Longest first, so a secret that contains another is replaced whole.
-		sort.SliceStable(p.secretOrder, func(i, j int) bool { return len(p.secretOrder[i]) > len(p.secretOrder[j]) })
+	if old, ok := p.secretVals[value]; ok {
+		if old == "" && name != "" {
+			p.secretVals[value] = name
+		}
+		return
 	}
+	p.secretVals[value] = name
+	p.secretOrder = append(p.secretOrder, value)
+	// Longest first, so a secret that contains another is replaced whole.
+	sort.SliceStable(p.secretOrder, func(i, j int) bool { return len(p.secretOrder[i]) > len(p.secretOrder[j]) })
 }
 
-// scrub replaces every known secret in s.
+// rememberFragment keeps a piece of a secret (in memory only, for the
+// page's lifetime) to be scrubbed from everything returned; pieces shorter
+// than minScrub are not kept.
+func (p *Page) rememberFragment(value string) {
+	if len(value) < minScrub {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, f := range p.fragments {
+		if f == value {
+			return
+		}
+	}
+	p.fragments = append(p.fragments, value)
+	sort.SliceStable(p.fragments, func(i, j int) bool { return len(p.fragments[i]) > len(p.fragments[j]) })
+}
+
+// scrub replaces every known secret in s, then every fragment.
 func (p *Page) scrub(s string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.scrubLocked(s)
+	return p.fragLocked(p.scrubLocked(s))
 }
 
+// scrubLocked replaces the whole secrets.
 func (p *Page) scrubLocked(s string) string {
 	if s == "" {
 		return s
@@ -55,19 +79,39 @@ func (p *Page) scrubLocked(s string) string {
 	return s
 }
 
-// hasSecret reports whether s contains a known secret.
+// fragLocked replaces the fragments. Text holding one goes through the
+// output masker first (when there is one), so a whole value the masker
+// knows is hidden by it before a fragment cuts it up.
+func (p *Page) fragLocked(s string) string {
+	if s == "" || (!containsAny(s, p.fragments) && !p.frags.Contains(s)) {
+		return s
+	}
+	if m := p.o.Mask; m != nil {
+		s = m(s)
+	}
+	for _, v := range p.fragments {
+		s = strings.ReplaceAll(s, v, "[secret]")
+	}
+	return p.frags.Mask(s)
+}
+
+func containsAny(s string, vals []string) bool {
+	for _, v := range vals {
+		if s != "" && strings.Contains(s, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSecret reports whether s contains a known secret or fragment.
 func (p *Page) hasSecret(s string) bool {
 	if s == "" {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, v := range p.secretOrder {
-		if strings.Contains(s, v) {
-			return true
-		}
-	}
-	return false
+	return containsAny(s, p.secretOrder) || containsAny(s, p.fragments) || p.frags.Contains(s)
 }
 
 // secretField reports whether a secret was typed into the field.
@@ -83,18 +127,14 @@ func (p *Page) secretField(k snapshot.NodeKey) bool {
 func (p *Page) scrubTree(t *snapshot.Tree) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.secrets) == 0 && len(p.secretOrder) == 0 {
+	if len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
 		return
 	}
 	contains := func(s string) bool {
-		for _, v := range p.secretOrder {
-			if s != "" && strings.Contains(s, v) {
-				return true
-			}
-		}
-		return false
+		return containsAny(s, p.secretOrder) || containsAny(s, p.fragments) || p.frags.Contains(s)
 	}
-	t.Title, t.URL = p.scrubLocked(t.Title), p.scrubLocked(t.URL)
+	clean := func(s string) string { return p.fragLocked(p.scrubLocked(s)) }
+	t.Title, t.URL = clean(t.Title), clean(t.URL)
 	t.Walk(func(n *snapshot.Node) {
 		if !n.Password && (p.secrets[n.Key] || contains(n.Value)) {
 			n.Password = true
@@ -104,12 +144,12 @@ func (p *Page) scrubTree(t *snapshot.Tree) {
 			}
 			n.Value = ""
 		}
-		n.Name, n.Value, n.URL = p.scrubLocked(n.Name), p.scrubLocked(n.Value), p.scrubLocked(n.URL)
+		n.Name, n.Value, n.URL = clean(n.Name), clean(n.Value), clean(n.URL)
 		for k, v := range n.Attrs {
-			n.Attrs[k] = p.scrubLocked(v)
+			n.Attrs[k] = clean(v)
 		}
 		if n.Frame != nil {
-			n.Frame.URL = p.scrubLocked(n.Frame.URL)
+			n.Frame.URL = clean(n.Frame.URL)
 		}
 	})
 }
@@ -117,9 +157,15 @@ func (p *Page) scrubTree(t *snapshot.Tree) {
 // cleanResult applies the secret scrub and Options.Mask to every string in
 // a result, including Data and notice data (map keys too).
 func (p *Page) cleanResult(r *action.Result) {
+	// Whole secrets, then the output masker, then the fragments of
+	// secrets (which also mask first; masking twice changes nothing).
 	f := p.scrub
 	if m := p.o.Mask; m != nil {
-		f = func(s string) string { return m(p.scrub(s)) }
+		f = func(s string) string {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.fragLocked(m(p.scrubLocked(s)))
+		}
 	}
 	r.URL, r.Title = f(r.URL), f(r.Title)
 	for i := range r.Notices {

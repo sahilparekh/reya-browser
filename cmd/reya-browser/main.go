@@ -54,6 +54,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			d.Data, d.ConfigFile(), d.Cache, d.Run, d.Logs)
 		return 0
 	default:
+		if isUnmarkCommand(args) {
+			return runUnmark(args[2:], config.ResolveDirs, stdout, stderr)
+		}
 		if isVaultCommand(args) {
 			env, err := defaultVaultEnv(stderr)
 			if err != nil {
@@ -87,6 +90,7 @@ Commands:
   paths     print data, config, cache, run and log directories
   secret add NAME --domains SITE   store a secret in the vault (prompts for the value)
   secret remove NAME               delete a secret from the vault
+  profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
   help      show this help
 
 Tools (reya-browser <tool> --help for flags):

@@ -140,21 +140,28 @@ func (b *Browser) docOrigin(ctx context.Context, s *cdp.Session, frame string) (
 // is sandboxed (that only narrows what it reaches); any other frame counts with its document's
 // origin.
 func (b *Browser) tabSites(ctx context.Context, tab string) (map[string]bool, bool) {
+	sites, _, ok := b.tabFrames(ctx, tab)
+	return sites, ok
+}
+
+// tabFrames is tabSites with the web origins of the tab's frames too.
+func (b *Browser) tabFrames(ctx context.Context, tab string) (map[string]bool, []string, bool) {
 	tg, err := b.Tabs.Target(tab)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	hasOpener := b.hasOpener(tab, tg)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	sites := map[string]bool{}
+	var origins []string
 	ok := true
 	for i, t := range b.frameRoots(tab, tg) {
 		var res struct {
 			FrameTree frameNode `json:"frameTree"`
 		}
 		if err := t.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		var walk func(n *frameNode, depth int)
 		walk = func(n *frameNode, depth int) {
@@ -170,12 +177,18 @@ func (b *Browser) tabSites(ctx context.Context, tab string) (map[string]bool, bo
 					origin = ""
 				}
 			}
+			if i == 0 && depth == 0 && webAddress(origin) {
+				b.rt.noteTop(origin)
+			}
 			s, known := frameSite(origin, n.Frame.URL, i == 0 && depth == 0, hasOpener)
 			if !known {
 				ok = false
 			}
 			if s != "" {
 				sites[s] = true
+				if webAddress(origin) {
+					origins = append(origins, origin)
+				}
 			}
 			for j := range n.ChildFrames {
 				walk(&n.ChildFrames[j], depth+1)
@@ -183,7 +196,7 @@ func (b *Browser) tabSites(ctx context.Context, tab string) (map[string]bool, bo
 		}
 		walk(&res.FrameTree, 0)
 	}
-	return sites, ok
+	return sites, origins, ok
 }
 
 // hasOpener reports whether a tab was opened by another page.
@@ -398,4 +411,44 @@ func (b *Browser) fieldFramesTraceable(ctx context.Context, tab string, origins 
 		}
 	}
 	return found
+}
+
+// tabStorageKeys returns the storage keys of a tab's web frames, by the frame's site: the key a
+// frame stores under is its origin, partitioned by its top-level site when that is another site.
+// Frames whose key cannot be read are left out.
+func (b *Browser) tabStorageKeys(ctx context.Context, tab string) map[string][]string {
+	tg, err := b.Tabs.Target(tab)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out := map[string][]string{}
+	for _, t := range b.frameRoots(tab, tg) {
+		var res struct {
+			FrameTree frameNode `json:"frameTree"`
+		}
+		if err := t.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
+			continue
+		}
+		var walk func(n *frameNode, depth int)
+		walk = func(n *frameNode, depth int) {
+			if n == nil || depth > 64 {
+				return
+			}
+			if s, ok := siteOf(n.Frame.SecurityOrigin); ok && webAddress(n.Frame.SecurityOrigin) {
+				var k struct {
+					StorageKey string `json:"storageKey"`
+				}
+				if err := t.Session().Call(ctx, "Storage.getStorageKeyForFrame", map[string]any{"frameId": n.Frame.ID}, &k); err == nil && k.StorageKey != "" {
+					out[s] = append(out[s], k.StorageKey)
+				}
+			}
+			for j := range n.ChildFrames {
+				walk(&n.ChildFrames[j], depth+1)
+			}
+		}
+		walk(&res.FrameTree, 0)
+	}
+	return out
 }

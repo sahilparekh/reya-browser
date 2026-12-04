@@ -2,6 +2,7 @@ package input
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -281,6 +282,7 @@ const minFrame = 8 * time.Millisecond
 // mouse reports are dropped (never the last), so the path gets coarser
 // rather than turning into a burst of events.
 func (h *Human) sendMoves(ctx context.Context, s *cdp.Session, tb *tab, run *runner, pts []pathPoint, off time.Duration, mods Mods) error {
+	bound := CallOptionsFrom(ctx).MoveTimeout
 	last := time.Duration(-1 << 62)
 	for i, pt := range pts {
 		at := time.Duration(float64(off+pt.T) * run.scale)
@@ -291,7 +293,19 @@ func (h *Human) sendMoves(ctx context.Context, s *cdp.Session, tb *tab, run *run
 		if err := run.at(off + pt.T); err != nil {
 			return err
 		}
-		if err := h.base.mouse(ctx, s, moveParams(pt.P, mods, h.base.state(s).buttons)); err != nil {
+		buttons := h.base.state(s).buttons
+		if bound > 0 && buttons == 0 {
+			mctx, cancel := context.WithTimeout(ctx, bound)
+			err := h.base.mouse(mctx, s, moveParams(pt.P, mods, buttons))
+			late := ctx.Err() == nil && errors.Is(mctx.Err(), context.DeadlineExceeded)
+			cancel()
+			if err != nil && late {
+				return ErrMoveUnanswered
+			}
+			if err != nil {
+				return err
+			}
+		} else if err := h.base.mouse(ctx, s, moveParams(pt.P, mods, buttons)); err != nil {
 			return err
 		}
 		h.base.setState(s, func(ps *pointerState) { ps.at = pt.P })
@@ -300,6 +314,10 @@ func (h *Human) sendMoves(ctx context.Context, s *cdp.Session, tb *tab, run *run
 	}
 	return nil
 }
+
+// ErrMoveUnanswered ends a call whose pointer move went unanswered for
+// longer than CallOptions.MoveTimeout.
+var ErrMoveUnanswered = errors.New("input: a pointer move was not answered in time")
 
 // moveTo moves the pointer to to along a planned path.
 func (h *Human) moveTo(ctx context.Context, s *cdp.Session, tb *tab, p profile, to Point, w float64, mods Mods) error {

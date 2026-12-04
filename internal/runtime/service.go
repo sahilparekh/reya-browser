@@ -26,8 +26,10 @@ import (
 	"github.com/reya-ai/reya-browser/internal/config"
 	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/launcher"
+	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/profile"
 	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 	"github.com/reya-ai/reya-browser/internal/supervisor"
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
@@ -74,6 +76,10 @@ type Options struct {
 	// session, which keeps the session's taint and the sites that held a secret.
 	Restart supervisor.RestartPolicy
 
+	// ProxyProbe replaces the request that checks a session's proxy before it starts (tests: a
+	// fixture site and its certificate authority). An empty URL means proxy.check_url.
+	ProxyProbe proxy.Probe
+
 	// Logger receives diagnostics. Nil discards them. It never receives secret values.
 	Logger *slog.Logger
 }
@@ -91,8 +97,10 @@ type Service struct {
 	ownVault bool
 	vaultErr error
 	masker   textMasker // every source's values; never nil after New
-	secrets  SecretSource
-	host     *HostSecrets // nil unless secrets.source includes host
+	// frags hides the starts and ends of the secrets typed in each live session (see fragMasker).
+	frags   *page.FragmentSet
+	secrets SecretSource
+	host    *HostSecrets // nil unless secrets.source includes host
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by session id
@@ -178,6 +186,8 @@ func New(ctx context.Context, o Options) (*Service, error) {
 				s.host.Forget(id)
 			}
 		},
+		Prepare:      s.prepare,
+		Describe:     s.describe,
 		Defaults:     session.Config{Engine: s.cfg.Sessions.Engine, Headless: &headless},
 		Max:          s.cfg.Sessions.Max,
 		IdleTimeout:  idle,
@@ -290,9 +300,23 @@ func (s *Service) openSecrets() error {
 	default:
 		s.secrets = vs
 	}
-	s.masker = s.secrets
+	s.frags = page.NewFragmentSet()
+	s.masker = fragMasker{inner: s.secrets, frags: s.frags}
 	return nil
 }
+
+// fragMasker is the sources' masker followed by the pieces of the secrets typed in live sessions:
+// every start and every end of such a value, four characters or longer, is hidden too, on every
+// output channel (results, the network log and its exports, console, events). The whole values
+// are masked first, so a value is never cut up before the sources' masker sees it whole.
+type fragMasker struct {
+	inner textMasker
+	frags *page.FragmentSet
+}
+
+func (m fragMasker) MaskString(s string) string { return m.frags.Mask(m.inner.MaskString(s)) }
+func (m fragMasker) MaskBytes(b []byte) []byte  { return m.frags.MaskBytes(m.inner.MaskBytes(b)) }
+func (m fragMasker) MaskTail(b []byte) []byte   { return m.frags.MaskBytes(m.inner.MaskTail(b)) }
 
 // HostSecrets returns the store of secrets handed over by the host program, or nil when the
 // configured source does not include host. Only operator channels may write to it.

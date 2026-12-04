@@ -2,6 +2,7 @@ package action
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -360,6 +361,49 @@ func SecretDocumentScripted(where string) *Error {
 	return New(CodeSecretDocumentScripted,
 		"no secret is typed here: the agent has run script or rewritten responses on "+where+" in this session, and that code could copy the value",
 		"Type the secret in a new session (session create) before running any script (eval) or adding mock or modify routes there.")
+}
+
+// SecretSiteCleaned reports that the sites where the agent's code had run were cleaned before a
+// secret was typed there: their service workers, caches and script-reachable storage were wiped
+// (cookies kept), the agent's rewriting routes removed, and their tabs replaced by fresh ones at
+// the same addresses (reopened maps each old tab label to its new one; closed lists the popups
+// they had opened, which were closed). Nothing was typed; the element refs of those tabs are gone.
+func SecretSiteCleaned(sites []string, reopened map[string]string, closed []string) *Error {
+	where := strings.Join(sites, ", ")
+	if where == "*" {
+		where = "every site open or seen in this session"
+	}
+	msg := "nothing was typed yet: the agent had run script or rewritten responses on " + where +
+		", so it was cleaned (service workers, caches and stored data wiped, cookies kept, the agent's mock and modify routes removed) and its tabs were reopened fresh"
+	if len(reopened) > 0 {
+		olds := make([]string, 0, len(reopened))
+		for o := range reopened {
+			olds = append(olds, o)
+		}
+		sort.Strings(olds)
+		moves := make([]string, 0, len(olds))
+		for _, o := range olds {
+			moves = append(moves, o+" is now "+reopened[o])
+		}
+		msg += "; tab labels changed: " + strings.Join(moves, ", ")
+	}
+	if len(closed) > 0 {
+		msg += "; popups they had opened were closed: " + strings.Join(closed, ", ")
+	}
+	return New(CodeSecretSiteCleaned, msg,
+		"Take a snapshot of the reopened page, then fill the secret again with the new refs; until then mock and modify routes are refused, and running eval on that site marks it again.")
+}
+
+// SecretSiteCleanFailed reports that cleaning a site the agent's code had run on failed, so the
+// secret is still refused there. why says which step failed.
+func SecretSiteCleanFailed(sites []string, why string) *Error {
+	where := strings.Join(sites, ", ")
+	if where == "" {
+		where = "the sites this field can be reached from"
+	}
+	return New(CodeSecretDocumentScripted,
+		"no secret is typed here: the agent has run script or rewritten responses on "+where+", and cleaning it failed ("+why+")",
+		"Type the secret in a new session on a fresh profile, or ask the user to clear the site's mark with `reya-browser profile unmark`.")
 }
 
 // Cancelled reports a call the caller cancelled.

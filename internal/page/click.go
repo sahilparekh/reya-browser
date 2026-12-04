@@ -116,6 +116,9 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 			return err
 		}
 		p.noteHandle(r, rd.h)
+		if o.Position != nil {
+			ctx = exact(ctx) // the agent chose the point
+		}
 		return p.drv.Click(ctx, p.s, input.Target{Quad: rd.quad, Point: rd.point}, input.ClickOpts{Button: btn, Count: count, Mods: mods})
 	})
 	p.repeatGuard(r, "click", o.Target)

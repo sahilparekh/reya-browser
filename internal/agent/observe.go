@@ -80,6 +80,10 @@ func (a *Agent) network(ctx context.Context, c *tools.Call) (*tools.Result, erro
 				if err := b.RouteGuard(ctx); err != nil {
 					return nil, err
 				}
+				// Nor, after a cleaning, until the secret it was for is typed.
+				if err := rt.RouteCleanGuard(); err != nil {
+					return nil, err
+				}
 			}
 			switch p.Route.Action {
 			case "mock":

@@ -40,6 +40,11 @@ type ObserveParams struct {
 	Observe string `json:"observe,omitempty" jsonschema:"What to return" enum:"diff,snapshot,none"`
 }
 
+// InputParams choose how one call's input reaches the page.
+type InputParams struct {
+	Humanize string `json:"humanize,omitempty" jsonschema:"Input style" enum:"off,fast,careful"`
+}
+
 // BudgetParams caps the size of returned text.
 type BudgetParams struct {
 	MaxTokens int `json:"max_tokens,omitempty" jsonschema:"Max output tokens (default 3000)" min:"1" max:"20000"`

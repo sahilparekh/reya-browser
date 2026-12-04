@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/targets"
@@ -35,7 +36,13 @@ type Runtime struct {
 type Identity struct {
 	p  Persona
 	rt Runtime
-	ua *UserAgent // headless only
+	// ua is the user agent of a headless browser (nil when headful). Its client hints are
+	// applied only once uaCH is set: a browser whose version (or, for Edge, Chromium build) was
+	// not known keeps its own client hints until CompleteBrowser, and has a User-Agent string
+	// only when its major version was known (see NewIdentity). uaMu guards both.
+	uaMu sync.Mutex
+	ua   *UserAgent
+	uaCH bool
 	// screen is the virtual screen of a headless browser.
 	screen Screen
 
@@ -94,10 +101,25 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 	id := &Identity{p: *p, rt: rt}
 	if rt.Headless {
 		ua, err := BuildUserAgent(rt.Host, rt.Browser)
-		if err != nil {
+		switch {
+		case err == nil:
+			id.ua, id.uaCH = &ua, true
+		case action.CodeOf(err) == CodeBrowserInfoInvalid:
+			// Not enough is known of the browser for its client hints (Edge without its
+			// Chromium build, a version that could not be read): the reduced User-Agent string
+			// when the major version is known, and the browser's own client hints until
+			// CompleteBrowser gives the rest after launch.
+			_, uaPlatform, perr := uaPlatforms(rt.Host.OS)
+			if perr != nil {
+				return nil, perr
+			}
+			id.ua = &UserAgent{}
+			if major := rt.Browser.Major(); major > 0 {
+				id.ua.String = reducedUA(uaPlatform, major, rt.Browser.Brand)
+			}
+		default:
 			return nil, err
 		}
-		id.ua = &ua
 		id.screen = headlessScreen(p.Screen)
 	}
 	if p.Locale != "" && (rt.Attached || (rt.Headless && rt.Host.OS == OSMacOS)) {
@@ -119,12 +141,56 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 func (id *Identity) Persona() Persona { return id.p }
 
 // UserAgent returns the user agent given to a headless browser; ok is false
-// in headful mode, where the browser's own is never touched.
+// in headful mode, where the browser's own is never touched. Its Metadata is
+// empty while the client hints are the browser's own (ClientHintsPending).
 func (id *Identity) UserAgent() (ua UserAgent, ok bool) {
+	id.uaMu.Lock()
+	defer id.uaMu.Unlock()
 	if id.ua == nil {
 		return UserAgent{}, false
 	}
 	return *id.ua, true
+}
+
+// ClientHintsPending reports a headless browser whose client hints cannot be
+// made yet: not enough was known of its version before launch (see
+// CompleteBrowser).
+func (id *Identity) ClientHintsPending() bool {
+	id.uaMu.Lock()
+	defer id.uaMu.Unlock()
+	return id.ua != nil && !id.uaCH
+}
+
+// CompleteBrowser gives a headless browser whose client hints were pending
+// what was learnt of it after launch (Browser.getVersion, the browser's own
+// client hints). From then on its targets get the full user agent and client
+// hints. A major version other than the one the launch switch carries is an
+// error, and nothing changes.
+func (id *Identity) CompleteBrowser(b BrowserInfo) error {
+	ua, err := BuildUserAgent(id.rt.Host, b)
+	if err != nil {
+		return err
+	}
+	id.uaMu.Lock()
+	defer id.uaMu.Unlock()
+	if id.ua == nil || id.uaCH {
+		return nil
+	}
+	if id.ua.String != "" && id.ua.String != ua.String {
+		return action.New(CodeBrowserInfoInvalid,
+			fmt.Sprintf("the browser reports version %s, which does not match its launch user agent", b.Version), "")
+	}
+	id.ua, id.uaCH = &ua, true
+	return nil
+}
+
+// reducedUA is the reduced User-Agent string of a major version.
+func reducedUA(uaPlatform string, major int, brand string) string {
+	ua := fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", uaPlatform, major)
+	if brand == BrandEdge {
+		ua += fmt.Sprintf(" Edg/%d.0.0.0", major)
+	}
+	return ua
 }
 
 // Launch is what a launch needs to carry the persona.
@@ -195,8 +261,12 @@ func (id *Identity) Launch() Launch {
 		}
 	}
 	if rt.Headless {
+		id.uaMu.Lock()
+		if id.ua.String != "" {
+			l.Args = append(l.Args, "--user-agent="+id.ua.String)
+		}
+		id.uaMu.Unlock()
 		l.Args = append(l.Args,
-			"--user-agent="+id.ua.String,
 			"--screen-info="+screenInfoSwitch(id.screen),
 			fmt.Sprintf("--window-position=%d,%d", p.Window.X, p.Window.Y))
 		l.Position = nil
@@ -277,12 +347,18 @@ const grantReason = "stealth persona"
 // once-per-browser screen check. Nothing for a launched headful browser.
 func (id *Identity) Calls(typ string) []Call {
 	var calls []Call
+	id.uaMu.Lock()
+	var ua *UserAgent
+	if id.ua != nil && id.uaCH {
+		ua = id.ua
+	}
+	id.uaMu.Unlock()
 	switch typ {
 	case "page", "iframe":
-		if id.ua != nil {
+		if ua != nil {
 			// No acceptLanguage: the preference already sets the language
 			// list, and the override keeps it.
-			calls = append(calls, Call{"Emulation.setUserAgentOverride", uaOverride{UserAgent: id.ua.String, Metadata: &id.ua.Metadata}})
+			calls = append(calls, Call{"Emulation.setUserAgentOverride", uaOverride{UserAgent: ua.String, Metadata: &ua.Metadata}})
 		}
 		if id.localeOverride != "" {
 			calls = append(calls, Call{emulation.CommandSetLocaleOverride, emulation.SetLocaleOverrideParams{Locale: id.localeOverride}})
@@ -291,12 +367,12 @@ func (id *Identity) Calls(typ string) []Call {
 			calls = append(calls, Call{emulation.CommandSetTimezoneOverride, emulation.SetTimezoneOverrideParams{TimezoneID: id.timezoneOverride}})
 		}
 	case "worker", "shared_worker", "service_worker":
-		if id.ua != nil {
+		if ua != nil {
 			// Workers have no Emulation domain; the network override sets
 			// their navigator.userAgentData and request headers. A dedicated
 			// worker would inherit its page's override anyway; setting the
 			// same values on it keeps it right if it starts on its own.
-			calls = append(calls, Call{"Network.setUserAgentOverride", uaOverride{UserAgent: id.ua.String, Metadata: &id.ua.Metadata}})
+			calls = append(calls, Call{"Network.setUserAgentOverride", uaOverride{UserAgent: ua.String, Metadata: &ua.Metadata}})
 		}
 	}
 	return calls
@@ -320,7 +396,7 @@ func (id *Identity) Apply(ctx context.Context, s *cdp.Session, typ string) error
 	ctx = cdp.WithGrant(ctx, cdp.GrantFingerprint, grantReason)
 	calls := id.Calls(typ)
 	n := len(calls)
-	screen := id.ua != nil && typ == "page" && !id.screenDone.Load()
+	screen := id.rt.Headless && typ == "page" && !id.screenDone.Load()
 	if screen {
 		n++
 	}

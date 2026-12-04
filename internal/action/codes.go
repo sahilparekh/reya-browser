@@ -78,6 +78,10 @@ const (
 	// CodeSecretDocumentScripted: a secret is not typed into a page that agent-supplied script
 	// ran on (or that such a page can reach), since that script may be waiting to copy it.
 	CodeSecretDocumentScripted Code = "SECRET_DOCUMENT_SCRIPTED"
+	// CodeSecretSiteCleaned: a secret was asked for on a site the agent's code had run on; the
+	// site's stored data that script can reach was wiped and its tabs reloaded, so the fill can be
+	// tried again on the fresh page. Nothing was typed.
+	CodeSecretSiteCleaned Code = "SECRET_SITE_CLEANED"
 )
 
 // PageCodes lists the codes above, for documentation and tests.
@@ -89,5 +93,5 @@ var PageCodes = []Code{
 	CodeRedirectLoop, CodeNoHistory, CodeWaitTimeout, CodeDocumentChanged, CodeFrameDetached,
 	CodeTargetClosed, CodeEvalError, CodeEvalTimeout, CodeMainWorldDisabled, CodeBatchAborted,
 	CodeTextRefused, CodePageError, CodeEvalResult, CodeDialogOpen, CodeTabHidden, CodeCancelled,
-	CodeSecretDocumentScripted,
+	CodeSecretDocumentScripted, CodeSecretSiteCleaned,
 }

@@ -65,6 +65,7 @@ type ClickParams struct {
 	NewTab    bool     `json:"new_tab,omitempty" jsonschema:"Open the link in a new tab"`
 	PageParams
 	ObserveParams
+	InputParams
 }
 
 func clickTool() *ToolSpec {
@@ -86,12 +87,13 @@ func clickTool() *ToolSpec {
 // FillParams are the parameters of `fill`.
 type FillParams struct {
 	Target string    `json:"target,omitempty" jsonschema:"One field to set (@ref or selector)"`
-	Value  FillValue `json:"value,omitzero" jsonschema:"For target: text, true/false (checkbox), or list (options, file paths)"`
+	Value  FillValue `json:"value,omitzero" jsonschema:"For target: text, true/false (checkbox), or list (options, file paths). A <secret> goes in whole; only a 4-8 character one-time code goes into single-character boxes, where the page may show it a character at a time (codes are short-lived)"`
 	Fields FieldList `json:"fields,omitempty" jsonschema:"Many at once, filled in order: {@ref: value}"`
 	Append bool      `json:"append,omitempty" jsonschema:"Add to existing text, don't replace"`
 	Submit string    `json:"submit,omitempty" jsonschema:"Then click this @ref, or enter"`
 	PageParams
 	ObserveParams
+	InputParams
 }
 
 func fillTool() *ToolSpec {
@@ -128,6 +130,7 @@ type ActParams struct {
 	Mouse     string  `json:"mouse,omitempty" jsonschema:"mouse: event (default move)" enum:"move,down,up,click"`
 	PageParams
 	ObserveParams
+	InputParams
 }
 
 func actTool() *ToolSpec {
@@ -166,6 +169,7 @@ type BatchParams struct {
 	Steps           []BatchStep `json:"steps" jsonschema:"Steps to run" min:"1" max:"50"`
 	ContinueOnError bool        `json:"continue_on_error,omitempty" jsonschema:"Keep going after a failed step (a refused secret still stops)"`
 	SessionParam
+	InputParams
 }
 
 func batchTool() *ToolSpec {

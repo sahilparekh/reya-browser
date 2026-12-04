@@ -51,7 +51,8 @@ else if(role==='radio'||role==='menuitemradio')kind='ariaradio';
 else if(role==='combobox'||role==='listbox')kind='custom-select';
 var ac=(el.getAttribute&&el.getAttribute('autocomplete'))||'';
 return {kind:kind,tag:tag.toLowerCase(),type:t,role:role,readonly:!!el.readOnly||el.getAttribute&&el.getAttribute('aria-readonly')==='true',
-multiple:!!el.multiple,maxlength:(el.maxLength>0?el.maxLength:0),otp:ac==='one-time-code'}}`
+multiple:!!el.multiple,maxlength:(el.maxLength>0?el.maxLength:0),otp:ac==='one-time-code',
+restricted:!!(el.getAttribute&&(el.getAttribute('pattern')||el.getAttribute('inputmode')))}}`
 
 // jsFocusState finds the deep active element (through open shadow roots
 // and same-origin frames) and reports whether it is this element or inside

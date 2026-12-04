@@ -2,7 +2,9 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/input"
@@ -122,11 +124,12 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 		}
 		segs := []Segment{{Text: o.Text}}
 		var pin *secretPin
+		var f field
+		_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
+		sensitiveField := f.Type == "password" || f.OTP
 		if p.o.TextTransform != nil {
 			origins, chainOK := p.origins(ctx, h)
 			pin, _ = p.pinSecret(ctx, h, origins)
-			var f field
-			_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
 			fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins, Tool: "type"}
 			if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
 				return err
@@ -152,14 +155,32 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 					p.markSecretDoc(ctx, h.sess, h.key)
 				}
 			}
+			if secret && p.o.SecretArmed != nil {
+				if err := p.o.SecretArmed(ctx, fc); err != nil {
+					return err
+				}
+			}
 		}
+		total := 0
+		for _, s := range segs {
+			total += utf8.RuneCountInString(sensitiveValue(f, s.Text))
+		}
+		pin.setTotal(total)
+		dropped := 0
+		defer func() {
+			if dropped > 0 {
+				r.AddNotice("line_breaks_dropped", fmt.Sprintf("%d line break(s) in the text were left out: %s holds a single line", dropped, desc), nil)
+			}
+		}()
 		for _, s := range segs {
 			if err := pin.check(ctx, p); err != nil {
 				return err
 			}
 			var err error
-			if s.Secret {
-				err = p.drv.InsertText(ctx, p.s, s.Text)
+			if s.Secret || sensitiveField {
+				var n int
+				n, err = p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind)
+				dropped += n
 			} else {
 				err = p.drv.TypeText(ctx, p.s, s.Text)
 			}

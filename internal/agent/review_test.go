@@ -41,6 +41,10 @@ func reviewService(t *testing.T, launch func(*runtime.Options)) (*runtime.Servic
 	cfg := config.Default(dirs)
 	cfg.Browser.Headless = "true"
 	cfg.Secrets.Source = runtime.SourceHost
+	// These tests check the refusal of secrets on sites the agent scripted, as it was before the
+	// automatic cleaning (scripted_sites off: marks for the session only). The cleaning has tests
+	// of its own, which set auto or refuse.
+	cfg.Secrets.ScriptedSites = runtime.ScriptedOff
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

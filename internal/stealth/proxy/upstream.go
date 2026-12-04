@@ -119,12 +119,19 @@ func ParseUpstream(raw string, opts ...UpstreamOption) (*Upstream, error) {
 	if raw == "direct" || raw == "direct://" {
 		return Direct(opts...), nil
 	}
-	masked := MaskURL(raw)
 	pu, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse errors quote the whole input, password included.
-		return nil, fmt.Errorf("proxy: invalid upstream URL %q", masked)
+		// url.Parse errors quote the whole input, password included; nothing of it is shown.
+		return nil, errors.New("proxy: invalid upstream URL (not shown, as it may hold credentials)")
 	}
+	// Errors show the scheme, the host and whether credentials were given, nothing else: a
+	// path, query or fragment may hold a password too.
+	shown := pu.Scheme + "://"
+	if pu.User != nil {
+		shown += "***@"
+	}
+	shown += pu.Host
+	masked := MaskURL(shown)
 	u := &Upstream{scheme: Scheme(strings.ToLower(pu.Scheme))}
 	defPort := ""
 	switch u.scheme {
@@ -135,7 +142,8 @@ func ParseUpstream(raw string, opts ...UpstreamOption) (*Upstream, error) {
 	case SchemeSOCKS5, SchemeSOCKS5H:
 		defPort = "1080"
 	default:
-		return nil, fmt.Errorf("proxy: unsupported upstream scheme in %q (want http, https, socks5 or socks5h)", masked)
+		// Not even the scheme is shown: without one, the user name reads as the scheme.
+		return nil, errors.New("proxy: unsupported upstream scheme (want http, https, socks5 or socks5h)")
 	}
 	if pu.Opaque != "" || (pu.Path != "" && pu.Path != "/") || pu.RawQuery != "" || pu.Fragment != "" {
 		return nil, fmt.Errorf("proxy: upstream URL %q must not have a path, query or fragment", masked)

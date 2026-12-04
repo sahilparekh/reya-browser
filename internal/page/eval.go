@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,14 @@ type EvalOptions struct {
 	// visible, and the page cannot see the script) or main (the page's own
 	// world, observable by the page).
 	World string
+	// Before, if set, is called once the page is held for the script, just
+	// before it runs (the tab's state then is the one the script meets); an
+	// error refuses the script.
+	Before func(ctx context.Context) error
+	// RanIn, if set, is called after the script with the origin of the
+	// document it actually ran in ("" when that could not be told; a call
+	// may have gone on into a document that replaced the one first found).
+	RanIn func(origin string)
 }
 
 const (
@@ -41,6 +50,20 @@ const (
 // Eval runs script in the page, in our isolated world unless World is main.
 func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 	return p.job(ctx, "eval", o.Common, func(ctx context.Context, r *action.Result) error {
+		if o.Before != nil {
+			if err := o.Before(ctx); err != nil {
+				return err
+			}
+		}
+		// key names, in the value a wrapped call returns, the origin of
+		// the document it ran in; ran is that origin ("" until known).
+		key := "o" + worlds.RandomName()
+		ran := ""
+		defer func() {
+			if o.RanIn != nil {
+				o.RanIn(ran)
+			}
+		}()
 		expr := strings.TrimSpace(o.Expression)
 		if expr == "" {
 			return action.InvalidArgs("eval", "expression", "is empty", "an expression such as document.title")
@@ -85,16 +108,27 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 				}
 				obj = res.Object.ObjectID
 			}
-			run = func(c context.Context) (jsonv2.Value, error) { return p.evalOn(c, h.sess, obj, expr) }
+			run = func(c context.Context) (jsonv2.Value, error) {
+				v, err := p.evalOn(c, h.sess, obj, expr, key)
+				v, ran = unwrapOrigin(v, key)
+				return v, err
+			}
 		} else if world == "main" {
 			run = func(c context.Context) (jsonv2.Value, error) {
 				var out jsonv2.Value
-				err := p.o.Worlds.CallMainWorld(c, p.s, "", evalMain, []any{expr}, &out)
+				err := p.o.Worlds.CallMainWorld(c, p.s, "", evalMain, []any{expr, key}, &out)
+				out, ran = unwrapOrigin(out, key)
 				return out, err
 			}
 		} else {
 			run = func(c context.Context) (jsonv2.Value, error) {
 				res, err := p.o.Worlds.Evaluate(c, p.s, "", expr, worlds.CallOptions{AwaitPromise: true, ReturnByValue: true})
+				// The expression is evaluated as it is: the document it
+				// ran in is read right after, from our own world.
+				var o string
+				if rerr := p.o.Worlds.CallValue(c, p.s, "", `function(){return location.origin}`, nil, &o); rerr == nil {
+					ran = o
+				}
 				if err != nil || res == nil {
 					return nil, err
 				}
@@ -195,18 +229,48 @@ func (p *Page) runScript(ctx context.Context, s *cdp.Session, run func(context.C
 	}
 }
 
-// evalMain evaluates its argument in the page's own world.
-const evalMain = `function(src){return (0,eval)(src)}`
+// evalMain evaluates its argument in the page's own world. The value comes
+// back under the key k+"v", beside the origin of the document under k (read
+// before the script runs; a promise is awaited with the page's Promise as
+// it was then, so the script cannot change how its value is wrapped).
+const evalMain = `function(src,k){var o=location.origin,P=Promise,th=P.prototype.then,w=function(x){var r={};r[k]=o;r[k+'v']=x;return r};
+var v=(0,eval)(src);if(v instanceof P)return new P(function(res,rej){th.call(v,function(x){res(w(x))},rej)});return w(v)}`
+
+// unwrapOrigin splits a wrapped value (see evalMain) into the script's
+// value and the origin it ran in. A value that is not wrapped (the script
+// got around the wrapping) is returned as it is, with no origin.
+func unwrapOrigin(v jsonv2.Value, key string) (jsonv2.Value, string) {
+	if len(v) == 0 || v[0] != '{' {
+		return v, ""
+	}
+	var m map[string]jsonv2.Value
+	if err := unmarshal(v, &m); err != nil {
+		return v, ""
+	}
+	raw, ok := m[key]
+	if !ok {
+		return v, ""
+	}
+	var origin string
+	if err := unmarshal(raw, &origin); err != nil {
+		return v, ""
+	}
+	return m[key+"v"], origin
+}
 
 // evalOn calls expr on an element: a function is called with the element,
 // any other expression or statement list is evaluated with the element as
 // this and as el.
-func (p *Page) evalOn(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID, expr string) (jsonv2.Value, error) {
-	decl := "function(){var el=this;var f=(" + expr + "\n);return typeof f==='function'?f.call(el,el):f}"
+func (p *Page) evalOn(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID, expr, key string) (jsonv2.Value, error) {
+	body := "var el=this;var f=(" + expr + "\n);return typeof f==='function'?f.call(el,el):f"
 	if looksLikeStatements(expr) {
 		// In a function of its own, so the statements may declare el too.
-		decl = "function(){var el=this;return (function(){" + expr + "\n}).call(el)}"
+		body = "var el=this;return (function(){" + expr + "\n}).call(el)"
 	}
+	// As evalMain: the value is wrapped with the origin of the document.
+	decl := "function(){var o=location.origin,P=Promise,th=P.prototype.then,k=" + strconv.Quote(key) +
+		",w=function(x){var r={};r[k]=o;r[k+'v']=x;return r};var v=(function(){" + body + "\n}).call(this);" +
+		"if(v instanceof P)return new P(function(res,rej){th.call(v,function(x){res(w(x))},rej)});return w(v)}"
 	t := true
 	res, err := cdproto.Call(ctx, s, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: decl, ObjectID: obj,
 		AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})

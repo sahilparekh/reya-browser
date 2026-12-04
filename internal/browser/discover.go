@@ -595,3 +595,18 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// ProbeVersion runs path --version (cached per binary file, like discovery) and returns the
+// four-part version, its major and the channel the output names. It is for callers handed a
+// binary without a version.
+func ProbeVersion(ctx context.Context, path string) (version string, major int, channel Channel, err error) {
+	out, err := cachedProbe(ctx, path)
+	if err != nil {
+		return "", 0, "", err
+	}
+	v, m, ok := parseVersion(out)
+	if !ok {
+		return "", 0, "", fmt.Errorf("%s --version printed no version", path)
+	}
+	return v, m, channelFromVersion(out), nil
+}

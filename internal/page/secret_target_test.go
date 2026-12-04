@@ -25,6 +25,20 @@ func (d navigatesFirst) TypeText(ctx context.Context, s *cdp.Session, text strin
 	if err := d.Driver.TypeText(ctx, s, text); err != nil {
 		return err
 	}
+	return d.waitCaught(ctx)
+}
+
+// InsertText is TypeText for text that goes in as one input event (anything typed into a
+// field that is about to hold a secret).
+func (d navigatesFirst) InsertText(ctx context.Context, s *cdp.Session, text string) error {
+	if err := d.Driver.InsertText(ctx, s, text); err != nil {
+		return err
+	}
+	return d.waitCaught(ctx)
+}
+
+// waitCaught waits until the frame has loaded the catching page.
+func (d navigatesFirst) waitCaught(ctx context.Context) error {
 	deadline := time.Now().Add(scaled(10 * time.Second))
 	for time.Now().Before(deadline) {
 		if cs := catchSession(d.e); cs != nil {

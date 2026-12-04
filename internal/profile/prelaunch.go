@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
@@ -101,6 +102,283 @@ func editPrefs(userData string, edit func(map[string]any)) error {
 		return err
 	}
 	return writeFileAtomic(path, raw)
+}
+
+// ErrPrefKey marks a preference key with an empty part ("a..b").
+var ErrPrefKey = errors.New("preference key has an empty part")
+
+// MergePrefs merges prefs (dotted keys such as "intl.accept_languages") into the profile's
+// Default/Preferences in userData, creating the file if missing. Other keys are kept and
+// numbers keep their exact text. Unlike the pre-launch cleanup it never discards anything: a file
+// that is not a JSON object, or a key whose path runs through a value that is not an object, is
+// an error and the file is left as it was (run Prepare or SanitizePrefs first, which set a corrupt
+// file aside). A key with an empty part wraps ErrPrefKey. The browser must not be running on the
+// profile.
+func MergePrefs(userData string, prefs map[string]any) error {
+	return mergePrefs(userData, prefs, nil)
+}
+
+// ApplyOwnedPrefs is MergePrefs for preferences Reya Browser owns. For every key it writes, the
+// file record (beside the profile, 0600) keeps the value written and the value the key held
+// before (or that it was absent). A key an earlier call wrote that prefs no longer holds is put
+// back to its earlier value, but only while the preferences still hold the value written then: a
+// value changed since (by the user, in the browser) is left alone and forgotten. A key that
+// already holds the wanted value is the user's own and is not recorded, so it is never taken
+// away. A record that cannot be read is an error and nothing is changed.
+func ApplyOwnedPrefs(userData, record string, prefs map[string]any) error {
+	rec, err := readOwnedRecord(record)
+	if err != nil {
+		return err
+	}
+	next := ownedRecord{Version: ownedRecordVersion, Keys: map[string]ownedKey{}}
+	err = mergePrefs(userData, prefs, func(cur map[string]any) error {
+		for k, want := range prefs {
+			have, present := lookupPref(cur, k)
+			old, owned := rec.Keys[k]
+			switch {
+			case owned && present && jsonEqual(have, old.Value):
+				// Still the value written: keep the value from before.
+				old.Value = want
+				next.Keys[k] = old
+			case present && jsonEqual(have, want):
+				// The user's own setting (or one changed to ours since): not ours to take away.
+			default:
+				next.Keys[k] = ownedKey{Value: want, Prev: have, Absent: !present}
+			}
+		}
+		for k, old := range rec.Keys {
+			if _, still := prefs[k]; still {
+				continue
+			}
+			have, present := lookupPref(cur, k)
+			if !present || !jsonEqual(have, old.Value) {
+				continue // changed since: the user's now
+			}
+			if old.Absent {
+				removePref(cur, k, old.Value)
+			} else if err := mergePref(cur, k, old.Prev); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(next.Keys) == 0 {
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return ioErr(err, "remove "+record)
+		}
+		return nil
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return ioErr(err, "encode "+record)
+	}
+	return writeFileAtomic(record, raw)
+}
+
+// ownedRecordVersion is the version of the owned-preferences record.
+const ownedRecordVersion = 1
+
+// ownedRecord is the record of the preferences Reya Browser wrote.
+type ownedRecord struct {
+	Version int                 `json:"version"`
+	Keys    map[string]ownedKey `json:"keys"`
+}
+
+// ownedKey is one preference written: the value written, and the one before (Absent: none).
+type ownedKey struct {
+	Value  any  `json:"value"`
+	Prev   any  `json:"prev,omitempty"`
+	Absent bool `json:"absent,omitempty"`
+}
+
+// readOwnedRecord reads the record; a missing file is an empty record, anything that is not a
+// record (another format, wrong types, not a regular file) is an error.
+func readOwnedRecord(path string) (ownedRecord, error) {
+	raw, err := readPrefsStrict(path)
+	if err != nil {
+		return ownedRecord{}, err
+	}
+	rec := ownedRecord{Keys: map[string]ownedKey{}}
+	if len(raw) == 0 {
+		return rec, nil
+	}
+	bad := action.New(CodeIO, "cannot read "+path+": it is not a record of owned preferences",
+		"Remove the file; preferences Reya Browser set earlier then stay as they are.")
+	enc, err := json.Marshal(raw)
+	if err != nil {
+		return ownedRecord{}, bad
+	}
+	dec := json.NewDecoder(bytes.NewReader(enc))
+	dec.DisallowUnknownFields()
+	dec.UseNumber()
+	if dec.Decode(&rec) != nil || rec.Version != ownedRecordVersion || rec.Keys == nil {
+		return ownedRecord{}, bad
+	}
+	for k := range rec.Keys {
+		for _, part := range splitDots(k) {
+			if part == "" {
+				return ownedRecord{}, bad
+			}
+		}
+	}
+	return rec, nil
+}
+
+// lookupPref returns a dotted key's value and whether it is set.
+func lookupPref(p map[string]any, key string) (any, bool) {
+	parts := splitDots(key)
+	for _, k := range parts[:len(parts)-1] {
+		next, ok := p[k].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		p = next
+	}
+	v, ok := p[parts[len(parts)-1]]
+	return v, ok
+}
+
+// jsonEqual compares two values as JSON.
+func jsonEqual(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+// mergePrefs sets prefs, then runs edit (if any) on the preferences, and writes them back.
+func mergePrefs(userData string, prefs map[string]any, edit func(cur map[string]any) error) error {
+	if len(prefs) == 0 && edit == nil {
+		return nil
+	}
+	if !filepath.IsAbs(userData) {
+		return action.New(CodeOptionInvalid, fmt.Sprintf("profile directory %q is not an absolute path", userData), "Give an absolute path.")
+	}
+	keys := make([]string, 0, len(prefs))
+	for k := range prefs {
+		for _, part := range splitDots(k) {
+			if part == "" {
+				return action.Wrap(ErrPrefKey, CodeOptionInvalid, fmt.Sprintf("preference key %q has an empty part", k), "")
+			}
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if err := plainDir(userData); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ioErr(err, "use "+userData)
+		}
+		return err
+	}
+	if err := ensurePlainDir(filepath.Join(userData, "Default")); err != nil {
+		return err
+	}
+	path := prefsPath(userData)
+	cur, err := readPrefsStrict(path)
+	if err != nil {
+		return err
+	}
+	if edit != nil {
+		// The edit sees the preferences before prefs is merged, to record what they held.
+		if err := edit(cur); err != nil {
+			return err
+		}
+	}
+	for _, k := range keys {
+		if err := mergePref(cur, k, prefs[k]); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return ioErr(err, "encode "+path)
+	}
+	return writeFileAtomic(path, raw)
+}
+
+// readPrefsStrict reads the preferences as a JSON object; a file that is not one is an error.
+// It never follows a symlink and never waits on a FIFO or device in the file's place.
+func readPrefsStrict(path string) (map[string]any, error) {
+	notRegular := action.New(CodePathRefused, "refusing to use "+path+": it is not a regular file", "Remove it.")
+	before, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, ioErr(err, "read "+path)
+	}
+	if !before.Mode().IsRegular() {
+		return nil, notRegular
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|oNoFollow|oNonBlock, 0)
+	if err != nil {
+		return nil, ioErr(err, "read "+path)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, ioErr(err, "read "+path)
+	}
+	if !fi.Mode().IsRegular() || !os.SameFile(before, fi) {
+		return nil, notRegular
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxPrefsBytes+1))
+	if err != nil {
+		return nil, ioErr(err, "read "+path)
+	}
+	var prefs map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if len(raw) > maxPrefsBytes || dec.Decode(&prefs) != nil || prefs == nil || dec.More() {
+		return nil, action.New(CodeIO, "cannot merge into "+path+": it is not a JSON object",
+			"Run the profile's pre-launch cleanup first, which sets a corrupt preferences file aside.")
+	}
+	return prefs, nil
+}
+
+// removePref deletes a dotted key when it holds want (compared as JSON).
+func removePref(p map[string]any, key string, want any) {
+	parts := splitDots(key)
+	for _, k := range parts[:len(parts)-1] {
+		next, ok := p[k].(map[string]any)
+		if !ok {
+			return
+		}
+		p = next
+	}
+	last := parts[len(parts)-1]
+	cur, ok := p[last]
+	if !ok {
+		return
+	}
+	a, err1 := json.Marshal(cur)
+	b, err2 := json.Marshal(want)
+	if err1 == nil && err2 == nil && string(a) == string(b) {
+		delete(p, last)
+	}
+}
+
+// mergePref sets a dotted key, creating missing intermediate objects. It refuses to replace a
+// value that is not an object on the way, which would drop browser settings.
+func mergePref(p map[string]any, key string, v any) error {
+	parts := splitDots(key)
+	for _, k := range parts[:len(parts)-1] {
+		switch next := p[k].(type) {
+		case map[string]any:
+			p = next
+		case nil:
+			m := map[string]any{}
+			p[k] = m
+			p = m
+		default:
+			return action.New(CodeIO, fmt.Sprintf("preference %q is not an object; cannot set %q", k, key),
+				"The preferences file is unusual; reset it with the profile's pre-launch cleanup.")
+		}
+	}
+	p[parts[len(parts)-1]] = v
+	return nil
 }
 
 // maxPrefsBytes bounds the preferences file we are willing to rewrite.

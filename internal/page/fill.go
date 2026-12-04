@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
@@ -59,6 +60,8 @@ type field struct {
 	Multiple  bool   `json:"multiple"`
 	MaxLength int    `json:"maxlength"`
 	OTP       bool   `json:"otp"`
+	// Restricted: the field has a pattern or an input mode.
+	Restricted bool `json:"restricted"`
 }
 
 func (f field) textual() bool {
@@ -115,7 +118,7 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 				return err
 			}
 			if f.Kind == "select" {
-				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text}, time.Now().Add(timeout))
+				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text}, time.Now().Add(timeout+p.selectBudget(ctx)))
 			}
 			return p.fillDirect(ctx, r, rd.h, f, o.Text)
 		}
@@ -169,11 +172,11 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	segs := []Segment{{Text: o.Text}}
 	origins, chainOK := p.origins(ctx, h)
 	var pin *secretPin
+	fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins, Tool: "fill"}
 	if p.o.TextTransform != nil {
 		// The field's document as it is when the origins are taken: a
 		// secret may only go to this document.
 		pin, _ = p.pinSecret(ctx, h, origins)
-		fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins, Tool: "fill"}
 		var err error
 		if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
 			return err
@@ -202,6 +205,11 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		p.secrets[h.key] = true
 		p.mu.Unlock()
 		p.markSecretDoc(ctx, h.sess, h.key)
+		if p.o.SecretArmed != nil {
+			if err := p.o.SecretArmed(ctx, fc); err != nil {
+				return err
+			}
+		}
 	}
 	// Focus with a trusted click, as a person would; then make sure the
 	// focus is in a text field that is (or is inside) the element.
@@ -248,6 +256,14 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	sensitive := secret || f.Type == "password" || p.secretField(h.key) || p.hasSecret(prefix)
 
 	perKey := o.Slowly || f.MaxLength == 1 || f.OTP
+	// Passwords and one-time codes are typed like secrets: key by key,
+	// never mistyped. Other text is typed with the driver's rhythm unless
+	// input is off, where it is inserted (key by key only for fields that
+	// act on each key); careful mode may slip a corrected typo into free
+	// prose.
+	sensitiveField := f.Type == "password" || f.OTP
+	mode := p.inputMode(ctx)
+	typos := mode == input.ModeCareful && !perKey && f.freeText()
 	nl := "space"
 	switch f.Kind {
 	case "textarea":
@@ -255,8 +271,33 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	case "contenteditable", "ariatext":
 		nl = "shift-enter"
 	}
-	expect := prefix
+	total := 0
 	for _, s := range segs {
+		total += utf8.RuneCountInString(sensitiveValue(f, s.Text))
+	}
+	pin.setTotal(total)
+	expect := prefix
+	dropped := 0 // line breaks a single-line field could not take
+	defer func() {
+		if dropped > 0 {
+			r.AddNotice("line_breaks_dropped", fmt.Sprintf("%d line break(s) in the text were left out: %s holds a single line", dropped, h.desc()), nil)
+		}
+	}()
+	for _, s := range segs {
+		if s.Secret || sensitiveField {
+			// Typed whole, one character at a time and re-checked before
+			// each; a line break in it is inserted as text, never pressed.
+			if err := pin.check(ctx, p); err != nil {
+				return err
+			}
+			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind)
+			dropped += n
+			if err != nil {
+				return err
+			}
+			expect += sensitiveValue(f, s.Text)
+			continue
+		}
 		parts := strings.Split(s.Text, "\n")
 		for i, part := range parts {
 			// Before every piece of a value that holds a secret: is the
@@ -283,9 +324,10 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if part == "" {
 				continue
 			}
-			if perKey && !s.Secret {
-				err = p.drv.TypeText(ctx, p.s, part)
-			} else {
+			switch {
+			case perKey || mode != input.ModeOff:
+				err = p.drv.TypeText(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), p.s, part)
+			default:
 				err = p.drv.InsertText(ctx, p.s, part)
 			}
 			if err != nil {
@@ -295,6 +337,23 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		}
 	}
 
+	if pin.split() {
+		// A one-time-code widget moved the focus on box by box: the boxes
+		// hold the value between them.
+		ok, err := pin.holds(ctx, p, expect)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
+		}
+		r.AddNotice("value_split", fmt.Sprintf("the secret was typed across %d code boxes starting at %s", len(pin.boxes)+1, h.desc()), nil)
+		r.Set("value", snapshot.MaskedValue)
+		if o.Submit {
+			return p.pressKey(ctx, "Enter")
+		}
+		return nil
+	}
 	if sensitive {
 		ok, err := p.waitValueIs(ctx, h, wrapper, expect)
 		if err != nil {
@@ -543,7 +602,7 @@ func (p *Page) Select(ctx context.Context, o SelectOptions) *action.Result {
 		if f.Kind != "select" {
 			return action.NotASelect(rd.h.desc(), rd.h.label(), rd.h.role)
 		}
-		return p.selectOptions(ctx, r, rd.h, f, o.Values, time.Now().Add(o.timeout(defaultActionTimeout)))
+		return p.selectOptions(ctx, r, rd.h, f, o.Values, time.Now().Add(o.timeout(defaultActionTimeout)+p.selectBudget(ctx)))
 	})
 }
 

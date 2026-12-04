@@ -100,3 +100,6 @@ func unlock(f *os.File) {
 
 // oNoFollow makes an open fail on a symlink.
 const oNoFollow = syscall.O_NOFOLLOW
+
+// oNonBlock keeps opening a FIFO from waiting for a writer.
+const oNonBlock = syscall.O_NONBLOCK

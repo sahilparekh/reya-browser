@@ -108,6 +108,7 @@ const typeAheadReset = 1100 * time.Millisecond
 //
 // Every step is verified, and it gives up at deadline.
 func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label string, deadline time.Time) (bool, error) {
+	ctx = p.atMostFast(ctx)
 	if _, err := cdproto.Call(ctx, h.sess, dom.Focus, dom.FocusParams{BackendNodeID: cdproto.BackendNodeID(h.key.Backend)}); err != nil {
 		return false, nil
 	}
@@ -446,7 +447,7 @@ func (p *Page) typeDate(ctx context.Context, h *handle, parts map[string]string,
 			}
 			continue
 		}
-		if err := p.drv.TypeText(ctx, p.s, v); err != nil {
+		if err := p.drv.TypeText(p.atMostFast(ctx), p.s, v); err != nil {
 			return false, err
 		}
 	}

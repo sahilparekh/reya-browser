@@ -26,7 +26,8 @@ import (
 // field on a tainted site or into a tab that can reach one. Code the agent placed there could
 // copy the value into the title, the page text or a request, transformed past the masker, and
 // it can outlive the document it ran in (a listener on a restored page, a service worker, code
-// a page loads back from storage), so neither navigation nor reload clears the taint.
+// a page loads back from storage), so neither navigation nor reload clears the taint; only
+// cleaning the site does (scripted.go, secrets.scripted_sites).
 //
 // Secrets typed into fields are tracked by the page engine per document (Page.HoldsSecret).
 // Prompt answers are typed by the runtime, not the page engine, so the guard records those

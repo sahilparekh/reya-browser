@@ -8,6 +8,7 @@ import (
 	cdproto "github.com/chromedp/cdproto/cdp"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -15,6 +16,19 @@ import (
 	"github.com/reya-ai/reya-browser/internal/tabs"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
+
+// withHumanize applies a call's input style to the page actions it runs; empty keeps the
+// session's.
+func withHumanize(ctx context.Context, style string) context.Context {
+	if style == "" {
+		return ctx
+	}
+	m, err := input.ParseMode(style)
+	if err != nil {
+		return ctx // the schema allows only off, fast and careful
+	}
+	return page.WithInputMode(ctx, m)
+}
 
 // ---- open ----
 
@@ -206,6 +220,7 @@ func (a *Agent) click(ctx context.Context, c *tools.Call) (*tools.Result, error)
 }
 
 func (a *Agent) clickCore(ctx context.Context, b *runtime.Browser, p tools.ClickParams, quiet bool) (*tools.Result, error) {
+	ctx = withHumanize(ctx, p.Humanize)
 	mods := append([]string(nil), p.Modifiers...)
 	if p.NewTab {
 		mods = append(mods, "ControlOrMeta")
@@ -230,6 +245,7 @@ func (a *Agent) fill(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 }
 
 func (a *Agent) fillCore(ctx context.Context, b *runtime.Browser, p tools.FillParams, quiet bool) (*tools.Result, error) {
+	ctx = withHumanize(ctx, p.Humanize)
 	fields := p.Fields
 	if p.Target != "" {
 		fields = append(tools.FieldList{{Target: p.Target, Value: p.Value}}, fields...)
@@ -380,6 +396,7 @@ func (a *Agent) act(ctx context.Context, c *tools.Call) (*tools.Result, error) {
 }
 
 func (a *Agent) actCore(ctx context.Context, b *runtime.Browser, p tools.ActParams, quiet bool) (*tools.Result, error) {
+	ctx = withHumanize(ctx, p.Humanize)
 	targets := []string{p.Target}
 	if p.To != "" {
 		targets = append(targets, p.To)
@@ -423,17 +440,30 @@ func (a *Agent) eval(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 		return bad, nil
 	}
 	return a.run(ctx, c, p.Session, session.Drive, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
-		if err := b.EvaluateGuard(ctx, p.Tab); err != nil {
+		tab := p.Tab
+		if tab == "" {
+			tab = b.Tabs.ActiveTab()
+		}
+		if err := b.EvalBegin(ctx, tab); err != nil {
 			return nil, err
 		}
-		// From here on the tab's sites are tainted for the session: no secret is typed there.
-		b.TaintEval(ctx, p.Tab)
+		// From here on the tab's sites are tainted for the session: no secret is typed there. The
+		// tab can change site while the call waits for the page, and the script can end up in a
+		// document that replaced the one first found, so the marks are taken again once the page
+		// is held, from the document the script ran in, and from the tab after it.
+		defer func() {
+			if _, err := b.Tabs.Target(tab); err == nil { // a script may close its own tab
+				b.TaintEval(context.WithoutCancel(ctx), tab)
+			}
+		}()
 		// With a target, the page engine binds the element as el (and this).
 		expr := p.Expression
-		return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: "none",
+		return a.pageAct(ctx, b, actSpec{tab: tab, targets: []string{p.Target}, observe: "none",
 			run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 				cm.TimeoutMS = p.TimeoutMS
-				return pg.Eval(ctx, page.EvalOptions{Common: cm, Expression: expr, Locator: page.Locator{Target: p.Target}, World: p.World})
+				return pg.Eval(ctx, page.EvalOptions{Common: cm, Expression: expr, Locator: page.Locator{Target: p.Target}, World: p.World,
+					Before: func(ctx context.Context) error { return b.EvalBegin(ctx, tab) },
+					RanIn:  func(origin string) { b.TaintEvalRanIn(context.WithoutCancel(ctx), tab, origin) }})
 			}})
 	})
 }

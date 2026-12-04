@@ -51,7 +51,14 @@ type Segment struct {
 	Secret bool
 	// Name labels a secret in messages ("[secret:NAME]").
 	Name string
+	// Kind is what the secret is, when its source knows: SecretCode for a
+	// one-time code, another word for any other kind, "" when not known.
+	// Only a one-time code is typed into a row of single-character boxes.
+	Kind string
 }
+
+// SecretCode is the Segment.Kind of a one-time code.
+const SecretCode = "code"
 
 // FieldContext describes the field a text is typed into, for a
 // TextTransform.
@@ -86,6 +93,12 @@ type Options struct {
 	Network NetworkTracker
 	// TextTransform, if set, rewrites text before it is typed.
 	TextTransform TextTransform
+	// SecretArmed, if set, is called when the field's document has been
+	// recorded as holding a secret (HoldsSecret is true from then on) and
+	// before the first character of it is sent: an error stops the action
+	// and nothing is typed. It lets the caller check, once nothing else may
+	// change the document unseen, what it checked before the transform.
+	SecretArmed func(ctx context.Context, f FieldContext) error
 	// Mask, if set, is applied to every text returned to the agent.
 	Mask func(string) string
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).
@@ -133,11 +146,18 @@ type Page struct {
 	// returned; secretOrder lists them longest first.
 	secretVals  map[string]string
 	secretOrder []string
-	dialog      bool // a JavaScript dialog is open
-	dialogMsg   string
-	dialogSig   chan struct{} // closed when a dialog opens
-	sd          secretDocs
-	inputs      atomic.Uint64 // input calls sent to the driver
+	// fragments are pieces of a secret a field or code box received (see
+	// secretPin.sent), longest first: scrubbed like secrets, but only after
+	// the output masker had the whole text, so that they never cut up a
+	// value the masker would hide whole in one of its encoded forms.
+	fragments []string
+	// frags hides the starts and ends of the secrets typed in this page.
+	frags     *FragmentSet
+	dialog    bool // a JavaScript dialog is open
+	dialogMsg string
+	dialogSig chan struct{} // closed when a dialog opens
+	sd        secretDocs
+	inputs    atomic.Uint64 // input calls sent to the driver
 }
 
 type lockKey struct{}
@@ -164,7 +184,7 @@ func New(t *targets.Target, o Options) (*Page, error) {
 	o.Worlds.Track(t.Session())
 	p := &Page{t: t, s: t.Session(), o: o, log: log, reg: snapshot.NewRegistry(),
 		sem: make(chan struct{}, 1), tok: new(int), redirects: map[string]*redirectRec{},
-		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, group: worlds.RandomName(),
+		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, frags: NewFragmentSet(), group: worlds.RandomName(),
 		dialogSig: make(chan struct{}), sd: newSecretDocs()}
 	p.drv = frontDriver{Driver: drv, p: p}
 	p.mu.Lock()

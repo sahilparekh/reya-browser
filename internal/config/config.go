@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 )
 
 // Config is the effective configuration. Every leaf field has a dotted key (its TOML path, e.g.
@@ -29,6 +32,9 @@ type Config struct {
 	MCP       MCP       `toml:"mcp"`
 	Update    Update    `toml:"update"`
 	Webhooks  Webhooks  `toml:"webhooks"`
+	Stealth   Stealth   `toml:"stealth"`
+	Input     Input     `toml:"input"`
+	Proxy     Proxy     `toml:"proxy"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -226,6 +232,32 @@ type Secrets struct {
 	// that runs reya-browser, kept in memory per session), vault+host (both; a host value shadows
 	// a vault value of the same name in its session), or off (placeholders are refused).
 	Source string `toml:"source"`
+	// ScriptedSites is what happens when a secret is asked for on a site where the agent ran
+	// script (eval) or served content it wrote (a mock or modify route). Such a site is marked;
+	// the marks of a kept profile are stored beside it and outlive the session.
+	//
+	// auto (the default): before the first secret there, the site is cleaned and the fill is
+	// answered with SECRET_SITE_CLEANED, to be retried on the fresh page. Cleaning removes every
+	// mock and modify route of the session (block-only routes stay) and accepts no new one until
+	// a secret is typed or the agent runs script again; replaces every tab with a frame on the
+	// site by a fresh tab at the same address (new tab labels, no history, no window.name or
+	// session storage; popups those tabs opened are closed); wipes the site's service workers,
+	// cache storage, local storage, IndexedDB and other script-reachable storage (cookies are
+	// kept), also what its frames stored while other sites framed it; and clears the browser's
+	// HTTP cache. A site marked again while its fresh tabs load, or a fresh page of it that a
+	// service worker still answered, makes the cleaning fail; a failed cleaning keeps the mark. When the marks say every site
+	// (the sites could not be told), every site open or marked in the session is cleaned. Known
+	// limits: a site that keeps its login in storage (not in cookies) may sign the user out;
+	// unsaved page state on that site (half-filled forms, a POST result) is lost; script the
+	// agent got stored on the site's own servers is not removed; only the site's addresses seen
+	// in this browser, and its framed storage under top-level sites seen in the session or when
+	// it was marked, are wiped; the HTTP cache is cleared for every site.
+	//
+	// refuse: secrets stay refused on a marked site (SECRET_DOCUMENT_SCRIPTED), in later sessions
+	// of the profile too, until an operator clears the mark with `reya-browser profile unmark`.
+	//
+	// off: marks last only as long as the session, and secrets are refused on a marked site.
+	ScriptedSites string `toml:"scripted_sites"`
 }
 
 // MCP configures the MCP server.
@@ -253,6 +285,52 @@ type Webhooks struct {
 	// URLs receive event notifications. They often embed tokens, so `config show` masks their
 	// userinfo and query strings.
 	URLs []string `toml:"urls" redact:"url"`
+}
+
+// Stealth configures how sessions present themselves to sites.
+type Stealth struct {
+	// Identity gives every session a consistent persona: language, time zone, window and screen,
+	// and (without a window) the user agent of a visible browser. A saved profile keeps its
+	// persona in persona.json and shows the same one at every start; a throwaway session gets
+	// one of its own that is never stored. Off launches the browser as it is.
+	Identity bool `toml:"identity"`
+}
+
+// Input configures how clicks, typing and scrolling reach pages.
+type Input struct {
+	// Mode is fast (the pointer travels on curved paths, keys are typed with a typist's rhythm;
+	// a click costs a few hundred milliseconds), careful (slower, with longer hovers and, in
+	// free-text fields, the odd typo corrected at once) or off (events are sent directly and
+	// text is inserted in one step). A session or a single action may choose another mode.
+	Mode string `toml:"mode"`
+	// Speed scales every human pause: 0.5 is twice as fast, 2 half as fast. 0 uses the speed of
+	// the session's persona.
+	Speed float64 `toml:"speed"`
+}
+
+// Proxy configures the upstream proxy sessions connect through. Each proxied session gets its
+// own forwarder on a loopback port, which authenticates to the proxy; the browser never sees
+// the credentials.
+type Proxy struct {
+	// Default is the proxy of every session that names none and whose profile has none:
+	// http://host:port, https://host:port, socks5://host:port or socks5h://host:port. Credentials
+	// are never written here: name the secret that holds them in default_secret, or put
+	// <secret>NAME</secret> placeholders in the URL. Empty means no proxy.
+	Default string `toml:"default" redact:"proxy"`
+	// DefaultSecret names the secret holding the default proxy's credentials: a basic_auth
+	// secret, or one whose value is user:password. The secret's domains must include the proxy
+	// (http://host:port unless it is an https proxy).
+	DefaultSecret string `toml:"default_secret"`
+	// Check is what happens before a proxied session starts: a request goes through the proxy,
+	// and on (the default) refuses to start the session when it fails, warn starts it with a
+	// notice, off skips the request.
+	Check string `toml:"check"`
+	// CheckURL is fetched through the proxy by that check (http or https). The default,
+	// https://api.ipify.org, is an outside service run by a third party: each proxied session
+	// start sends it one plain GET request through the proxy (no cookies, no credentials, no
+	// page data), so it sees the proxy's exit address and the time; its answer, that address, is
+	// logged. Point it at a server of your own, or set check to off, to send nothing outside.
+	CheckURL string `toml:"check_url"`
 }
 
 // MaxNetworkEntries is the largest network.max_entries.
@@ -298,10 +376,13 @@ func Default(d Dirs) Config {
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
 			RedactHeaders: []string{}, RedactKeys: []string{}},
-		Secrets:  Secrets{Source: "vault"},
+		Secrets:  Secrets{Source: "vault", ScriptedSites: "auto"},
 		MCP:      MCP{Tools: "all", MaxTokens: 3000},
 		Update:   Update{Check: true, Channel: "stable"},
 		Webhooks: Webhooks{URLs: []string{}},
+		Stealth:  Stealth{Identity: true},
+		Input:    Input{Mode: "fast"},
+		Proxy:    Proxy{Check: "on", CheckURL: "https://api.ipify.org"},
 	}
 }
 
@@ -400,6 +481,8 @@ func (c *Config) Validate() error {
 		}
 	}
 	oneOf("secrets.source", c.Secrets.Source, "vault", "host", "vault+host", "off")
+	c.Secrets.ScriptedSites = strings.ToLower(strings.TrimSpace(c.Secrets.ScriptedSites))
+	oneOf("secrets.scripted_sites", c.Secrets.ScriptedSites, "auto", "refuse", "off")
 	if c.MCP.MaxTokens < 1 || c.MCP.MaxTokens > MaxObservationTokens {
 		bad("mcp.max_tokens", "%d must be between 1 and %d", c.MCP.MaxTokens, MaxObservationTokens)
 	}
@@ -412,6 +495,32 @@ func (c *Config) Validate() error {
 	oneOf("update.channel", c.Update.Channel, "stable", "beta")
 	if strings.TrimSpace(c.Downloads.Dir) == "" {
 		bad("downloads.dir", "must not be empty")
+	}
+	c.Input.Mode = strings.ToLower(strings.TrimSpace(c.Input.Mode))
+	oneOf("input.mode", c.Input.Mode, "fast", "careful", "off")
+	if v := c.Input.Speed; v != 0 && !(v >= 0.5 && v <= 2) {
+		bad("input.speed", "%v must be between 0.5 and 2 (0 means the persona's speed)", v)
+	}
+	if c.Proxy.Default != "" {
+		if _, err := proxy.ParseSpec(c.Proxy.Default); err != nil {
+			bad("proxy.default", "%v", err)
+		}
+	}
+	if n := c.Proxy.DefaultSecret; n != "" {
+		if c.Proxy.Default == "" {
+			bad("proxy.default_secret", "is set without proxy.default")
+		} else if spec, err := proxy.ParseSpec(c.Proxy.Default); err == nil && spec.HasCredentials() {
+			bad("proxy.default_secret", "proxy.default already names its credentials with placeholders; set one or the other")
+		}
+		if !secretName.MatchString(n) {
+			bad("proxy.default_secret", "%q is not a secret name such as PROXY_LOGIN", clipValue(n, 80))
+		}
+	}
+	oneOf("proxy.check", c.Proxy.Check, "on", "warn", "off")
+	if u := c.Proxy.CheckURL; u != "" || c.Proxy.Check != "off" {
+		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" || pu.User != nil {
+			bad("proxy.check_url", "%q must be an http or https URL without credentials", clipValue(maskURL(u), 120))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -502,6 +611,9 @@ func (s *Secret) UnmarshalText(b []byte) error {
 	*s = Secret(b)
 	return nil
 }
+
+// secretName is the form of a secret name (the vault normalizes case).
+var secretName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 var hostnamePattern = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 

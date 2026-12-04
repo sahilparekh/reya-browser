@@ -155,8 +155,38 @@ func TestNewIdentityRefuses(t *testing.T) {
 	if _, err := NewIdentity(p, Runtime{Host: linuxPC, Browser: chrome158}); action.CodeOf(err) != CodePersonaHostMismatch {
 		t.Errorf("other OS: %v", err)
 	}
-	if _, err := NewIdentity(p, Runtime{Host: macHost, Headless: true, Browser: BrowserInfo{Version: "158"}}); action.CodeOf(err) != CodeBrowserInfoInvalid {
-		t.Errorf("bad version: %v", err)
+	// A version that is not enough for client hints is not refused: the reduced User-Agent
+	// string of its major version, the browser's own client hints until CompleteBrowser.
+	id, err := NewIdentity(p, Runtime{Host: macHost, Headless: true, Browser: BrowserInfo{Version: "158"}})
+	if err != nil || !id.ClientHintsPending() {
+		t.Fatalf("short version: %v (pending %v)", err, err == nil && id.ClientHintsPending())
+	}
+	if c := methods(id.Calls("page")); slices.Contains(c, "Emulation.setUserAgentOverride") {
+		t.Errorf("client hints overridden while pending: %v", c)
+	}
+	if l := id.Launch(); !slices.ContainsFunc(l.Args, func(a string) bool { return strings.Contains(a, "Chrome/158.0.0.0") }) {
+		t.Errorf("no reduced user agent switch: %v", l.Args)
+	}
+	if err := id.CompleteBrowser(BrowserInfo{Version: "157.0.1.2", Brand: BrandChrome}); action.CodeOf(err) != CodeBrowserInfoInvalid || !id.ClientHintsPending() {
+		t.Errorf("another major completed the browser: %v", err)
+	}
+	if err := id.CompleteBrowser(chrome158); err != nil || id.ClientHintsPending() {
+		t.Fatalf("complete: %v", err)
+	}
+	if c := methods(id.Calls("page")); !slices.Contains(c, "Emulation.setUserAgentOverride") {
+		t.Errorf("no client hints once complete: %v", c)
+	}
+	// Edge without its Chromium build, and no version at all: started, not refused.
+	for _, b := range []BrowserInfo{{Version: "131.0.2903.70", Brand: BrandEdge}, {}} {
+		id, err := NewIdentity(p, Runtime{Host: macHost, Headless: true, Browser: b})
+		if err != nil || !id.ClientHintsPending() {
+			t.Errorf("%+v: %v", b, err)
+			continue
+		}
+		hasUA := slices.ContainsFunc(id.Launch().Args, func(a string) bool { return strings.HasPrefix(a, "--user-agent=") })
+		if hasUA != (b.Version != "") {
+			t.Errorf("%+v: user agent switch %v", b, hasUA)
+		}
 	}
 	// Headful never needs the version.
 	if _, err := NewIdentity(p, Runtime{Host: macHost}); err != nil {

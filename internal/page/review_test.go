@@ -61,7 +61,13 @@ func TestReviewSecretValueAfterRerender(t *testing.T) {
 	ctx := tctx(t)
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, `"Username"`)
-	r := mustOK(t, p.Fill(ctx, FillOptions{Locator: Locator{Target: ref}, Text: "<secret>pw</secret>"}))
+	// Secrets are typed one key at a time and the fixture re-renders the field 30 ms after each
+	// key, so on a slow machine the re-render may land mid-secret: the fill then stops with
+	// SECRET_TARGET_CHANGED, which is as good here; what matters is that nothing shows it.
+	r := p.Fill(ctx, FillOptions{Locator: Locator{Target: ref}, Text: "<secret>pw</secret>"})
+	if !r.OK && r.Error.Code != "SECRET_TARGET_CHANGED" {
+		t.Fatalf("fill failed: %s: %s", r.Error.Code, r.Error.Message)
+	}
 	if strings.Contains(everything(r), reviewSecret) {
 		t.Fatalf("fill result leaks: %s", everything(r))
 	}

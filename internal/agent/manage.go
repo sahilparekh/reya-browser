@@ -12,6 +12,8 @@ import (
 	"github.com/reya-ai/reya-browser/internal/profile"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/stealth"
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 	"github.com/reya-ai/reya-browser/internal/tools"
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
@@ -77,7 +79,8 @@ func (a *Agent) session(ctx context.Context, c *tools.Call) (*tools.Result, erro
 // unsupportedSessionParams refuses the session settings this build cannot apply.
 func unsupportedSessionParams(p tools.SessionParams, configure bool) error {
 	switch {
-	case configure && (p.Engine != "" || p.Headless != nil || p.Viewport != "" || len(p.Permissions) > 0 || p.Profile != ""):
+	case configure && (p.Engine != "" || p.Headless != nil || p.Viewport != "" || len(p.Permissions) > 0 || p.Profile != "" ||
+		p.Proxy != "" || p.ProxySecret != "" || p.Humanize != "" || p.Locale != "" || p.Timezone != ""):
 		return invalid("these settings apply when a session starts", `close the session and create it again with them; configure only changes "block"`)
 	}
 	return nil
@@ -88,7 +91,17 @@ func (a *Agent) sessionCreate(ctx context.Context, c *tools.Call, p tools.Sessio
 		return a.fail(ctx, c, err)
 	}
 	cfg := session.Config{Name: p.Name, Profile: p.Profile, CreateProfile: p.Profile != "", Engine: p.Engine,
-		Headless: p.Headless, Permissions: p.Permissions, LeaseTTL: time.Duration(p.LeaseTTLS) * time.Second}
+		Headless: p.Headless, Permissions: p.Permissions, LeaseTTL: time.Duration(p.LeaseTTLS) * time.Second,
+		Proxy: strings.TrimSpace(p.Proxy), ProxySecret: strings.TrimSpace(p.ProxySecret), Input: p.Humanize,
+		Locale: strings.TrimSpace(p.Locale), Timezone: strings.TrimSpace(p.Timezone)}
+	if cfg.Locale != "" || cfg.Timezone != "" {
+		// Checked before a browser starts; the persona takes the canonical spelling.
+		g, err := stealth.Geo{Locale: cfg.Locale, Timezone: cfg.Timezone}.Normalize()
+		if err != nil {
+			return a.fail(ctx, c, err)
+		}
+		cfg.Locale, cfg.Timezone = g.Locale, g.Timezone
+	}
 	if p.Viewport != "" {
 		vp, err := parseViewport(p.Viewport)
 		if err != nil {
@@ -175,6 +188,23 @@ func sessionLine(s session.Info) string {
 	}
 	if s.Lease != nil {
 		line += " · leased to " + s.Lease.Owner
+	}
+	if s.Input != "" {
+		line += " · input " + s.Input
+	}
+	if s.Proxy != "" {
+		line += " · proxy " + proxy.MaskURL(s.Proxy)
+	}
+	if id := s.Identity; id != nil {
+		if id.Locale != "" || id.Timezone != "" {
+			line += " · persona " + strings.Trim(id.Locale+" "+id.Timezone, " ")
+		}
+		if id.WorkerFailures > 0 {
+			line += fmt.Sprintf(" · %d of %d worker identity overrides failed (%s)", id.WorkerFailures, id.WorkerOverrides, clip(id.WorkerError, 120))
+		}
+	}
+	if len(s.ScriptedSites) > 0 {
+		line += " · scripted sites " + clip(strings.Join(s.ScriptedSites, ", "), 200)
 	}
 	return line
 }

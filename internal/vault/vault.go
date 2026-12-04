@@ -68,6 +68,8 @@ const (
 	ActionFill      Action = "fill"
 	ActionTOTP      Action = "totp"
 	ActionBasicAuth Action = "basic_auth"
+	// ActionProxyAuth is a login handed to a session's upstream proxy, never typed into a page.
+	ActionProxyAuth Action = "proxy_auth"
 )
 
 // Options configures Open.

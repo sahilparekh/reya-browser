@@ -110,6 +110,52 @@ func (m *Manager) downloadDir(s *Session) (string, error) {
 	return real, nil
 }
 
+// Prep is what Options.Prepare gets for a launch.
+type Prep struct {
+	// Session is the session being started.
+	Session *Session
+	// Binding is the session's profile, held for the session; nil for a throwaway profile.
+	Binding *profile.Binding
+	// Binary is the browser binary being launched.
+	Binary browser.Binary
+	// Supervisor holds the launch options, which may be changed (environment, engine arguments,
+	// window).
+	Supervisor *supervisor.Options
+
+	notices []Notice
+	started []func()
+}
+
+// OnStarted queues f to run once the browser has started with this launch (not when the launch
+// fails): for what must only change once the session really runs, such as the profile's own
+// settings.
+func (p *Prep) OnStarted(f func()) { p.started = append(p.started, f) }
+
+// Notice queues a notice for the session's creator, delivered with the create's result.
+func (p *Prep) Notice(typ, text string) {
+	p.notices = append(p.notices, Notice{Type: typ, Session: p.Session.Name(), Text: text})
+}
+
+// runCleanup runs the cleanup Options.Prepare returned, once.
+func (s *Session) runCleanup() {
+	s.mu.Lock()
+	f := s.cleanup
+	s.cleanup = nil
+	s.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
+// takeLaunchNotices returns and clears the notices the launch queued.
+func (s *Session) takeLaunchNotices() []Notice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.launchNotices
+	s.launchNotices = nil
+	return n
+}
+
 // errClosedWhileStarting stops a launch whose session was closed; Create replaces it with the
 // agent-facing error.
 var errClosedWhileStarting = errors.New("the session was closed while it was starting")
@@ -199,6 +245,19 @@ func (m *Manager) launch(ctx context.Context, s *Session) error {
 	if m.o.Supervise != nil {
 		m.o.Supervise(&so)
 	}
+	var started []func()
+	if m.o.Prepare != nil {
+		prep := &Prep{Session: s, Binding: b, Binary: bin, Supervisor: &so}
+		cleanup, err := m.o.Prepare(ctx, prep)
+		s.mu.Lock()
+		s.cleanup = cleanup
+		s.launchNotices = append(s.launchNotices, prep.notices...)
+		s.mu.Unlock()
+		started = prep.started
+		if err != nil {
+			return err
+		}
+	}
 	// Last check before a browser exists: a close that came in meanwhile (Shutdown, KillProfile)
 	// stops the launch here. From now on a close waits for Create, which tears down what it
 	// started.
@@ -230,5 +289,8 @@ func (m *Manager) launch(ctx context.Context, s *Session) error {
 	s.mu.Lock()
 	s.sup, s.engine, s.downloadDir = sup, engine, dl
 	s.mu.Unlock()
+	for _, f := range started {
+		f()
+	}
 	return nil
 }

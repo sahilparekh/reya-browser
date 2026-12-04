@@ -11,6 +11,11 @@ type SessionParams struct {
 	Permissions map[string]string `json:"permissions,omitempty" jsonschema:"Per permission, e.g. geolocation" enum:"grant,deny"`
 	Block       []string          `json:"block,omitempty" jsonschema:"Resource kinds to block" enum:"images,fonts,media,ads"`
 	LeaseTTLS   int               `json:"lease_ttl_s,omitempty" jsonschema:"create, renew: lease seconds" min:"1" max:"7200"`
+	Proxy       string            `json:"proxy,omitempty" jsonschema:"create: proxy URL, login only as <secret>NAME</secret>; off: none"`
+	ProxySecret string            `json:"proxy_secret,omitempty" jsonschema:"create: secret with the proxy login"`
+	Humanize    string            `json:"humanize,omitempty" jsonschema:"create: input style" enum:"off,fast,careful"`
+	Locale      string            `json:"locale,omitempty" jsonschema:"create: e.g. de-DE"`
+	Timezone    string            `json:"timezone,omitempty" jsonschema:"create: e.g. Europe/Berlin"`
 }
 
 func sessionTool() *ToolSpec {

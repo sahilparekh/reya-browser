@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +22,9 @@ type SecretSegment struct {
 	Name    string
 	Secret  bool
 	Value   []byte
+	// Kind is page.SecretCode for a one-time code, another word for another known kind, ""
+	// when the source does not know.
+	Kind string
 }
 
 // WipeSecretSegments zeroes the secret values of segs.
@@ -103,7 +108,11 @@ func (s *vaultSource) Expand(ctx context.Context, u vault.Use, text string) ([]S
 			WipeSecretSegments(out)
 			return nil, err
 		}
-		out = append(out, SecretSegment{Name: sg.Name, Secret: true, Value: val})
+		kind := "stored" // the vault knows what each entry is
+		if sg.TOTP {
+			kind = page.SecretCode
+		}
+		out = append(out, SecretSegment{Name: sg.Name, Secret: true, Value: val, Kind: kind})
 	}
 	return out, nil
 }
@@ -269,7 +278,69 @@ func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string
 	if br == nil {
 		return action.SecretDocumentScripted("")
 	}
-	return br.secretGuard(ctx, tab, origins)
+	return rt.scripted(ctx, br, br.secretGuard(ctx, tab, origins), prompt)
+}
+
+// armed is the page engine's SecretArmed for one tab: once the field's document is recorded as
+// holding the secret, the marks are checked again, just before the first character. A mock or
+// modify route that answered a request between the first check and that record marked the site
+// meanwhile; from the record on, the route guard refuses such answers for the document. The
+// check and that guard exclude each other (armMu), so nothing falls between them.
+func (rt *Session) armed(tab string) func(context.Context, page.FieldContext) error {
+	return func(ctx context.Context, f page.FieldContext) error {
+		rt.armMu.Lock()
+		var err error
+		br := rt.current()
+		if !rt.taint.empty() {
+			if br == nil {
+				err = action.SecretDocumentScripted("")
+			} else {
+				err = br.secretGuard(ctx, tab, f.Origins)
+			}
+		}
+		rt.armMu.Unlock()
+		if err == nil {
+			return nil
+		}
+		if br == nil {
+			return err
+		}
+		return rt.scripted(ctx, br, err, false)
+	}
+}
+
+// scripted turns the refusal of a secret on marked sites into what the scripted-sites mode asks
+// for: the refusal itself, or the cleaning of those sites (auto mode).
+func (rt *Session) scripted(ctx context.Context, br *Browser, err error, prompt bool) error {
+	var se *scriptedErr
+	if err == nil || !errors.As(err, &se) {
+		return err
+	}
+	mode := rt.svc.scriptedMode()
+	if mode == ScriptedRefuse && rt.profile != "" {
+		// The mark outlives this session: a new session on the profile is refused too.
+		site := se.sites[0]
+		if site == "*" {
+			site = "'*'"
+		}
+		return action.New(se.err.Code, se.err.Message,
+			"Ask the user to clear the site's mark with `reya-browser profile unmark "+rt.profile+" "+site+"` once it is safe, or use another profile.")
+	}
+	// A prompt holds its page until it is answered: its site is not cleaned under it.
+	if prompt || mode != ScriptedAuto {
+		return err
+	}
+	res, cerr := rt.cleanSites(ctx, br, se.sites)
+	if cerr != nil {
+		rt.svc.log.Warn("cleaning a scripted site failed", "session", rt.id, "sites", se.sites, "err", cerr)
+		why := cerr.Error()
+		if moves := tabMoves(res.reopened); moves != "" {
+			why += "; tab labels changed: " + moves
+		}
+		return action.SecretSiteCleanFailed(se.sites, rt.svc.Mask(why))
+	}
+	rt.svc.log.Info("cleaned scripted sites before a secret", "session", rt.id, "sites", se.sites)
+	return action.SecretSiteCleaned(se.sites, res.reopened, res.closed)
 }
 
 // transform is the page engine's TextTransform for one tab: placeholders become secret
@@ -299,6 +370,9 @@ func (rt *Session) transform(tab string) page.TextTransform {
 			for _, sg := range segs {
 				if sg.Secret {
 					br.recordHeld(tab, f.Origins)
+					// A secret is being typed: the page now holds it, and the route guard of
+					// held secrets takes over from the hold a cleaning set.
+					rt.routeHold.Store(false)
 					break
 				}
 			}
@@ -309,7 +383,9 @@ func (rt *Session) transform(tab string) page.TextTransform {
 				out = append(out, page.Segment{Text: sg.Literal})
 				continue
 			}
-			out = append(out, page.Segment{Text: string(sg.Value), Secret: true, Name: sg.Name})
+			out = append(out, page.Segment{Text: string(sg.Value), Secret: true, Name: sg.Name, Kind: sg.Kind})
+			// From now on its starts and ends are hidden in every output too.
+			rt.svc.frags.Add(rt.id, sg.Name, string(sg.Value))
 		}
 		return out, nil
 	}
@@ -361,10 +437,25 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 	var b strings.Builder
 	for _, sg := range segs {
 		if sg.Secret {
+			rt.svc.frags.Add(rt.id, sg.Name, string(sg.Value))
 			b.Write(sg.Value)
 		} else {
 			b.WriteString(sg.Literal)
 		}
 	}
 	return b.String(), nil
+}
+
+// tabMoves lists reopened tabs as "t1 is now t4, …", in order of the old labels.
+func tabMoves(reopened map[string]string) string {
+	olds := make([]string, 0, len(reopened))
+	for o := range reopened {
+		olds = append(olds, o)
+	}
+	sort.Strings(olds)
+	out := make([]string, 0, len(olds))
+	for _, o := range olds {
+		out = append(out, o+" is now "+reopened[o])
+	}
+	return strings.Join(out, ", ")
 }

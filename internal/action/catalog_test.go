@@ -25,6 +25,7 @@ func TestCatalogHasHints(t *testing.T) {
 		WaitTimeout(`text "Done"`, 5000, "https://a.test/", "A"), DocumentChanged(), FrameDetached("@e4"), TargetClosed("t1"),
 		EvalError("ReferenceError: x is not defined", true), EvalError("boom", false), EvalTimeout(300), MainWorldDisabled(),
 		BatchAborted(2, "click", StaleRemoved("@e4")), SecretDocumentScripted(""), SecretDocumentScripted("t2"),
+		SecretSiteCleaned([]string{"app.test"}, map[string]string{"t1": "t3"}, []string{"t2"}), SecretSiteCleanFailed([]string{"app.test"}, "a tab did not reload"), SecretSiteCleanFailed(nil, "x"),
 	}
 	known := map[Code]bool{}
 	for _, c := range PageCodes {
@@ -66,3 +67,23 @@ func TestResultHelpers(t *testing.T) {
 		t.Errorf("Describe does not clip: %q", d)
 	}
 }
+
+func TestProxyCodesHaveHints(t *testing.T) {
+	known := map[Code]bool{}
+	for _, c := range append(slicesClone(PageCodes), ProxyCodes...) {
+		if known[c] {
+			t.Errorf("duplicate code %s", c)
+		}
+		known[c] = true
+	}
+	for i, e := range []*Error{
+		ProxyInvalid("credentials are written out"), ProxyAuthFailed("http://***@proxy.test:8080"),
+		ProxyUnreachable("http://proxy.test:8080", "connection refused"), ProxyCheckFailed("http://proxy.test:8080", "status 403"),
+	} {
+		if e.Code == "" || e.Message == "" || e.Hint == "" || !known[e.Code] {
+			t.Errorf("%d: incomplete or unlisted error %+v", i, e)
+		}
+	}
+}
+
+func slicesClone(c []Code) []Code { return append([]Code(nil), c...) }

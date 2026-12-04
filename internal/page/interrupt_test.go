@@ -13,6 +13,8 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/targets"
 )
 
@@ -96,12 +98,23 @@ func TestClickClosingTabReturns(t *testing.T) {
 	mustFail(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: "#c"}}), action.CodeTargetClosed)
 }
 
+// textOnly commits typed text as inserted text, without key events.
+type textOnly struct{ input.Driver }
+
+func (d textOnly) TypeText(ctx context.Context, s *cdp.Session, text string) error {
+	return d.Driver.InsertText(ctx, s, text)
+}
+
 // HoldsSecret follows the documents a secret was typed into: it ends when
 // the field's frame navigates, and SecretChanged says so.
 func TestHoldsSecretFollowsDocuments(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	p := e.open(t, site+"/act/secret-host.html", func(o *Options) {
+		// Secrets are typed key by key, and this field's first key press
+		// navigates its frame; the fill stands for one that takes text
+		// without key events, so that the press below does the navigating.
+		o.Driver = textOnly{Driver: &input.Plain{}}
 		o.TextTransform = func(ctx context.Context, f FieldContext, text string) ([]Segment, error) {
 			if f.Tool != "fill" {
 				t.Errorf("tool = %q", f.Tool)

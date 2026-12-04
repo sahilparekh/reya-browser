@@ -35,6 +35,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/launcher"
+	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 )
 
 // Event types published on the bus.
@@ -85,6 +86,8 @@ type Info struct {
 	SizeBytes     *int64        `json:"size_bytes,omitempty"`
 	Domains       []DomainState `json:"domains"`
 	Notes         string        `json:"notes"`
+	// Proxy is the profile's own proxy, its user info masked.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // Open opens (and if needed creates) the store at o.Root.
@@ -282,6 +285,11 @@ func (s *Store) info(name string, m Meta, size bool) Info {
 		EngineVersion: m.EngineVersion, FingerprintID: m.FingerprintID, Keychain: m.Keychain,
 		Domains: slices.Clone(m.Domains), Notes: m.Notes,
 	}
+	if m.Proxy != nil && m.Proxy.Off {
+		i.Proxy = "off"
+	} else if m.Proxy != nil {
+		i.Proxy = proxy.MaskURL(m.Proxy.URL)
+	}
 	if i.Domains == nil {
 		i.Domains = []DomainState{}
 	}
@@ -443,6 +451,20 @@ func (b *Binding) RecordLaunch(engine, version, session string) error {
 		}
 		m.LastSession = session
 		m.LastUsedAt = now
+	})
+}
+
+// SetProxy stores the profile's own proxy (or that it runs without one: Off); nil removes the
+// setting, so the configured default applies again. The caller checks the setting: it
+// must hold placeholders and names only.
+func (b *Binding) SetProxy(p *ProxySetting) error {
+	return b.update(func(m *Meta) {
+		if p == nil {
+			m.Proxy = nil
+			return
+		}
+		c := *p
+		m.Proxy = &c
 	})
 }
 

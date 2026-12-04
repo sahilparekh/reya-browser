@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/network"
 	"github.com/reya-ai/reya-browser/internal/network/console"
 	"github.com/reya-ai/reya-browser/internal/page"
@@ -48,12 +49,30 @@ type Session struct {
 	// carried is the sites that held a secret when an earlier browser of the session went away
 	// (see carryHeld).
 	carried taintSet
+	// routeHold is set from the start of a cleaning until the session next types a secret or
+	// the agent runs script again: no new mock or modify route is accepted meanwhile (see
+	// scripted.go).
+	routeHold atomic.Bool
+	// armMu orders the last check of the marks before a secret's first character (armed) with
+	// the route guard's answer to a request and the evaluate guard: each sees what the other did.
+	armMu sync.Mutex
+	// tops are the top-level sites (scheme://site) seen in the session: a frame of a cleaned site
+	// under one of them stores under a key partitioned by it (see cleanSites).
+	topsMu sync.Mutex
+	tops   map[string]bool
+	// marks keeps the taint beside a kept profile; cleanMu serializes cleanings.
+	marks   marks
+	cleanMu sync.Mutex
 
 	mu        sync.Mutex
 	cur       *Browser
 	closed    bool
+	late      []action.Notice // notices from outside a call (see lateNotice)
 	netCursor uint64
 	conCursor uint64
+
+	// x is the persona, input driver and proxy the launch set up (see stealth.go).
+	x extras
 }
 
 func newSession(svc *Service, ss *session.Session, headless bool) *Session {
@@ -128,7 +147,7 @@ func (rt *Session) Mask(s string) string { return rt.svc.Mask(s) }
 
 // setup runs after each launch of the session's browser, before its targets attach: it creates
 // the tab tracker and installs the observation hook for this browser.
-func (rt *Session) setup(_ context.Context, inst *supervisor.Instance) error {
+func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	cfg := rt.svc.cfg
 	staging, err := rt.svc.sessionDir(rt.id, "uploads")
 	if err != nil {
@@ -166,6 +185,16 @@ func (rt *Session) setup(_ context.Context, inst *supervisor.Instance) error {
 	tr := tabs.New(inst.Browser.Conn(), inst.Targets, to)
 	b := &Browser{rt: rt, inst: inst, Tabs: tr, pages: map[string]*pageEntry{}}
 	inst.Targets.AddHook(observeHook(rt, inst.Targets, tr))
+	// The persona reaches every page, frame and worker before it runs a script.
+	rt.x.mu.Lock()
+	id := rt.x.identity
+	rt.x.mu.Unlock()
+	if id != nil {
+		if id.ClientHintsPending() {
+			rt.completeBrowser(ctx, inst, id)
+		}
+		inst.Targets.AddHook(id.Hook())
+	}
 
 	rt.mu.Lock()
 	old := rt.cur
@@ -226,6 +255,7 @@ func (rt *Session) close() {
 	rt.Router.Close()
 	rt.Console.Close()
 	rt.Recorder.Close()
+	rt.svc.frags.Drop(rt.id)
 }
 
 // Notices returns the one-line network and console notices since the previous call: requests
@@ -243,6 +273,14 @@ func (rt *Session) Notices() []action.Notice {
 	rt.conCursor = cnext
 	if cline != "" {
 		out = append(out, action.Notice{Type: "console.errors", Text: rt.svc.Mask(cline)})
+	}
+	out = append(out, rt.late...)
+	rt.late = nil
+	if n := rt.marksNotice(); n != nil {
+		out = append(out, *n)
+	}
+	if n := rt.proxyNoticeLocked(); n != nil {
+		out = append(out, *n)
 	}
 	return out
 }
@@ -281,6 +319,11 @@ func (b *Browser) start(ctx context.Context) error {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		b.startErr = b.Tabs.Start(sctx)
+		if b.startErr == nil {
+			if tg, err := b.Tabs.Target(b.Tabs.ActiveTab()); err == nil && tg.Session() != nil {
+				b.rt.recordScreen(sctx, tg.Session())
+			}
+		}
 	})
 	return b.startErr
 }
@@ -340,8 +383,11 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 	p, err := page.New(tg, page.Options{
 		Manager:       b.inst.Targets,
 		Worlds:        b.inst.Worlds,
+		Driver:        b.rt.driver(tab, tg.Session()),
+		Platform:      input.HostPlatform,
 		Network:       b.rt.Recorder,
 		TextTransform: b.rt.transform(tab),
+		SecretArmed:   b.rt.armed(tab),
 		Mask:          b.rt.svc.Mask,
 		Tab:           tab,
 		Activation:    activation(b.rt.headless, b.rt.svc.cfg.Browser.RaiseWindow),

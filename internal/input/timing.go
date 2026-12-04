@@ -329,6 +329,11 @@ type CallOptions struct {
 	// viewport). Set it when an agent asked for a position, or for a
 	// point picked with Human.ClickPoint and checked by the caller.
 	Exact bool
+	// MoveTimeout, if set, bounds how long each pointer move of a humanized
+	// path may go unanswered while no button is held (a hidden tab's input
+	// is held by the browser): the call then ends with ErrMoveUnanswered.
+	// Moves with a button held are always awaited.
+	MoveTimeout time.Duration
 }
 
 type callOptsKey struct{}

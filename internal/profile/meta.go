@@ -68,6 +68,18 @@ type Meta struct {
 	Domains       []DomainState       `json:"domains"`
 	LastSession   string              `json:"last_session,omitempty"`
 	Notes         string              `json:"notes"`
+	// Proxy is the profile's own proxy, used by its sessions unless a session names another.
+	Proxy *ProxySetting `json:"proxy,omitempty"`
+}
+
+// ProxySetting is a stored proxy: its URL, whose credentials are only ever <secret>NAME</secret>
+// placeholders, and the name of the secret holding the credentials. It holds no secret value.
+// Off records that the profile runs without a proxy, even when one is configured by default
+// (no setting at all means the default applies).
+type ProxySetting struct {
+	URL    string `json:"url,omitempty"`
+	Secret string `json:"secret,omitempty"`
+	Off    bool   `json:"off,omitempty"`
 }
 
 // RealKeychain reports whether the profile uses the OS keychain.

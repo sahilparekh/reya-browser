@@ -16,3 +16,6 @@ func lockHeld(string) bool { return false }
 func unlock(f *os.File) { _ = f.Close() }
 
 const oNoFollow = 0
+
+// oNonBlock: other systems have no FIFO in this role.
+const oNonBlock = 0

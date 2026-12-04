@@ -132,6 +132,13 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 		case "left":
 			dx = -amount
 		}
+		// A notched wheel turns whole notches, and one gesture only so
+		// many: what the wheel really asks the page for is reported, and is
+		// what the page is expected to move.
+		wdx, wdy := dx, dy
+		if h := p.human(); h != nil {
+			wdx, wdy = h.WheelDistance(ctx, dx, dy)
+		}
 		if err := p.drv.Move(ctx, p.s, at, 0); err != nil {
 			return err
 		}
@@ -141,16 +148,16 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 		// Whether the page can move that way at all: a busy browser may
 		// apply the wheel late, so a scroll that should happen is waited
 		// for longer than one that cannot.
-		expect := false
+		expect := math.Hypot(wdx, wdy) >= 1
 		switch dir {
 		case "down":
-			expect = before.Y < before.MaxY-1
+			expect = expect && before.Y < before.MaxY-1
 		case "up":
-			expect = before.Y > 0
+			expect = expect && before.Y > 0
 		case "right":
-			expect = before.X < before.MaxX-1
+			expect = expect && before.X < before.MaxX-1
 		case "left":
-			expect = before.X > 0
+			expect = expect && before.X > 0
 		}
 		after, err := p.waitScroll(ctx, read, before, expect, o.timeout(defaultActionTimeout))
 		if err != nil {
@@ -170,6 +177,14 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 		}
 		r.Set("scrolled", math.Round(moved))
 		r.Set("at_end", atEnd)
+		if wdx != dx || wdy != dy {
+			asked := math.Round(math.Hypot(dx, dy))
+			wheel := math.Round(math.Hypot(wdx, wdy))
+			r.Set("wheel", wheel)
+			if !atEnd && wheel < asked {
+				r.AddNotice("scroll_partial", fmt.Sprintf("one wheel gesture turns at most %g px (whole notches); %g px were asked. Scroll again to go further.", wheel, asked), nil)
+			}
+		}
 		r.Set("position", map[string]any{"x": math.Round(after.X), "y": math.Round(after.Y),
 			"max_x": math.Round(after.MaxX), "max_y": math.Round(after.MaxY)})
 		if moved < 1 {
@@ -321,7 +336,7 @@ func (p *Page) Mouse(ctx context.Context, o MouseOptions) *action.Result {
 		case "", "click":
 			var q input.Quad
 			q = input.Quad{at.X, at.Y, at.X + 1, at.Y, at.X + 1, at.Y + 1, at.X, at.Y + 1}
-			return p.drv.Click(ctx, p.s, input.Target{Quad: q, Point: at}, input.ClickOpts{Button: btn, Count: count})
+			return p.drv.Click(exact(ctx), p.s, input.Target{Quad: q, Point: at}, input.ClickOpts{Button: btn, Count: count})
 		case "move":
 			return p.drv.Move(ctx, p.s, at, 0)
 		case "down":
@@ -329,6 +344,10 @@ func (p *Page) Mouse(ctx context.Context, o MouseOptions) *action.Result {
 		case "up":
 			return p.drv.Up(ctx, p.s, at, btn, 0, count)
 		case "wheel":
+			if h := p.human(); h != nil {
+				wx, wy := h.WheelDistance(ctx, o.DeltaX, o.DeltaY)
+				r.Set("wheel", map[string]any{"dx": wx, "dy": wy})
+			}
 			return p.drv.Wheel(ctx, p.s, at, o.DeltaX, o.DeltaY)
 		}
 		return action.InvalidArgs("mouse", "action", "must be move, click, down, up or wheel", "click")

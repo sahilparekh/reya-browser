@@ -242,10 +242,23 @@ func (p *Page) front(ctx context.Context) error {
 		if _, err := cdproto.Call(ctx, p.s.Conn().Browser(), target.ActivateTarget, target.ActivateTargetParams{TargetID: p.s.TargetID()}); err != nil {
 			return err
 		}
-		p.waitShown(ctx)
+		_ = p.waitShown(ctx)
 	default:
 		if _, err := cdproto.Call(ctx, p.s, page.BringToFront, cdproto.Empty{}); err != nil {
 			return err
+		}
+		// The switch completes asynchronously, and in a browser without a window it may not
+		// show a tab of another window at all; the browser would then hold every input event
+		// until its own timeout (many, for a humanized pointer path). Make sure the tab shows,
+		// through the target's activation if need be, or fail at once.
+		if !p.waitShown(ctx) {
+			if _, err := cdproto.Call(ctx, p.s.Conn().Browser(), target.ActivateTarget, target.ActivateTargetParams{TargetID: p.s.TargetID()}); err != nil {
+				return err
+			}
+			if !p.waitShown(ctx) {
+				return action.New(action.CodeTabHidden, tabName(p.o.Tab)+" stayed in the background after it was brought to the front, so no input was sent",
+					"Switch to the tab (tabs action=switch), then retry.")
+			}
 		}
 	}
 	p.waitDrawn(ctx)
@@ -331,26 +344,66 @@ func (p *Page) waitDrawn(ctx context.Context) {
 }
 
 // waitShown waits briefly for the tab to become visible after it was made
-// active; the switch completes asynchronously.
-func (p *Page) waitShown(ctx context.Context) {
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
+// active (the switch completes asynchronously) and reports whether it is.
+// A document that cannot be read (between documents) counts as shown.
+func (p *Page) waitShown(ctx context.Context) bool {
+	deadline := time.Now().Add(shownTimeout)
+	for {
 		var hidden bool
 		if err := p.o.Worlds.CallValue(ctx, p.s, "", jsHidden, nil, &hidden); err != nil || !hidden {
-			return
+			return true
 		}
-		if !sleep(ctx, 20*time.Millisecond) {
-			return
+		if time.Now().After(deadline) || !sleep(ctx, 20*time.Millisecond) {
+			return false
 		}
 	}
 }
 
-func (d frontDriver) Move(ctx context.Context, s *cdp.Session, to input.Point, mods input.Mods) error {
-	return d.run(ctx, func(ctx context.Context) error { return d.Driver.Move(ctx, s, to, mods) })
+// shownTimeout bounds the wait for a tab to show after it was made active; a
+// loaded machine can take seconds.
+const shownTimeout = 3 * time.Second
+
+// moveAnswerTimeout bounds how long a pointer move may go unanswered. The
+// browser holds pointer input to a tab that draws nothing (hidden, or a
+// window it does not draw) until its own timeout, which a humanized path of
+// many moves multiplies into minutes. A move is harmless if it arrives late,
+// so it alone is given up on; key and button input is always awaited, so
+// none of it can land after the action ended.
+const moveAnswerTimeout = 10 * time.Second
+
+// tabName is a tab's label for a message ("the tab" when not known).
+func tabName(tab string) string {
+	if tab == "" {
+		return "the tab"
+	}
+	return tab
 }
 
+func (d frontDriver) Move(ctx context.Context, s *cdp.Session, to input.Point, mods input.Mods) error {
+	return d.run(ctx, func(ctx context.Context) error {
+		mctx, cancel := context.WithTimeout(ctx, moveAnswerTimeout)
+		defer cancel()
+		err := d.Driver.Move(mctx, s, to, mods)
+		if err != nil && ctx.Err() == nil && errors.Is(mctx.Err(), context.DeadlineExceeded) {
+			return action.New(action.CodeTabHidden, tabName(d.p.o.Tab)+" did not take pointer input for 10 s: the browser is not drawing it (in the background, or overloaded)",
+				"Switch to the tab (tabs action=switch), then retry.")
+		}
+		return err
+	})
+}
+
+// Click bounds the pointer travel before the press like Move (each move of a humanized path,
+// while no button is held); the press and the release are always awaited.
 func (d frontDriver) Click(ctx context.Context, s *cdp.Session, t input.Target, o input.ClickOpts) error {
-	return d.run(ctx, func(ctx context.Context) error { return d.Driver.Click(ctx, s, t, o) })
+	return d.run(ctx, func(ctx context.Context) error {
+		cctx := withInput(ctx, func(co *input.CallOptions) { co.MoveTimeout = moveAnswerTimeout })
+		err := d.Driver.Click(cctx, s, t, o)
+		if errors.Is(err, input.ErrMoveUnanswered) {
+			return action.New(action.CodeTabHidden, tabName(d.p.o.Tab)+" did not take pointer input for 10 s: the browser is not drawing it (in the background, or overloaded)",
+				"Switch to the tab (tabs action=switch), then retry.")
+		}
+		return err
+	})
 }
 
 func (d frontDriver) Down(ctx context.Context, s *cdp.Session, at input.Point, b input.Button, mods input.Mods, count int) error {

@@ -105,6 +105,10 @@ type Session struct {
 	crashReleased bool
 	crashErr      error
 	closeRep      *launcher.CloseReport
+	// cleanup undoes what Options.Prepare set up for the browser (see runCleanup).
+	cleanup func()
+	// launchNotices are the creator's notices from Options.Prepare.
+	launchNotices []Notice
 }
 
 // ID returns the generated id (s_xxxxxx).
@@ -218,6 +222,31 @@ type Info struct {
 	Lease         *LeaseInfo `json:"lease"`
 	// Error says why a crashed session ended.
 	Error string `json:"error,omitempty"`
+	// Input is how input reaches pages: off, fast or careful.
+	Input string `json:"input,omitempty"`
+	// Proxy is the upstream proxy, its credentials masked.
+	Proxy string `json:"proxy,omitempty"`
+	// Identity is the persona the session presents, when one is applied.
+	Identity *IdentityInfo `json:"identity,omitempty"`
+	// ScriptedSites are the sites the agent's own code ran on (eval, mock or modify routes):
+	// secrets there are cleaned for or refused (secrets.scripted_sites). "*" means the sites
+	// could not be told.
+	ScriptedSites []string `json:"scripted_sites,omitempty"`
+}
+
+// IdentityInfo describes the persona a session presents.
+type IdentityInfo struct {
+	Locale   string `json:"locale,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+	// Window is the persona's window size, such as 1512x860.
+	Window string `json:"window,omitempty"`
+	// UserAgent is set when the browser's own user agent is replaced (no window).
+	UserAgent string `json:"user_agent,omitempty"`
+	// WorkerOverrides counts the overrides sent to workers; WorkerFailures those that failed,
+	// and WorkerError says why the last one did.
+	WorkerOverrides uint64 `json:"worker_overrides,omitempty"`
+	WorkerFailures  uint64 `json:"worker_failures,omitempty"`
+	WorkerError     string `json:"worker_error,omitempty"`
 }
 
 // Info describes the session.
@@ -243,8 +272,14 @@ func (s *Session) Info() Info {
 		i.PID, i.EngineVersion, i.Restarts = si.PID, si.Version, si.Restarts
 		i.Tabs, i.URL = pages(sup)
 	}
+	if d := s.m.o.Describe; d != nil {
+		d(s, &i)
+	}
 	return i
 }
+
+// CreatedBy returns the owner that created the session.
+func (s *Session) CreatedBy() string { return s.createdBy }
 
 // pages returns the number of open tabs and the first tab's URL, without waiting for a
 // restarting browser.
