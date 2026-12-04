@@ -101,8 +101,10 @@ type Session struct {
 	// lastHolder is the owner of the most recent lease, kept after the lease ends, so that a
 	// close of an unleased session still tells someone.
 	lastHolder string
-	crashErr   error
-	closeRep   *launcher.CloseReport
+	// crashReleased is set once onCrash has taken on freeing a crashed session.
+	crashReleased bool
+	crashErr      error
+	closeRep      *launcher.CloseReport
 }
 
 // ID returns the generated id (s_xxxxxx).
@@ -355,10 +357,10 @@ func (s *Session) checkLeaseLocked(c Caller, access Access, now time.Time, ttl t
 	prev := l.Owner
 	l.end()
 	s.acquireLocked(c, now, ttl)
-	s.m.publish(s.id, EventLeaseReclaim, map[string]any{"name": s.name, "owner": c.Owner, "previous_owner": prev, "why": how})
 	s.m.notify(prev, Notice{Type: EventLeaseReclaim, Session: s.name,
 		Text: fmt.Sprintf("your lease on session %q ended (%s) and %s took it over", s.name, how, c.Owner),
 		Data: map[string]any{"previous_owner": prev, "why": how}})
+	s.m.publish(s.id, EventLeaseReclaim, map[string]any{"name": s.name, "owner": c.Owner, "previous_owner": prev, "why": how})
 	return []Notice{{Type: EventLeaseReclaim, Session: s.name,
 		Text: fmt.Sprintf("you took over session %q from %s, whose lease had ended (%s); the page is as they left it", s.name, prev, how),
 		Data: map[string]any{"previous_owner": prev, "why": how}}}, nil
@@ -462,9 +464,11 @@ func (s *Session) Do(ctx context.Context, c Caller, access Access, fn func(ctx c
 		s.mu.Unlock()
 		return nil, closedErr(s.label())
 	case StateCrashed:
+		// The crash notice was queued when the state changed: the caller's first call that
+		// meets the crash carries it.
 		err := crashedErr(s.label(), s.crashErr)
 		s.mu.Unlock()
-		return nil, err
+		return s.m.TakeNotices(c.Owner), err
 	}
 	notices, err := s.checkLeaseLocked(c, access, now, 0)
 	if err != nil {
@@ -492,7 +496,16 @@ func (s *Session) Do(ctx context.Context, c Caller, access Access, fn func(ctx c
 	inst, err := sup.Instance(ctx)
 	if err != nil {
 		if st := sup.State(); st == supervisor.StateCrashed || st == supervisor.StateExited {
-			return notices, crashedErr(s.label(), err)
+			// The browser ended before the watch goroutine noticed: record the crash now (the
+			// watch goroutine still frees and announces it), and hand out the notice.
+			s.mu.Lock()
+			s.m.crashLocked(s, sup)
+			cerr := s.crashErr
+			s.mu.Unlock()
+			if cerr == nil {
+				cerr = err
+			}
+			return append(notices, s.m.TakeNotices(c.Owner)...), crashedErr(s.label(), cerr)
 		}
 		return notices, err
 	}

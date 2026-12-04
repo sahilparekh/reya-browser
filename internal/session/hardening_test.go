@@ -132,8 +132,10 @@ func TestCrashedSessionRefusesRenewAndFreesItsProfile(t *testing.T) {
 	if err := killPID(sup.Info().PID); err != nil {
 		t.Fatal(err)
 	}
+	// Wait until the supervisor has seen the browser end. The crash handling may already have
+	// closed it by the time this loop looks, so closed counts too.
 	deadline := time.After(15 * time.Second)
-	for st := sup.State(); st != supervisor.StateCrashed && st != supervisor.StateExited; st = sup.State() {
+	for st := sup.State(); st != supervisor.StateCrashed && st != supervisor.StateExited && st != supervisor.StateClosed; st = sup.State() {
 		select {
 		case <-sup.Changed():
 		case <-deadline:

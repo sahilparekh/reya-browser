@@ -959,12 +959,13 @@ func (m *Manager) Release(ctx context.Context, c Caller, ref string, force bool)
 	s.lease = nil
 	l.end()
 	s.mu.Unlock()
-	m.publish(s.id, EventLeaseRelease, map[string]any{"name": s.name, "owner": l.Owner, "by": c.Owner, "reason": reason})
+	// Notices are queued before the event is published, so whoever reacts to the event finds them.
 	if l.Owner != c.Owner {
 		m.notify(l.Owner, Notice{Type: EventLeaseRelease, Session: s.name,
 			Text: fmt.Sprintf("your lease on session %q was released by %s", s.name, c.Owner),
 			Data: map[string]any{"by": c.Owner, "reason": reason}})
 	}
+	m.publish(s.id, EventLeaseRelease, map[string]any{"name": s.name, "owner": l.Owner, "by": c.Owner, "reason": reason})
 	return res, notices, nil
 }
 
@@ -1132,13 +1133,13 @@ func (m *Manager) closeSession(ctx context.Context, s *Session, reason string, b
 	if locked {
 		s.unlockCmd()
 	}
-	m.publish(s.id, EventClosed, map[string]any{"name": s.name, "reason": reason, "owner": lastOwner})
-	if b, ok := m.o.Bus.(interface{ CloseSession(string) }); ok && m.o.Bus != nil {
-		b.CloseSession(s.id)
-	}
 	if notifyOwner != "" && (by == nil || by.Owner != notifyOwner) {
 		m.notify(notifyOwner, Notice{Type: EventClosed, Session: s.name,
 			Text: fmt.Sprintf("session %q was closed (%s)", s.name, reason), Data: map[string]any{"reason": reason}})
+	}
+	m.publish(s.id, EventClosed, map[string]any{"name": s.name, "reason": reason, "owner": lastOwner})
+	if b, ok := m.o.Bus.(interface{ CloseSession(string) }); ok && m.o.Bus != nil {
+		b.CloseSession(s.id)
 	}
 	m.log.Info("session closed", "session", s.id, "name", s.name, "reason", reason)
 	return reason
@@ -1200,34 +1201,58 @@ func (m *Manager) watch(s *Session, sup *supervisor.Supervisor) {
 	}
 }
 
-func (m *Manager) onCrash(s *Session, sup *supervisor.Supervisor) {
-	s.mu.Lock()
+// crashLocked records that a ready session's browser has ended: the state becomes crashed and
+// the owner's notice is queued in the same step, so every call that sees the crash can hand
+// the notice out. It reports whether it changed anything. s.mu is held (the notice queue's
+// lock is a leaf, so taking it here is safe).
+func (m *Manager) crashLocked(s *Session, sup *supervisor.Supervisor) bool {
 	if s.state != StateReady {
-		s.mu.Unlock()
-		return
+		return false
 	}
 	s.state = StateCrashed
 	s.crashErr = sup.Err()
-	owner := ""
+	owner := s.lastHolder
 	if s.lease != nil {
 		owner = s.lease.Owner
 	}
+	if owner == "" {
+		owner = s.createdBy
+	}
+	m.notify(owner, Notice{Type: EventCrashed, Session: s.name,
+		Text: fmt.Sprintf("session %q crashed: %s; close it and create it again", s.name, crashMessage(s.crashErr))})
+	return true
+}
+
+func crashMessage(err error) string {
+	if err == nil {
+		return "the browser ended unexpectedly"
+	}
+	return errMessage(err)
+}
+
+// onCrash turns a browser that ended on its own into a crashed session (if a call has not
+// done so already), frees what it held and announces the crash. The watch goroutine runs it
+// once per session.
+func (m *Manager) onCrash(s *Session, sup *supervisor.Supervisor) {
+	s.mu.Lock()
+	m.crashLocked(s, sup)
+	if s.state != StateCrashed || s.crashReleased {
+		s.mu.Unlock()
+		return
+	}
+	s.crashReleased = true
+	msg := crashMessage(s.crashErr)
 	s.mu.Unlock()
-	// Calls get SESSION_CRASHED from here on. Free the profile before announcing the crash, so
-	// that whoever reacts to it can use the profile again at once. A create on the profile in
-	// the meantime waits for the release (bindProfile). What remains is the moment between the
-	// browser's end and this goroutine noticing it, which claim and bindProfile also treat as
-	// a crash; another process trying the profile then may briefly get PROFILE_IN_USE.
+	// Calls get SESSION_CRASHED, with the owner's notice already queued, from here on. Free the
+	// profile before announcing the crash, so that whoever reacts to it can use the profile
+	// again at once. A create on the profile in the meantime waits for the release
+	// (bindProfile). What remains is the moment between the browser's end and the crash being
+	// noticed, which claim and bindProfile also treat as a crash; another process trying the
+	// profile then may briefly get PROFILE_IN_USE.
 	ctx, cancel := context.WithTimeout(context.Background(), m.o.CloseTimeout)
 	m.release(ctx, s, true)
 	cancel()
-	msg := "the browser ended unexpectedly"
-	if s.crashErr != nil {
-		msg = errMessage(s.crashErr)
-	}
 	m.publish(s.id, EventCrashed, map[string]any{"name": s.name, "error": msg})
-	m.notify(owner, Notice{Type: EventCrashed, Session: s.name,
-		Text: fmt.Sprintf("session %q crashed: %s; close it and create it again", s.name, msg)})
 	m.log.Warn("session crashed", "session", s.id, "name", s.name, "err", msg)
 }
 
