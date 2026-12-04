@@ -6,6 +6,6 @@ ROADMAP.md
 # Build output
 /reya-browser
 /dist/
-*.test
+/*.test
 *.out
 .DS_Store
