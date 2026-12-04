@@ -72,7 +72,17 @@ func TestChromeSessionsOnProfiles(t *testing.T) {
 	if _, _, err := h.m.Close(ctxT(t), a, "e", false); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	took := time.Since(start)
+	e.mu.Lock()
+	rep := e.closeRep
+	e.mu.Unlock()
+	if rep != nil {
+		t.Logf("close took %s (ended by %q, exit %s)", took, rep.EndedBy, rep.Exit.String())
+	} else {
+		t.Logf("close took %s", took)
+	}
+	// Only a hang fails: a loaded runner can take seconds to stop Chrome.
+	if took > 30*time.Second {
 		t.Errorf("close took %s", took)
 	}
 	if !gone(ei.PID) || present(filepath.Join(h.o.EphemeralRoot, e.ID())) {

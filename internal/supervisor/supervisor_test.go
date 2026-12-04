@@ -554,8 +554,57 @@ func runDaemonIfRequested() {
 	os.Exit(0)
 }
 
+// stranded returns a browser left running by a dead daemon, with its run
+// record (session "orphan"), and fails the test unless it is running. On
+// macOS it is the real thing (see orphan). On Linux the launcher has the
+// kernel kill a browser with its daemon (a parent-death signal), so a real
+// daemon's browser dies on its own a moment after the daemon, and a test
+// built on it would pass without the sweep doing anything; there the
+// fixture is a detached fake with a record naming a dead daemon.
+func stranded(t *testing.T, runDir, root string) (int, string) {
+	t.Helper()
+	var pid int
+	var udd string
+	if runtime.GOOS == "darwin" {
+		pid, udd = orphan(t, runDir, root)
+	} else {
+		pid, udd = detachedOrphan(t, runDir, root)
+	}
+	if !alive(pid) {
+		t.Fatalf("the fixture browser %d is not running", pid)
+	}
+	return pid, udd
+}
+
+// detachedOrphan starts a fake browser that is not this process's
+// descendant and writes the run record a daemon would have left for it,
+// naming a daemon pid that has exited.
+func detachedOrphan(t *testing.T, runDir, root string) (int, string) {
+	t.Helper()
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Skip("no true(1)")
+	}
+	udd := filepath.Join(root, "profiles", "orphan", "user-data")
+	if err := os.MkdirAll(udd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pid := fakebrowser.StartDetached(t, time.Minute, "--user-data-dir="+udd)
+	p, err := proc.Info(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := proc.RunRecord{Session: "orphan", PID: pid, PGID: pid, ProcStart: p.Start, UserDataDir: udd,
+		Exe: fakebrowser.Path(t), DaemonPID: dead.Process.Pid, StartedAt: time.Now(), Owned: true}
+	if err := proc.WriteRunRecord(filepath.Join(runDir, proc.RunRecordSubdir), rec); err != nil {
+		t.Fatal(err)
+	}
+	return pid, udd
+}
+
 // orphan starts a test daemon, waits until its browser runs, and kills the
-// daemon with SIGKILL. It returns the browser's pid and profile.
+// daemon with SIGKILL. It returns the browser's pid and profile. On Linux the
+// browser dies with the daemon (see stranded).
 func orphan(t *testing.T, runDir, root string) (int, string) {
 	t.Helper()
 	return orphanOf(t, daemonConfig{RunDir: runDir, Root: root})
@@ -647,9 +696,8 @@ func sweepAndCheck(t *testing.T, runDir, root, udd string, browserPID int, wantS
 	t.Helper()
 	outside := bystander(t, filepath.Join(t.TempDir(), "elsewhere"))
 	mine := child(t, filepath.Join(root, "profiles", "mine")) // spared as this process's descendant
-	survived := alive(browserPID)
-	if runtime.GOOS == "darwin" && !survived {
-		t.Fatal("the wedged browser did not outlive its daemon")
+	if !alive(browserPID) {
+		t.Fatal("the stranded browser is not running before the sweep")
 	}
 	bus := events.New(events.Config{})
 	defer bus.Close()
@@ -671,20 +719,21 @@ func sweepAndCheck(t *testing.T, runDir, root, udd string, browserPID int, wantS
 	if !alive(outside) || !alive(mine) {
 		t.Error("the sweep ended a process it does not own")
 	}
-	if survived {
-		if len(res.Reaped) != 1 || res.Reaped[0].Session != wantSession || !res.Reaped[0].Report.ConfirmedGone {
-			t.Fatalf("result = %+v", res)
+	if alive(browserPID) {
+		t.Errorf("the stranded browser %d is still running", browserPID)
+	}
+	if len(res.Reaped) != 1 || res.Reaped[0].Session != wantSession || !res.Reaped[0].Report.ConfirmedGone {
+		t.Fatalf("result = %+v", res)
+	}
+	select {
+	case e := <-sub.C():
+		var d map[string]any
+		_ = json.Unmarshal(e.Data, &d)
+		if d["reason"] != ReasonOrphanReaped || e.Session != wantSession {
+			t.Errorf("event = %s %v", e.Session, d)
 		}
-		select {
-		case e := <-sub.C():
-			var d map[string]any
-			_ = json.Unmarshal(e.Data, &d)
-			if d["reason"] != ReasonOrphanReaped || e.Session != wantSession {
-				t.Errorf("event = %s %v", e.Session, d)
-			}
-		case <-time.After(5 * time.Second):
-			t.Error("no browser.exited event")
-		}
+	case <-time.After(5 * time.Second):
+		t.Error("no browser.exited event")
 	}
 	return res
 }
@@ -692,9 +741,8 @@ func sweepAndCheck(t *testing.T, runDir, root, udd string, browserPID int, wantS
 func TestSweepEndsTheBrowsersOfADeadDaemon(t *testing.T) {
 	root := t.TempDir()
 	runDir := filepath.Join(root, "run")
-	pid, udd := orphan(t, runDir, root)
-	res := sweepAndCheck(t, runDir, root, udd, pid, "orphan")
-	if len(res.Reaped) == 0 && (len(res.StaleRecords) != 1 || res.StaleRecords[0] != "orphan") {
+	pid, udd := stranded(t, runDir, root)
+	if res := sweepAndCheck(t, runDir, root, udd, pid, "orphan"); len(res.StaleRecords) != 0 {
 		t.Errorf("result = %+v", res)
 	}
 }
@@ -702,7 +750,7 @@ func TestSweepEndsTheBrowsersOfADeadDaemon(t *testing.T) {
 func TestSweepEndsStraysWithoutARecord(t *testing.T) {
 	root := t.TempDir()
 	runDir := filepath.Join(root, "run")
-	pid, udd := orphan(t, runDir, root)
+	pid, udd := stranded(t, runDir, root)
 	if err := proc.RemoveRunRecord(filepath.Join(runDir, proc.RunRecordSubdir), "orphan"); err != nil {
 		t.Fatal(err)
 	}
