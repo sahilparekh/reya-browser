@@ -503,18 +503,27 @@ func TestCloseShutsTunnelsAndGoroutines(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tunnels []net.Conn
+	var tunnelReaders []io.Reader
 	for i := 0; i < 5; i++ {
 		c, br, _ := rawConnect(t, f, "echo.test:7")
 		if err := echoRoundTrip(c, br, "x"); err != nil {
 			t.Fatal(err)
 		}
 		tunnels = append(tunnels, c)
+		tunnelReaders = append(tunnelReaders, br)
 	}
 	// A keep-alive plain connection and an idle connection mid-head.
 	k, _ := net.Dial("tcp", f.Addr().String())
 	defer k.Close()
 	io.WriteString(k, "GET http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\n\r\n")
-	if _, err := http.ReadResponse(bufio.NewReader(k), nil); err != nil {
+	kbr := bufio.NewReader(k)
+	resp, err := http.ReadResponse(kbr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Consume the whole response: its body may arrive in a later segment
+	// than the head, and bytes sent before Close are not a leak.
+	if _, err := io.ReadAll(resp.Body); err != nil {
 		t.Fatal(err)
 	}
 	idle, _ := net.Dial("tcp", f.Addr().String())
@@ -532,10 +541,12 @@ func TestCloseShutsTunnelsAndGoroutines(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Close hung")
 	}
-	for _, c := range append(tunnels, k, idle) {
+	readers := append(append([]io.Reader{}, tunnelReaders...), kbr, idle)
+	for i, c := range append(tunnels, k, idle) {
 		c.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := c.Read(make([]byte, 1)); err == nil {
-			t.Fatal("connection survived Close")
+		buf := make([]byte, 256)
+		if n, err := readers[i].Read(buf); err == nil {
+			t.Fatalf("connection %d carried %q after Close", i, buf[:n])
 		}
 	}
 	if st := f.Stats(); st.Active != 0 || st.ActiveTunnels != 0 {
