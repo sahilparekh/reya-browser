@@ -3,6 +3,7 @@ package targets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -108,6 +109,16 @@ func methodsOn(fake *cdptest.Browser, sid target.SessionID) []string {
 	return out
 }
 
+// coreSorted sorts the three calls the core hook sends together (after its
+// first, Target.setAutoAttach), whose order is not defined.
+func coreSorted(got []string) []string {
+	got = slices.Clone(got)
+	if len(got) >= 4 {
+		slices.Sort(got[1:4])
+	}
+	return got
+}
+
 func waitReady(t *testing.T, m *Manager, id target.ID) *Target {
 	t.Helper()
 	ctx := ctxT(t)
@@ -188,10 +199,10 @@ func TestPageInitPipelineOrder(t *testing.T) {
 		t.Errorf("target = %+v", tg)
 	}
 	want := []string{
-		"Target.setAutoAttach", "Page.enable", "Page.setLifecycleEventsEnabled", "Inspector.enable",
+		"Target.setAutoAttach", "Inspector.enable", "Page.enable", "Page.setLifecycleEventsEnabled",
 		"Test.stealth", "Test.network", "Test.tabs", "Runtime.runIfWaitingForDebugger",
 	}
-	if got := methodsOn(fake, "S1"); !slices.Equal(got, want) {
+	if got := coreSorted(methodsOn(fake, "S1")); !slices.Equal(got, want) {
 		t.Errorf("session calls =\n %v\nwant\n %v", got, want)
 	}
 	ev := rec.wait(t, EventAttached, "T1")
@@ -234,8 +245,8 @@ func TestChildFrameAndWorkerHooks(t *testing.T) {
 	if i, _ := m.Get("TF"); i.ParentSession != "P" || i.ParentFrameID != "TP" || i.Type != "iframe" {
 		t.Errorf("frame info = %+v", i)
 	}
-	if got := methodsOn(fake, "F"); !slices.Equal(got, []string{
-		"Target.setAutoAttach", "Page.enable", "Page.setLifecycleEventsEnabled", "Inspector.enable", "Runtime.runIfWaitingForDebugger",
+	if got := coreSorted(methodsOn(fake, "F")); !slices.Equal(got, []string{
+		"Target.setAutoAttach", "Inspector.enable", "Page.enable", "Page.setLifecycleEventsEnabled", "Runtime.runIfWaitingForDebugger",
 	}) {
 		t.Errorf("frame calls = %v", got)
 	}
@@ -557,5 +568,170 @@ func TestCloseTurnsAutoAttachOff(t *testing.T) {
 		if !found || last.AutoAttach == nil || *last.AutoAttach {
 			t.Errorf("session %q: last setAutoAttach turned auto-attach on (or none was sent)", sid)
 		}
+	}
+}
+
+// A tab opened without access to its opener answers renderer calls only
+// after it runs. Every hook's calls still go out before the resume, and
+// Ready waits until the held replies arrived.
+func TestHeldTargetSendsEveryHookBeforeResume(t *testing.T) {
+	m, fake, rec := start(t, Options{})
+	var mu sync.Mutex
+	var held []cdptest.Request
+	resumed := false
+	hold := func(r cdptest.Request) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if resumed {
+			return nil, nil
+		}
+		held = append(held, r)
+		return nil, cdptest.ErrNoReply
+	}
+	for _, method := range []string{"Page.enable", "Page.setLifecycleEventsEnabled", "Test.network", "Test.tabs"} {
+		fake.Handle(method, hold)
+	}
+	fake.Handle("Runtime.runIfWaitingForDebugger", func(cdptest.Request) (any, error) {
+		mu.Lock()
+		resumed = true
+		pending := held
+		held = nil
+		mu.Unlock()
+		go func() {
+			for _, r := range pending {
+				_ = fake.Reply(r.ID, r.SessionID, map[string]any{})
+			}
+		}()
+		return nil, nil
+	})
+	var finished []string
+	hook := func(name string, prio int) Hook {
+		return Hook{Name: name, Priority: prio, Run: func(ctx context.Context, tg *Target) error {
+			err := tg.Session().Call(ctx, "Test."+name, nil, nil)
+			mu.Lock()
+			finished = append(finished, name)
+			mu.Unlock()
+			return err
+		}}
+	}
+	m.AddHook(hook("tabs", PriorityTabs))
+	m.AddHook(hook("network", PriorityNetwork))
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, fake, "", "S1", "T1", "page", map[string]any{"openerId": "T0", "openerFrameId": "F0", "canAccessOpener": false})
+	tg := waitReady(t, m, "T1")
+	if !tg.RepliesHeldUntilResumed() {
+		t.Error("the tab is not recognized as held until resumed")
+	}
+	got := methodsOn(fake, "S1")
+	resume := slices.Index(got, "Runtime.runIfWaitingForDebugger")
+	for _, want := range []string{"Page.enable", "Page.setLifecycleEventsEnabled", "Test.network", "Test.tabs"} {
+		if i := slices.Index(got, want); i < 0 || i > resume {
+			t.Errorf("%s was not sent before the resume: %v", want, got)
+		}
+	}
+	if slices.Index(got, "Test.network") > slices.Index(got, "Test.tabs") {
+		t.Errorf("hooks sent out of priority order: %v", got)
+	}
+	mu.Lock()
+	if len(finished) != 2 {
+		t.Errorf("Ready before every hook finished: %v", finished)
+	}
+	mu.Unlock()
+	if f := rec.all(EventInitFailed); len(f) != 0 {
+		t.Errorf("init failures: %+v", f)
+	}
+	if i, _ := m.Get("T1"); i.OpenerID != "T0" || i.OpenerFrameID != "F0" || i.CanAccessOpener {
+		t.Errorf("info = %+v", i)
+	}
+}
+
+// A popup that can reach its opener is not held: hooks run one after the
+// other as usual.
+func TestPopupWithOpenerIsNotHeld(t *testing.T) {
+	m, fake, _ := start(t, Options{})
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, fake, "", "S1", "T1", "page", map[string]any{"openerId": "T0", "canAccessOpener": true})
+	tg := waitReady(t, m, "T1")
+	if tg.RepliesHeldUntilResumed() {
+		t.Error("a popup with its opener was treated as held")
+	}
+	if i, _ := m.Get("T1"); !i.CanAccessOpener {
+		t.Errorf("info = %+v", i)
+	}
+}
+
+func TestOpenOptionsMapToCreateTarget(t *testing.T) {
+	yes, no := true, false
+	str := func(b *bool) string {
+		if b == nil {
+			return "unset"
+		}
+		return fmt.Sprint(*b)
+	}
+	for _, c := range []struct {
+		o                         OpenOptions
+		focus, background, window string
+		bad                       bool
+	}{
+		{OpenOptions{}, "unset", "unset", "unset", false},
+		{OpenOptions{Background: true}, "false", "unset", "unset", false},
+		{OpenOptions{Focus: &no}, "false", "unset", "unset", false},
+		{OpenOptions{Focus: &yes}, "true", "unset", "unset", false},
+		{OpenOptions{Inactive: true}, "unset", "true", "unset", false},
+		{OpenOptions{Inactive: true, Focus: &no}, "false", "true", "unset", false},
+		{OpenOptions{NewWindow: true}, "unset", "unset", "true", false},
+		{OpenOptions{Background: true, Focus: &yes}, "", "", "", true},
+		{OpenOptions{Inactive: true, Focus: &yes}, "", "", "", true},
+	} {
+		p, err := c.o.createParams()
+		if c.bad {
+			if action.CodeOf(err) != CodeInvalidArgs {
+				t.Errorf("%+v: err = %v, want %s", c.o, err, CodeInvalidArgs)
+			}
+			continue
+		}
+		if err != nil || p.URL != "about:blank" || str(p.Focus) != c.focus || str(p.Background) != c.background || str(p.NewWindow) != c.window {
+			t.Errorf("%+v: params focus=%s background=%s newWindow=%s url=%q err=%v", c.o, str(p.Focus), str(p.Background), str(p.NewWindow), p.URL, err)
+		}
+	}
+}
+
+func TestCallbacksRegisteredAfterNew(t *testing.T) {
+	m, fake, _ := start(t, Options{})
+	var mu sync.Mutex
+	var attached []target.ID
+	var events []string
+	rmAttach := m.AddOnAttach(func(tg *Target) {
+		mu.Lock()
+		attached = append(attached, tg.ID())
+		mu.Unlock()
+	})
+	rmEmit := m.AddEmit(func(e Event) {
+		mu.Lock()
+		events = append(events, e.Type+" "+string(e.TargetID))
+		mu.Unlock()
+	})
+	panicky := m.AddOnAttach(func(*Target) { panic("callback bug") })
+	defer panicky()
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, fake, "", "S1", "T1", "page", nil)
+	waitReady(t, m, "T1")
+	rmAttach()
+	rmEmit()
+	attach(t, fake, "", "S2", "T2", "page", nil)
+	waitReady(t, m, "T2")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(attached, []target.ID{"T1"}) {
+		t.Errorf("attach callbacks = %v", attached)
+	}
+	if !slices.Contains(events, EventAttached+" T1") || slices.Contains(events, EventAttached+" T2") {
+		t.Errorf("events = %v", events)
 	}
 }

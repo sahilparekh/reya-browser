@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>links that open tabs</title></head>
+<body>
+<a id="noopener" href="popup.html" target="_blank" rel="noopener">open without opener</a>
+<a id="noreferrer" href="popup.html" target="_blank" rel="noreferrer">open without referrer</a>
+<a id="blank" href="popup.html" target="_blank">open in a new tab (no opener by default)</a>
+<a id="opener" href="popup.html" target="_blank" rel="opener">open with opener</a>
+<a id="crosssite" href="https://idp.test/targets/child.html" target="_blank">open another site</a>
+<button id="open-noopener" onclick="window.open('popup.html', '_blank', 'noopener')">window.open noopener</button>
+<button id="open-plain" onclick="window.open('popup.html', '_blank')">window.open</button>
+</body>
+</html>

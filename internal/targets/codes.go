@@ -14,3 +14,6 @@ const (
 // CodeNavigationFailed: the browser could not load the URL (the error text
 // comes from the browser, such as net::ERR_NAME_NOT_RESOLVED).
 const CodeNavigationFailed action.Code = "NAVIGATION_FAILED"
+
+// CodeInvalidArgs: the options of a call contradict each other.
+const CodeInvalidArgs action.Code = "INVALID_ARGS"

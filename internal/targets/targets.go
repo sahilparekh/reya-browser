@@ -25,6 +25,7 @@ package targets
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -99,6 +100,12 @@ type Hook struct {
 	// a hook that outlives it is abandoned (the target is resumed without
 	// waiting for it). Run must not wait for events of its own target that
 	// only arrive after the target runs.
+	//
+	// On a target whose replies the browser holds until it runs
+	// (Target.RepliesHeldUntilResumed), the pipeline starts the next hook
+	// once this one has sent its calls and stopped sending; only calls sent
+	// before that point are guaranteed to reach the browser before the
+	// target runs. Send independent calls together, not one after another.
 	Run func(ctx context.Context, t *Target) error
 }
 
@@ -129,18 +136,24 @@ type Options struct {
 
 // Info is a snapshot of one known target.
 type Info struct {
-	TargetID      target.ID                `json:"target_id"`
-	Type          string                   `json:"type"`
-	Subtype       string                   `json:"subtype,omitempty"`
-	URL           string                   `json:"url"`
-	Title         string                   `json:"title"`
-	OpenerID      target.ID                `json:"opener,omitempty"`
-	ParentFrameID cdproto.FrameID          `json:"parent_frame,omitempty"`
-	SessionID     target.SessionID         `json:"session_id,omitempty"`
-	Attached      bool                     `json:"attached"`
-	Crashed       bool                     `json:"crashed,omitempty"`
-	ParentSession target.SessionID         `json:"parent_session,omitempty"`
-	BrowserCtx    cdproto.BrowserContextID `json:"browser_context,omitempty"`
+	TargetID target.ID `json:"target_id"`
+	Type     string    `json:"type"`
+	Subtype  string    `json:"subtype,omitempty"`
+	URL      string    `json:"url"`
+	Title    string    `json:"title"`
+	OpenerID target.ID `json:"opener,omitempty"`
+	// OpenerFrameID is the frame that opened the target (set only when it
+	// has an opener).
+	OpenerFrameID cdproto.FrameID `json:"opener_frame,omitempty"`
+	// CanAccessOpener reports whether the target can reach the window that
+	// opened it (false for noopener tabs, such as from target=_blank links).
+	CanAccessOpener bool                     `json:"can_access_opener,omitempty"`
+	ParentFrameID   cdproto.FrameID          `json:"parent_frame,omitempty"`
+	SessionID       target.SessionID         `json:"session_id,omitempty"`
+	Attached        bool                     `json:"attached"`
+	Crashed         bool                     `json:"crashed,omitempty"`
+	ParentSession   target.SessionID         `json:"parent_session,omitempty"`
+	BrowserCtx      cdproto.BrowserContextID `json:"browser_context,omitempty"`
 }
 
 // Target is an attached target, as hooks and OnAttach see it.
@@ -150,7 +163,10 @@ type Target struct {
 	typ     string
 	session *cdp.Session
 	waiting bool
-	ready   chan struct{}
+	// deferred: the browser holds replies until the target runs (see
+	// heldUntilResumed).
+	deferred bool
+	ready    chan struct{}
 
 	removers []func() // the manager's handlers on session; guarded by m.mu
 }
@@ -166,6 +182,16 @@ func (t *Target) Session() *cdp.Session { return t.session }
 
 // WaitingForDebugger reports whether the target was paused when it attached.
 func (t *Target) WaitingForDebugger() bool { return t.waiting }
+
+// RepliesHeldUntilResumed reports whether the browser answers most calls on
+// this target only after it was resumed (a tab opened without access to its
+// opener, such as from a target=_blank link). For such a target the init
+// pipeline does not wait for a hook to finish before starting the next: it
+// moves on once the hook's calls are sent, resumes the target after the
+// last hook sent its calls, and closes Ready once every hook finished. A
+// hook's calls that depend on an earlier reply are therefore sent after the
+// target started running.
+func (t *Target) RepliesHeldUntilResumed() bool { return t.deferred }
 
 // Info returns the target's current registry entry.
 func (t *Target) Info() Info {
@@ -195,8 +221,11 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	hmu   sync.RWMutex
-	hooks []Hook
+	hmu sync.RWMutex
+	// Callbacks registered after New (AddOnAttach, AddEmit); guarded by hmu.
+	onAttach []*attachCallback
+	sinks    []*eventSink
+	hooks    []Hook
 
 	mu        sync.Mutex
 	targets   map[target.ID]*record
@@ -235,6 +264,46 @@ func New(conn *cdp.Conn, opts Options) *Manager {
 		}
 	}()
 	return m
+}
+
+type attachCallback struct{ fn func(*Target) }
+
+type eventSink struct{ fn func(Event) }
+
+// AddOnAttach registers fn like Options.OnAttach, for code created after
+// the manager: it is called, after Options.OnAttach, for every target
+// attached from then on, synchronously and before any of the target's events
+// are delivered, under the same rules (return quickly, make no calls on the
+// target, event handlers may be registered). Targets attached earlier are
+// not replayed; list them with Targets. Register before Start to see every
+// target. The returned func unregisters fn; once it returns, fn is not called
+// for targets attached later.
+func (m *Manager) AddOnAttach(fn func(*Target)) (remove func()) {
+	cb := &attachCallback{fn: fn}
+	m.hmu.Lock()
+	m.onAttach = append(m.onAttach, cb)
+	m.hmu.Unlock()
+	return func() {
+		m.hmu.Lock()
+		m.onAttach = slices.DeleteFunc(m.onAttach, func(x *attachCallback) bool { return x == cb })
+		m.hmu.Unlock()
+	}
+}
+
+// AddEmit registers fn like Options.Emit, for code created after the
+// manager: it receives the manager's events from then on, in order per
+// target, after Options.Emit. It is called on CDP dispatcher goroutines and
+// must not block. The returned func unregisters fn.
+func (m *Manager) AddEmit(fn func(Event)) (remove func()) {
+	sk := &eventSink{fn: fn}
+	m.hmu.Lock()
+	m.sinks = append(m.sinks, sk)
+	m.hmu.Unlock()
+	return func() {
+		m.hmu.Lock()
+		m.sinks = slices.DeleteFunc(m.sinks, func(x *eventSink) bool { return x == sk })
+		m.hmu.Unlock()
+	}
 }
 
 // AddHook adds an init hook. It applies to targets attached from then on.
@@ -429,7 +498,8 @@ func (m *Manager) onAttached(parent *cdp.Session, ev cdp.Event) {
 		return // detached again before its attach was delivered
 	}
 	t := &Target{m: m, id: p.TargetInfo.TargetID, typ: p.TargetInfo.Type, session: s,
-		waiting: p.WaitingForDebugger, ready: make(chan struct{})}
+		waiting: p.WaitingForDebugger, deferred: heldUntilResumed(p.TargetInfo, p.WaitingForDebugger),
+		ready: make(chan struct{})}
 
 	m.mu.Lock()
 	if m.closed {
@@ -469,6 +539,12 @@ func (m *Manager) onAttached(parent *cdp.Session, ev cdp.Event) {
 	m.mu.Unlock()
 	if m.opts.OnAttach != nil {
 		m.safely("OnAttach", func() { m.opts.OnAttach(t) })
+	}
+	m.hmu.RLock()
+	extra := slices.Clone(m.onAttach)
+	m.hmu.RUnlock()
+	for _, cb := range extra {
+		m.safely("OnAttach", func() { cb.fn(t) })
 	}
 
 	data := map[string]any{"target_id": t.id, "type": t.typ, "url": p.TargetInfo.URL}
@@ -554,11 +630,32 @@ func (m *Manager) initTarget(t *Target) {
 	defer close(t.ready)
 	ctx, cancel := context.WithTimeout(m.ctx, m.opts.InitTimeout)
 	defer cancel()
+	// Hooks of a target whose replies are held until it runs: they are
+	// still running (waiting for replies) when the target is resumed.
+	type running struct {
+		name string
+		done <-chan error
+	}
+	var held []running
 	for _, h := range m.hooksFor(t.typ) {
 		if m.ctx.Err() != nil || sessionEnded(t.session) {
 			break
 		}
-		err := m.runHook(ctx, h, t)
+		done, err := m.startHook(ctx, h, t)
+		if err == nil && done != nil {
+			if t.deferred {
+				// Move on once the hook's calls are on their way; their
+				// replies only come after the resume.
+				var finished bool
+				err, finished = m.waitSentOrDone(ctx, t, done)
+				if !finished {
+					held = append(held, running{h.Name, done})
+					continue
+				}
+			} else {
+				err = waitHook(ctx, done)
+			}
+		}
 		if err == nil {
 			continue
 		}
@@ -584,6 +681,81 @@ func (m *Manager) initTarget(t *Target) {
 			m.initFailed(t, "resume", err)
 		}
 	}
+	// Ready means every hook finished, including those whose replies came
+	// after the resume.
+	for _, r := range held {
+		if err := waitHook(ctx, r.done); err != nil && !sessionEnded(t.session) && m.ctx.Err() == nil {
+			m.initFailed(t, r.name, err)
+		}
+	}
+}
+
+// heldUntilResumed reports whether the browser holds the replies to most
+// calls on a target until the target is resumed. That is the case for a tab
+// opened without access to its opener (a target=_blank link, which implies
+// noopener, rel=noopener or noreferrer, window.open with noopener): it has no
+// renderer yet while it waits, so every call the renderer answers (Page.*,
+// Network.enable, Runtime.*, DOM.*, ...) stays unanswered until it runs.
+// Calls the browser answers itself (Target.*, Inspector.enable, Fetch.*)
+// are answered at once.
+func heldUntilResumed(info *target.Info, waiting bool) bool {
+	return waiting && info != nil && info.Type == "page" && info.OpenerID != "" && !info.CanAccessOpener
+}
+
+// Bounds of the wait for a held target's hook to send its calls.
+const (
+	sentPoll   = 5 * time.Millisecond
+	sentSettle = 25 * time.Millisecond
+)
+
+// waitSentOrDone waits until the hook returns (finished, with its error), or
+// until it has sent at least one call on t's session and then sent nothing
+// more for sentSettle (not finished: it waits for replies the browser holds
+// until the resume). A call counts as sent once the connection's writer took
+// it (its audit entry is recorded just before the write), so the resume is
+// written after it. The shared deadline ends the wait as for any hook.
+func (m *Manager) waitSentOrDone(ctx context.Context, t *Target, done <-chan error) (err error, finished bool) {
+	audit := m.conn.Audit()
+	sid := string(t.session.ID())
+	last := auditHead(audit)
+	var lastChange time.Time
+	tick := time.NewTicker(sentPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err, true
+		case <-ctx.Done():
+			return fmt.Errorf("init deadline passed while the hook ran: %w", ctx.Err()), true
+		case now := <-tick.C:
+			if seq := lastSentOn(audit, sid, last); seq > last {
+				last, lastChange = seq, now
+			} else if !lastChange.IsZero() && now.Sub(lastChange) >= sentSettle {
+				return nil, false
+			}
+		}
+	}
+}
+
+// auditHead returns the newest audit sequence number.
+func auditHead(a *cdp.AuditLog) uint64 {
+	e := a.Entries()
+	if len(e) == 0 {
+		return 0
+	}
+	return e[len(e)-1].Seq
+}
+
+// lastSentOn returns the newest sequence number of a call sent on session
+// sid after seq after, or after if there is none.
+func lastSentOn(a *cdp.AuditLog, sid string, after uint64) uint64 {
+	e := a.Entries()
+	for i := len(e) - 1; i >= 0 && e[i].Seq > after; i-- {
+		if e[i].SessionID == sid && e[i].Verdict != cdp.VerdictDenied {
+			return e[i].Seq
+		}
+	}
+	return after
 }
 
 // sessionEnded reports whether s (or its whole connection) is gone.
@@ -598,10 +770,11 @@ func sessionEnded(s *cdp.Session) bool {
 	}
 }
 
-// runHook runs one hook, but stops waiting for it when ctx ends.
-func (m *Manager) runHook(ctx context.Context, h Hook, t *Target) error {
+// startHook starts one hook. It returns the channel its result arrives on,
+// or an error when the deadline already passed.
+func (m *Manager) startHook(ctx context.Context, h Hook, t *Target) (<-chan error, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("init deadline passed before the hook ran: %w", err)
+		return nil, fmt.Errorf("init deadline passed before the hook ran: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -613,6 +786,11 @@ func (m *Manager) runHook(ctx context.Context, h Hook, t *Target) error {
 		}()
 		done <- h.Run(ctx, t)
 	}()
+	return done, nil
+}
+
+// waitHook waits for a started hook, but not past ctx.
+func waitHook(ctx context.Context, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
@@ -630,25 +808,44 @@ func (m *Manager) initFailed(t *Target, hook string, err error) {
 
 // coreHook prepares a page or frame: auto-attach for its own children
 // (paused at start like everything else), page and lifecycle events, and
-// inspector events (renderer crashes).
+// inspector events (renderer crashes). The last three are sent together, so
+// that on a target whose replies are held until it runs they all go out
+// before the resume.
 func coreHook(ctx context.Context, t *Target) error {
 	s := t.session
 	if err := setAutoAttach(ctx, s); err != nil {
 		return err
 	}
-	if _, err := cdproto.Call(ctx, s, page.Enable, page.EnableParams{}); err != nil {
-		return err
+	calls := []func() error{
+		func() error { _, err := cdproto.Call(ctx, s, page.Enable, page.EnableParams{}); return err },
+		func() error {
+			_, err := cdproto.Call(ctx, s, page.SetLifecycleEventsEnabled, page.SetLifecycleEventsEnabledParams{Enabled: true})
+			return err
+		},
+		func() error { _, err := cdproto.Call(ctx, s, inspector.Enable, cdproto.Empty{}); return err },
 	}
-	if _, err := cdproto.Call(ctx, s, page.SetLifecycleEventsEnabled, page.SetLifecycleEventsEnabledParams{Enabled: true}); err != nil {
-		return err
+	errs := make([]error, len(calls))
+	var wg sync.WaitGroup
+	for i, c := range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = c()
+		}()
 	}
-	_, err := cdproto.Call(ctx, s, inspector.Enable, cdproto.Empty{})
-	return err
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func (m *Manager) emit(e Event) {
 	if m.opts.Emit != nil {
 		m.safely("Emit", func() { m.opts.Emit(e) })
+	}
+	m.hmu.RLock()
+	sinks := slices.Clone(m.sinks)
+	m.hmu.RUnlock()
+	for _, sk := range sinks {
+		m.safely("Emit", func() { sk.fn(e) })
 	}
 }
 
@@ -664,7 +861,8 @@ func (m *Manager) safely(what string, fn func()) {
 func (m *Manager) infoLocked(id target.ID, r *record) Info {
 	i := Info{
 		TargetID: id, Type: r.info.Type, Subtype: r.info.Subtype, URL: r.info.URL, Title: r.info.Title,
-		OpenerID: r.info.OpenerID, ParentFrameID: r.info.ParentFrameID, Crashed: r.crashed,
+		OpenerID: r.info.OpenerID, OpenerFrameID: r.info.OpenerFrameID, CanAccessOpener: r.info.CanAccessOpener,
+		ParentFrameID: r.info.ParentFrameID, Crashed: r.crashed,
 		BrowserCtx: r.info.BrowserContextID,
 	}
 	if r.t != nil {
@@ -788,12 +986,51 @@ func (m *Manager) Check(id target.ID) error {
 	return nil
 }
 
-// OpenOptions configures Open.
+// OpenOptions configures Open. The zero value opens a tab the way the
+// browser does by default (activated, its window brought to the front).
 type OpenOptions struct {
-	// Background opens the tab without focusing it.
+	// Background opens the tab without bringing its window to the front
+	// (the same as Focus set to false). It is kept for existing callers.
 	Background bool
+	// Focus, when set, says whether the tab's window is brought to the
+	// front. Unset leaves it to the browser: it focuses, unless Background
+	// or Inactive is set.
+	Focus *bool
+	// Inactive creates the tab behind the active one instead of activating
+	// it (Target.createTarget background). It cannot be combined with Focus
+	// set to true.
+	Inactive bool
+	// NewWindow opens the tab in a new window.
+	NewWindow bool
 	// BrowserContextID creates the tab in that browser context.
 	BrowserContextID cdproto.BrowserContextID
+}
+
+// createParams maps o to Target.createTarget parameters for a blank tab.
+func (o OpenOptions) createParams() (target.CreateTargetParams, error) {
+	p := target.CreateTargetParams{URL: "about:blank", BrowserContextID: o.BrowserContextID}
+	focusOn := o.Focus != nil && *o.Focus
+	if focusOn && (o.Background || o.Inactive) {
+		return p, action.New(CodeInvalidArgs, "a tab cannot be focused and opened in the background at once",
+			"Drop focus, or drop background/inactive.")
+	}
+	switch {
+	case o.Focus != nil:
+		f := *o.Focus
+		p.Focus = &f
+	case o.Background:
+		no := false
+		p.Focus = &no
+	}
+	if o.Inactive {
+		yes := true
+		p.Background = &yes
+	}
+	if o.NewWindow {
+		yes := true
+		p.NewWindow = &yes
+	}
+	return p, nil
 }
 
 // Open creates a tab, waits until its init hooks ran, and only then starts
@@ -804,10 +1041,9 @@ type OpenOptions struct {
 // run scripts before any hook ran. A blank tab is paused at start like a
 // popup, and the navigation that follows happens with every hook in place.
 func (m *Manager) Open(ctx context.Context, url string, o OpenOptions) (*Target, error) {
-	p := target.CreateTargetParams{URL: "about:blank", BrowserContextID: o.BrowserContextID}
-	if o.Background {
-		no := false
-		p.Focus = &no
+	p, err := o.createParams()
+	if err != nil {
+		return nil, err
 	}
 	res, err := cdproto.Call(ctx, m.conn.Browser(), target.CreateTarget, p)
 	if err != nil {

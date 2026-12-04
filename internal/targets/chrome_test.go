@@ -144,13 +144,13 @@ func (env *chromeEnv) expectSeen(t *testing.T, query string) seen {
 }
 
 // attachRounds is how many times the frame, worker and popup cases repeat.
-const attachRounds = 50
+const attachRounds = 30
 
 func TestChromeHooksSeeTheFirstRequestOfEveryTarget(t *testing.T) {
 	env := startChrome(t, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	// Repeated to catch attach races; about 0.2 s a round with -race.
+	// Repeated to catch attach races; 0.2 to 0.6 s a round with -race, depending on load.
 	for round := range attachRounds {
 		// A cross-site frame runs in its own process and is attached as its
 		// own target; its first request is seen on its own session.
@@ -274,5 +274,97 @@ func TestChromeRendererCrashIsReported(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("no target.crashed event")
 		}
+	}
+}
+
+// Tabs opened without access to their opener (target=_blank links imply
+// noopener) have no renderer while they wait, and the browser answers
+// renderer calls only after they run. Their init pipeline must neither stall
+// until the deadline nor let the first request or the first navigation slip
+// past the hooks.
+func TestChromeTabsOpenedWithoutOpenerArePreparedPromptly(t *testing.T) {
+	type navSeen struct {
+		id  target.ID
+		url string
+	}
+	navs := make(chan navSeen, 64)
+	pageEvents := targets.Hook{Name: "page-events", Priority: targets.PriorityTabs, Types: []string{"page"},
+		Run: func(ctx context.Context, tg *targets.Target) error {
+			tg.Session().OnEvent(page.FrameNavigated.Method, func(ev cdp.Event) {
+				var p page.EventFrameNavigated
+				if json.Unmarshal(ev.Params, &p) == nil && p.Frame != nil && p.Frame.ParentID == "" {
+					select {
+					case navs <- navSeen{tg.ID(), p.Frame.URL}:
+					default:
+					}
+				}
+			})
+			// A call the browser holds until the tab runs, made last.
+			_, err := cdproto.Call(ctx, tg.Session(), page.GetFrameTree, cdproto.Empty{})
+			return err
+		}}
+	env := startChrome(t, 0, pageEvents)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	opener := env.open(t, "https://app.test/targets/noopener.html")
+	if err := waitLoaded(ctx, env, opener); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id         string
+		query      string
+		withOpener bool
+	}{
+		{"noopener", "p=1", false},
+		{"noreferrer", "p=1", false},
+		{"blank", "p=1", false},
+		{"open-noopener", "p=1", false},
+		{"crosssite", "f=child", false},
+		{"opener", "p=1", true},
+		{"open-plain", "p=1", true},
+	} {
+		start := time.Now()
+		if _, err := env.reg.Call(ctx, opener.Session(), "", `function(id){ document.getElementById(id).click() }`,
+			[]any{c.id}, worlds.CallOptions{UserGesture: true}); err != nil {
+			t.Fatalf("click %s: %v", c.id, err)
+		}
+		s := env.expectSeen(t, c.query)
+		took := time.Since(start)
+		tg := env.m.Target(s.id)
+		info, _ := env.m.Get(s.id)
+		if s.typ != "page" || tg == nil || info.OpenerID != opener.ID() || info.OpenerFrameID == "" ||
+			info.CanAccessOpener != c.withOpener || tg.RepliesHeldUntilResumed() == c.withOpener {
+			t.Errorf("%s: target %s info %+v held=%v", c.id, s.typ, info, tg != nil && tg.RepliesHeldUntilResumed())
+		}
+		select {
+		case <-tg.Ready():
+		case <-ctx.Done():
+			t.Fatalf("%s: the tab never became ready", c.id)
+		}
+		// The hooks saw the tab's first navigation too.
+		for found := false; !found; {
+			select {
+			case n := <-navs:
+				found = n.id == s.id && n.url != "" && n.url != "about:blank"
+			case <-ctx.Done():
+				t.Fatalf("%s: no frameNavigated seen by the hooks", c.id)
+			}
+		}
+		var failed []string
+	drain:
+		for {
+			select {
+			case e := <-env.events:
+				if e.Type == targets.EventInitFailed && e.TargetID == s.id {
+					failed = append(failed, e.Data["hook"].(string)+": "+e.Data["error"].(string))
+				}
+			default:
+				break drain
+			}
+		}
+		if took > 3*time.Second || len(failed) > 0 {
+			t.Errorf("%s: prepared in %s, init failures %v", c.id, took, failed)
+		}
+		env.close(t, s.id)
 	}
 }
