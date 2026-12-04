@@ -647,6 +647,41 @@ func TestHeldTargetSendsEveryHookBeforeResume(t *testing.T) {
 	}
 }
 
+// A held target's hook runs concurrently with the pipeline, so it may have
+// sent all its calls before the pipeline starts watching for them. Those
+// calls still count as sent: the wait ends once they settle, not at the
+// init deadline.
+func TestHeldHookCallsSentBeforeTheWaitStillCount(t *testing.T) {
+	m, fake, _ := start(t, Options{})
+	fake.Handle("Test.held", func(cdptest.Request) (any, error) { return nil, cdptest.ErrNoReply })
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, fake, "", "S1", "T1", "page", nil)
+	tg := waitReady(t, m, "T1")
+
+	audit := m.conn.Audit()
+	since := auditHead(audit)
+	callCtx, stopCall := context.WithCancel(context.Background())
+	t.Cleanup(stopCall)
+	go func() { _ = tg.Session().Call(callCtx, "Test.held", nil, nil) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for lastSentOn(audit, "S1", since) == since {
+		if time.Now().After(deadline) {
+			t.Fatal("the call was never sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	begun := time.Now()
+	err, finished := m.waitSentOrDone(ctx, tg, since, make(chan error))
+	if err != nil || finished {
+		t.Fatalf("waitSentOrDone = %v, finished %v after %s; want the call counted as sent", err, finished, time.Since(begun))
+	}
+}
+
 // A popup that can reach its opener is not held: hooks run one after the
 // other as usual.
 func TestPopupWithOpenerIsNotHeld(t *testing.T) {

@@ -641,13 +641,19 @@ func (m *Manager) initTarget(t *Target) {
 		if m.ctx.Err() != nil || sessionEnded(t.session) {
 			break
 		}
+		// Taken before the hook starts: its calls may be written before the
+		// wait below begins, and they must still count as sent.
+		var since uint64
+		if t.deferred {
+			since = auditHead(m.conn.Audit())
+		}
 		done, err := m.startHook(ctx, h, t)
 		if err == nil && done != nil {
 			if t.deferred {
 				// Move on once the hook's calls are on their way; their
 				// replies only come after the resume.
 				var finished bool
-				err, finished = m.waitSentOrDone(ctx, t, done)
+				err, finished = m.waitSentOrDone(ctx, t, since, done)
 				if !finished {
 					held = append(held, running{h.Name, done})
 					continue
@@ -713,11 +719,14 @@ const (
 // more for sentSettle (not finished: it waits for replies the browser holds
 // until the resume). A call counts as sent once the connection's writer took
 // it (its audit entry is recorded just before the write), so the resume is
-// written after it. The shared deadline ends the wait as for any hook.
-func (m *Manager) waitSentOrDone(ctx context.Context, t *Target, done <-chan error) (err error, finished bool) {
+// written after it. Calls count from audit sequence number since on, which
+// the caller takes before starting the hook: the hook runs concurrently and
+// may have sent all its calls before this wait begins. The shared deadline
+// ends the wait as for any hook.
+func (m *Manager) waitSentOrDone(ctx context.Context, t *Target, since uint64, done <-chan error) (err error, finished bool) {
 	audit := m.conn.Audit()
 	sid := string(t.session.ID())
-	last := auditHead(audit)
+	last := since
 	var lastChange time.Time
 	tick := time.NewTicker(sentPoll)
 	defer tick.Stop()
