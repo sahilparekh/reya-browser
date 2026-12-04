@@ -39,9 +39,6 @@ import (
 //     shows it, in any of the encodings a page commonly uses.
 //
 // Frames are covered too: a secret is typed only into a frame its scope allows.
-//
-// Tests named TestReviewBug… document a case where the protection does not hold today; they run
-// only with REVIEW_BUGS=1 so the default run stays green.
 
 // mixPass has every character class the encoders treat differently: space, '+', '&', '%', '"',
 // '\', '~' and non-ASCII (2- and 3-byte UTF-8). Its base64 holds '+' (base64url '-').
@@ -49,14 +46,6 @@ const mixPass = "Pq7Rw3 +&%\"\\é€~Tz9Kx4Vb"
 
 // framePass is the secret for the frame cases.
 const framePass = "Fr4me-Inner-Secret-5309"
-
-// bugGate skips a test that documents an open finding unless REVIEW_BUGS=1.
-func bugGate(t *testing.T) {
-	t.Helper()
-	if os.Getenv("REVIEW_BUGS") != "1" {
-		t.Skip("documents an open finding; run with REVIEW_BUGS=1")
-	}
-}
 
 // startRig5 is startRig with the secrets these tests use, and a final check that none of them
 // reached the agent in any recognisable form.
@@ -905,10 +894,9 @@ func TestReviewMaskedAfterPageUsesSecret(t *testing.T) {
 }
 
 // A page that puts the value raw into a URL path: the browser turns '\' into '/' (and keeps
-// '%'), a serialisation the masker does not derive, so the network list, the request detail,
-// the HAR export and the console's failed-load line show the value's characters.
-func TestReviewBugRawPathSegmentNotMasked(t *testing.T) {
-	bugGate(t)
+// '%'). The network list, the request detail, the HAR export and the console's failed-load line
+// still show none of the value's characters.
+func TestReviewRawPathSegmentMasked(t *testing.T) {
 	_, m := runMask(t)
 	if bad := m.leaksIn(caseRawPath); len(bad) > 0 {
 		t.Errorf("the value shows when a page puts it raw in a URL path:\n%s", strings.Join(bad, "\n"))
@@ -916,10 +904,8 @@ func TestReviewBugRawPathSegmentNotMasked(t *testing.T) {
 }
 
 // A page that sends base64 of the value through encodeURIComponent ('+' → %2B, '=' → %3D): the
-// masker knows base64 and percent-encodings of the value, not percent-encodings of its base64,
-// so the network list, the request detail and the HAR export show it.
-func TestReviewBugPercentEncodedBase64NotMasked(t *testing.T) {
-	bugGate(t)
+// network list, the request detail and the HAR export do not show it.
+func TestReviewPercentEncodedBase64Masked(t *testing.T) {
 	_, m := runMask(t)
 	var bad []string
 	for _, p := range m.pieces[caseEncQuery] {
@@ -932,11 +918,10 @@ func TestReviewBugPercentEncodedBase64NotMasked(t *testing.T) {
 	}
 }
 
-// The HAR export decodes each request's query into queryString without masking the result: a
-// value the stored URL holds in a form the masker missed comes out decoded, here as the
-// canonical base64 of the value, a form the masker does know.
-func TestReviewBugHARQueryStringNotMaskedAfterDecoding(t *testing.T) {
-	bugGate(t)
+// The HAR export decodes each request's query into queryString and masks the result again: a
+// value the stored URL holds in a form the masker missed would otherwise come out decoded, here
+// as the canonical base64 of the value, a form the masker does know.
+func TestReviewHARQueryStringMaskedAfterDecoding(t *testing.T) {
 	_, m := runMask(t)
 	std := base64.StdEncoding.EncodeToString([]byte(mixPass))
 	for _, p := range m.pieces[caseEncQuery] {

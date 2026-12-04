@@ -269,7 +269,10 @@ func harHeaders(hs []Header) []HARNV {
 	return out
 }
 
-func harQuery(u string) []HARNV {
+// harQuery lists u's query parameters, decoded. Decoding can turn an encoding the
+// masker did not know into one it does, so every decoded name and value is masked
+// again.
+func harQuery(m Masker, u string) []HARNV {
 	out := []HARNV{}
 	_, q, ok := strings.Cut(u, "?")
 	if !ok {
@@ -287,7 +290,7 @@ func harQuery(u string) []HARNV {
 		if dv, err := url.QueryUnescape(v); err == nil {
 			v = dv
 		}
-		out = append(out, HARNV{Name: k, Value: v})
+		out = append(out, HARNV{Name: renderMask(m, k), Value: renderMask(m, v)})
 	}
 	return out
 }
@@ -462,7 +465,7 @@ func (r *Recorder) harEntry(ctx context.Context, e *Entry, opts HAROptions, res 
 		ID:              e.ID, Tab: e.Tab, ResourceType: e.Type, Error: e.Error, Rule: e.Rule, Redactions: e.Redactions,
 		Request: HARRequest{
 			Method: e.Method, URL: e.URL, HTTPVersion: harVersion(e.Protocol),
-			Cookies: harCookies(e.ReqHeaders), Headers: harHeaders(e.ReqHeaders), QueryString: harQuery(e.URL),
+			Cookies: harCookies(e.ReqHeaders), Headers: harHeaders(e.ReqHeaders), QueryString: harQuery(r.masker, e.URL),
 			HeadersSize: -1, BodySize: 0,
 		},
 		Response: HARResponse{

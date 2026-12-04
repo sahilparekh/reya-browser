@@ -41,8 +41,11 @@ func maskLen(v []byte) int {
 //	≥ 8 chars   also percent-encodings (see percentForms), HTML escapes (see
 //	            htmlForms), base64 (std/url, padded or not) and base64 "cores" at the
 //	            three byte alignments (a value inside a longer base64 blob, e.g. a
-//	            Basic auth header or base64 JSON), hex in both cases, \uXXXX escapes
-//	            (alone and on top of JSON escaping) and Go quoting
+//	            Basic auth header or base64 JSON), each base64 form percent-encoded
+//	            (see base64PercentForms), hex in both cases, \uXXXX escapes (alone
+//	            and on top of JSON escaping), Go quoting, and what a browser's URL
+//	            parser makes of the raw value in a path, query or fragment (see
+//	            urlParserForms)
 func valueForms(v []byte) (forms [][]byte, standalone bool) {
 	n := maskLen(v)
 	switch {
@@ -64,6 +67,10 @@ func valueForms(v []byte) (forms [][]byte, standalone bool) {
 			set.add(e)
 			set.add(lowerPercentHex(e))
 		}
+		for _, e := range urlParserForms(v) {
+			set.add(e)
+			set.add(lowerPercentHex(e))
+		}
 		for _, e := range htmlForms(s) {
 			set.add(e)
 		}
@@ -82,10 +89,15 @@ func valueForms(v []byte) (forms [][]byte, standalone bool) {
 				continue
 			}
 			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
-				set.add(enc.EncodeToString([]byte(src)))
-				set.add(enc.WithPadding(base64.NoPadding).EncodeToString([]byte(src)))
+				b64 := []string{enc.EncodeToString([]byte(src)), enc.WithPadding(base64.NoPadding).EncodeToString([]byte(src))}
 				for off := 0; off < 3; off++ {
-					set.add(base64Core([]byte(src), off, enc))
+					b64 = append(b64, base64Core([]byte(src), off, enc))
+				}
+				for _, e := range b64 {
+					set.add(e)
+					for _, p := range base64PercentForms(e) {
+						set.add(p)
+					}
 				}
 			}
 		}
@@ -110,6 +122,7 @@ func keepPrintableExcept(enc string) func(byte) bool {
 }
 
 var (
+	keepUnreserved   = keepIn("-_~")                     // kept as-is by every URL position
 	keepURIComponent = keepIn("-_.!~*'()")               // JS encodeURIComponent
 	keepURI          = keepIn("-_.!~*'();/?:@&=+$,#")    // JS encodeURI
 	keepForm         = keepIn("*-._")                    // application/x-www-form-urlencoded (space is '+')
@@ -161,6 +174,197 @@ func percentEncode(v []byte, keep func(byte) bool, spacePlus bool) string {
 		}
 	}
 	return b.String()
+}
+
+// base64PercentForms returns b (a base64 form) as percent-encoders leave it: '+', '/'
+// and '=' escaped (encodeURIComponent, URLSearchParams, url.QueryEscape) or only '/'
+// escaped (url.PathEscape), in both hex cases. Every other base64 character, and
+// every hex digit, is kept by all of them, so hex needs no forms of its own.
+func base64PercentForms(b string) []string {
+	if strings.IndexAny(b, "+/=") < 0 {
+		return nil
+	}
+	all := strings.NewReplacer("+", "%2B", "/", "%2F", "=", "%3D").Replace(b)
+	out := []string{all, lowerPercentHex(all)}
+	if strings.IndexByte(b, '/') >= 0 {
+		slash := strings.ReplaceAll(b, "/", "%2F")
+		out = append(out, slash, lowerPercentHex(slash))
+	}
+	return out
+}
+
+// URL parser states a value can start in (http and https URLs).
+const (
+	inPath = iota
+	inQuery
+	inFragment
+)
+
+// urlParserForms returns what a browser's URL parser (WHATWG, special schemes) makes
+// of the raw value when a page concatenates it into a URL's path, query or fragment:
+// tabs and newlines are dropped, '\' in the path becomes '/', '?' and '#' start the
+// query and fragment (each with its own percent-encode set; the path's with and
+// without '^'), non-ASCII becomes UTF-8 %XX, and "." and ".." path segments (also
+// spelt with %2e) are removed with the segment they pop. Path forms are taken in four
+// contexts (the value starting a new segment or continuing one, ending one or not);
+// each keeps only the value's own contribution. Since a request URL carries no
+// fragment, the part before a '#' is a form too, and a value at the end of a URL is
+// also taken with its trailing spaces and controls trimmed.
+func urlParserForms(v []byte) []string {
+	if !bytes.ContainsFunc(v, func(r rune) bool { return r > 0x7f || !keepUnreserved(byte(r)) }) {
+		return nil // every position keeps the value as it is
+	}
+	s := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(string(v), "�"))
+	if s == "" {
+		return nil
+	}
+	set := newFormSet()
+	for _, pathSet := range []string{"\"#<>?^`{}", "\"#<>?`{}"} {
+		p := urlParser{path: keepPrintableExcept(pathSet)}
+		for _, pre := range []string{"/", "/a"} {
+			for _, suf := range []string{"/z", "z"} {
+				full, noFrag := p.parse(inPath, pre+s+suf)
+				set.add(trimContext(full, pre, suf))
+				set.add(trimContext(noFrag, pre, suf))
+			}
+		}
+	}
+	p := urlParser{path: keepPath}
+	for _, st := range []int{inQuery, inFragment} {
+		full, noFrag := p.parse(st, s)
+		set.add(full)
+		set.add(noFrag)
+		if t := strings.TrimRight(s, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f "); t != s {
+			full, _ := p.parse(st, t)
+			set.add(full)
+		}
+	}
+	return set.out
+}
+
+// trimContext removes the context parse added around the value: as much of pre as
+// the output still starts with, and of suf as it still ends with. A dot segment can
+// eat part of either; trimming less of a context only shortens the form.
+func trimContext(out, pre, suf string) string {
+	i := 0
+	for i < len(pre) && i < len(out) && out[i] == pre[i] {
+		i++
+	}
+	out = out[i:]
+	j := 0
+	for j < len(suf) && j < len(out) && out[len(out)-1-j] == suf[len(suf)-1-j] {
+		j++
+	}
+	return out[:len(out)-j]
+}
+
+// urlParser is the part of the WHATWG URL parser after the host, for http(s) URLs.
+type urlParser struct {
+	path func(byte) bool // bytes the path keeps
+}
+
+// parse serializes in, starting in state st, and returns the serialization and the
+// same without the fragment. in has no tabs or newlines; from inPath it starts with
+// the path's leading '/'.
+func (p urlParser) parse(st int, in string) (full, noFrag string) {
+	start := st
+	var segs []string
+	var buf, query, frag strings.Builder
+	hasQuery, hasFrag := false, false
+	endSegment := func(sep bool) {
+		b := buf.String()
+		buf.Reset()
+		switch {
+		case isDoubleDot(b):
+			if len(segs) > 0 {
+				segs = segs[:len(segs)-1]
+			}
+			if !sep {
+				segs = append(segs, "")
+			}
+		case isSingleDot(b):
+			if !sep {
+				segs = append(segs, "")
+			}
+		default:
+			segs = append(segs, b)
+		}
+	}
+	i := 0
+	if st == inPath && i < len(in) && (in[i] == '/' || in[i] == '\\') {
+		i++ // path start state
+	}
+	for ; i < len(in); i++ {
+		c := in[i]
+		switch st {
+		case inPath:
+			switch c {
+			case '/', '\\':
+				endSegment(true)
+			case '?':
+				endSegment(false)
+				st, hasQuery = inQuery, true
+			case '#':
+				endSegment(false)
+				st, hasFrag = inFragment, true
+			default:
+				percentByte(&buf, c, p.path)
+			}
+		case inQuery:
+			if c == '#' {
+				st, hasFrag = inFragment, true
+				continue
+			}
+			percentByte(&query, c, keepQuerySpecial)
+		default:
+			percentByte(&frag, c, keepFragment)
+		}
+	}
+	var out strings.Builder
+	switch start {
+	case inPath:
+		if st == inPath {
+			endSegment(false)
+		}
+		out.WriteString("/" + strings.Join(segs, "/"))
+		if hasQuery {
+			out.WriteString("?" + query.String())
+		}
+	case inQuery:
+		out.WriteString(query.String())
+	}
+	noFrag = out.String()
+	if hasFrag {
+		out.WriteString("#")
+	}
+	out.WriteString(frag.String())
+	return out.String(), noFrag
+}
+
+func percentByte(b *strings.Builder, c byte, keep func(byte) bool) {
+	const hexUpper = "0123456789ABCDEF"
+	if keep(c) {
+		b.WriteByte(c)
+		return
+	}
+	b.WriteByte('%')
+	b.WriteByte(hexUpper[c>>4])
+	b.WriteByte(hexUpper[c&15])
+}
+
+func isSingleDot(s string) bool { return s == "." || strings.EqualFold(s, "%2e") }
+
+func isDoubleDot(s string) bool {
+	switch strings.ToLower(s) {
+	case "..", ".%2e", "%2e.", "%2e%2e":
+		return true
+	}
+	return false
 }
 
 // htmlForms returns the HTML escapings of s: Go's html.EscapeString and its common

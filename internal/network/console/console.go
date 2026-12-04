@@ -59,7 +59,7 @@ const (
 var levelRank = map[string]int{LevelError: 3, LevelWarning: 2, LevelInfo: 1, LevelVerbose: 0, "debug": 0}
 
 // StealthNote is the header of console results in a stealth mode.
-const StealthNote = `stealth mode: console.* calls and uncaught exceptions are not captured; console(action="debug", on=true) enables them (detectable)`
+const StealthNote = `stealth mode: console.* calls and uncaught exceptions are not captured (that would let pages detect the session); only the browser's own messages (failed loads, CSP, mixed content, deprecations) and issues are listed`
 
 // Target is what capture needs from a target session. *cdp.Session
 // implements it.
@@ -889,7 +889,7 @@ func (c *Capture) compile(q Query) (*filter, error) {
 			case SourceConsole, SourceException:
 				if !debug {
 					return nil, action.New(CodeDebugRequired, "source="+p+" needs debug mode; in stealth mode console.* calls and exceptions are not captured",
-						`console(action="debug", on=true) enables them; pages can detect it`)
+						"Use source=browser or source=issue: the browser's own messages and issues are captured in every mode.")
 				}
 			case "":
 				continue
