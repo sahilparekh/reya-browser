@@ -3,6 +3,8 @@ package page
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -108,13 +110,14 @@ func (d frontDriver) run(ctx context.Context, fn func(context.Context) error) er
 	}
 	sig := d.p.dialogSignal()
 	d.p.inputs.Add(1)
+	start := time.Now()
 	ictx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- fn(ictx) }()
 	select {
 	case err := <-done:
-		if err != nil && d.p.closed(err) {
+		if err != nil && d.p.closedByInput(ctx, err, start) {
 			return errInputClosedTab
 		}
 		return err
@@ -131,10 +134,82 @@ func (d frontDriver) run(ctx context.Context, fn func(context.Context) error) er
 	}
 	select {
 	case <-d.p.s.Done():
+		if !d.p.inputSentSince(start) {
+			return action.TargetClosed(d.p.o.Tab)
+		}
 		return errInputClosedTab
 	default:
 		return errInputDialog
 	}
+}
+
+// closeWait is how long an input call that failed because its target went
+// away waits for the tab's session to end: the browser may answer (or
+// fail) the call before it reports the tab closed.
+const closeWait = 2 * time.Second
+
+// closedByInput reports whether err, from an input call started at start,
+// means the input closed the tab: the tab is gone (or goes within
+// closeWait, when err says the target went away) and input reached the
+// browser after start. A tab closed before any input was sent is not the
+// input's doing; that stays an error.
+func (p *Page) closedByInput(ctx context.Context, err error, start time.Time) bool {
+	if !p.closed(err) && !targetGone(err) {
+		return false
+	}
+	if !p.inputSentSince(start) {
+		return false
+	}
+	t := time.NewTimer(closeWait)
+	defer t.Stop()
+	select {
+	case <-p.s.Done():
+		return true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	select {
+	case <-p.s.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// targetGone reports errors a call gets when its target went away under
+// it: the session detached, or the browser answered for a target it had
+// already dropped.
+func targetGone(err error) bool {
+	if errors.Is(err, cdp.ErrSessionDetached) {
+		return true
+	}
+	var pe *cdp.ProtocolError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	m := strings.ToLower(pe.Message)
+	return strings.Contains(m, "session with given id not found") || strings.Contains(m, "target closed") ||
+		strings.Contains(m, "no target with given id") || strings.Contains(m, "navigated or closed")
+}
+
+// inputSentSince reports whether an input call went out on the tab's
+// session at or after start. The connection's audit records each call just
+// before it is written; a call made after the session ended is refused
+// without being written, so it leaves no entry.
+func (p *Page) inputSentSince(start time.Time) bool {
+	a := p.s.Conn().Audit()
+	if a == nil {
+		return true
+	}
+	es := a.Entries()
+	id := string(p.s.ID())
+	for i := len(es) - 1; i >= 0; i-- {
+		e := es[i]
+		if !e.Time.Before(start) && e.SessionID == id && strings.HasPrefix(e.Method, "Input.") && e.Verdict != cdp.VerdictDenied && !e.WriteFailed {
+			return true
+		}
+	}
+	return false
 }
 
 // closed reports whether the tab is gone, after a call failed with err.
@@ -173,6 +248,7 @@ func (p *Page) front(ctx context.Context) error {
 			return err
 		}
 	}
+	p.waitDrawn(ctx)
 	p.mu.Lock()
 	p.activated = true
 	p.mu.Unlock()
@@ -226,6 +302,32 @@ func (p *Page) windowFocused(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// waitDrawn waits until the tab's documents, its cross-site frames
+// included, drew after the tab was made active (each at most drawTimeout,
+// all at once). A hidden tab draws nothing, and the browser picks the
+// frame that receives pointer input from what was last drawn: input sent
+// before the frames redraw can go to a stale place, or to a cross-site
+// frame's owner in the parent page instead of the frame. A frame that
+// does not draw in time (one scrolled out of view may never) is left to
+// the action's own checks.
+func (p *Page) waitDrawn(ctx context.Context) {
+	sessions := []*cdp.Session{p.s}
+	for i := 0; i < len(sessions) && i < 64; i++ {
+		sessions = append(sessions, p.childFrames(sessions[i])...)
+	}
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dctx, cancel := context.WithTimeout(ctx, drawTimeout)
+			defer cancel()
+			_ = p.o.Worlds.CallValue(dctx, s, "", jsDrawn, nil, nil)
+		}()
+	}
+	wg.Wait()
 }
 
 // waitShown waits briefly for the tab to become visible after it was made

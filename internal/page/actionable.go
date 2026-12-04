@@ -76,7 +76,8 @@ func (p *Page) actionable(ctx context.Context, sp spec, o actOpts) (*ready, erro
 			return nil, err
 		}
 		lastErr = err
-		if action.CodeOf(err) == action.CodeElementCovered {
+		var nr routeErr
+		if action.CodeOf(err) == action.CodeElementCovered && !errors.As(err, &nr) {
 			if covered == 0 {
 				coveredSince = time.Now()
 			}
@@ -186,6 +187,15 @@ func (p *Page) tryActionable(ctx context.Context, sp spec, o actOpts, centered *
 			return nil, err, false
 		}
 		if ok {
+			if h.sess.ID() != p.s.ID() {
+				routed, err := p.pointerRouted(ctx, h, q)
+				if err != nil {
+					return nil, err, false
+				}
+				if !routed {
+					return nil, notRouted(h), true
+				}
+			}
 			return &ready{h: h, quad: quad, point: q}, nil, false
 		}
 		if blocker == nil {
@@ -449,6 +459,119 @@ func (p *Page) hitTest(ctx context.Context, h *handle, pt input.Point) (bool, *h
 		return false, b, nil
 	}
 	return false, nil, nil
+}
+
+// jsArmRoute starts (or restarts) recording the pointer moves the
+// element's document receives. The listeners live in the isolated world:
+// the page cannot see them, and they see the events the page does (both
+// kinds, so a page that stops one of them early does not hide the move).
+const jsArmRoute = `function(){
+var w=this.ownerDocument.defaultView,st=w.__route;
+if(!st){st=w.__route={n:0,t:null};var f=function(e){st.n++;var p=e.composedPath();st.t=p.length?p[0]:e.target};
+w.addEventListener('pointermove',f,true);w.addEventListener('mousemove',f,true)}
+st.n=0;st.t=null}`
+
+// jsRouteSeen reports, since jsArmRoute: 0 when no pointer move arrived, 1
+// when the last one landed on the element (or a label of it, as jsAccepts
+// accepts), 2 when it landed elsewhere.
+const jsRouteSeen = `function(){
+var st=this.ownerDocument.defaultView.__route;if(!st||!st.n)return 0;
+var t=this,r=st.t;
+for(var n=r;n;n=n.parentNode||n.host){if(n===t)return 1}
+for(var m=r;m;m=m.parentNode||m.host){if(m.tagName==='LABEL'&&m.control===t)return 1}
+return 2}`
+
+// routeGrace is how long the element's document may take to see the move
+// after the browser acknowledged it.
+const routeGrace = 150 * time.Millisecond
+
+// pointerRouted moves the pointer to pt (top-level viewport) and reports
+// whether the element's own document received that move on the element.
+// hitTest asks each frame's renderer, which answers from its own layout;
+// but the browser picks the process that receives input to a cross-site
+// frame from what the frames last drew. Until the frame has drawn where
+// its layout puts it (just after the tab became visible, or after the
+// frame moved, on a busy machine), input at pt goes to the frame's owner
+// element in the parent and is lost, though every DOM hit test passes.
+// Hover state cannot tell: a frame that took the pointer before the tab
+// was hidden still shows it hovered.
+func (p *Page) pointerRouted(ctx context.Context, h *handle, pt input.Point) (bool, error) {
+	// What the browser routes by can be stale (drawn before the tab was
+	// hidden) and right for a moment before the frames redraw without the
+	// child: probe only after every frame up the chain drew afresh.
+	if drawn, err := p.framesDrawn(ctx, h); err != nil || !drawn {
+		return false, err
+	}
+	if err := p.callOn(ctx, h.sess, h.obj, jsArmRoute, nil, nil); err != nil {
+		return false, err
+	}
+	if err := p.drv.Move(ctx, p.s, pt, 0); err != nil {
+		return false, err
+	}
+	deadline := time.Now().Add(routeGrace)
+	for {
+		var seen int
+		if err := p.callOn(ctx, h.sess, h.obj, jsRouteSeen, nil, &seen); err != nil {
+			return false, err
+		}
+		if seen != 0 || time.Now().After(deadline) {
+			return seen == 1, nil
+		}
+		if !sleep(ctx, 15*time.Millisecond) {
+			return false, ctx.Err()
+		}
+	}
+}
+
+// jsDrawn resolves after the document drew two frames: one that started
+// after the call, and the next.
+const jsDrawn = `function(){return new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(function(){r(true)})})})}`
+
+// drawTimeout bounds the wait for a frame to draw; a busy machine may take
+// long, and the action retries until its own deadline.
+const drawTimeout = time.Second
+
+// framesDrawn waits until the element's document and each document up to
+// the page drew a frame, and reports false if one did not in drawTimeout.
+func (p *Page) framesDrawn(ctx context.Context, h *handle) (bool, error) {
+	for s := h.sess; s != nil; {
+		dctx, cancel := context.WithTimeout(ctx, drawTimeout)
+		var err error
+		if s == h.sess {
+			err = p.callOn(dctx, s, h.obj, jsDrawn, nil, nil)
+		} else {
+			err = p.o.Worlds.CallValue(dctx, s, "", jsDrawn, nil, nil)
+		}
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				return false, nil
+			}
+			return false, err
+		}
+		if s.ID() == p.s.ID() {
+			break
+		}
+		par := s.Parent()
+		if par == nil || par.ID() == "" {
+			break
+		}
+		s = par
+	}
+	return true, nil
+}
+
+// routeErr marks an element that passes the hit test but that pointer
+// input does not reach yet; it is not a cover that fails fast.
+type routeErr struct{ err *action.Error }
+
+func (e routeErr) Error() string { return e.err.Error() }
+func (e routeErr) Unwrap() error { return e.err }
+
+func notRouted(h *handle) error {
+	return routeErr{action.New(action.CodeElementCovered,
+		h.desc()+" does not receive the pointer: input at its position still goes to the page around its frame",
+		"The frame has not started taking input there yet; wait a moment, then retry "+h.label()+".")}
 }
 
 var dismissRE = regexp.MustCompile(`(?i)\b(accept|agree|allow|ok|okay|close|dismiss|got it|continue|reject|decline|no thanks|confirm)\b|^[×✕x]$`)
