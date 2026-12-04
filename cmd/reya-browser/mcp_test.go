@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -114,21 +115,91 @@ func TestReadHostSecretsFromFD(t *testing.T) {
 			t.Errorf("fd %d accepted", fd)
 		}
 	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "s.json")
+	if err := os.WriteFile(p, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A raw descriptor, owned by nothing else in this process, as a parent would pass it.
+	fd, err := syscall.Open(p, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := readHostSecrets("", fd)
+	if err != nil || string(b) != "[]" {
+		t.Errorf("fd: %q %v", b, err)
+	}
+	// It was closed exactly once, by readHostSecrets.
+	if err := syscall.Close(fd); err != syscall.EBADF {
+		t.Errorf("the handed-over descriptor is still open (close = %v)", err)
+	}
+	// A number that is not open is refused, not adopted.
+	if _, err := readHostSecrets("", fd); err == nil || !strings.Contains(err.Error(), "not open") {
+		t.Errorf("closed fd: %v", err)
+	}
+	// A descriptor of another kind (a directory here; the runtime's poller in a real run) is
+	// refused and left open: this process does not own it.
+	dfd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readHostSecrets("", dfd); err == nil || !strings.Contains(err.Error(), "not a pipe") {
+		t.Errorf("directory fd: %v", err)
+	}
+	if err := syscall.Close(dfd); err != nil {
+		t.Errorf("a refused descriptor was closed: %v", err)
+	}
+	// A pipe works, and only its read end is closed.
+	var pfd [2]int
+	if err := syscall.Pipe(pfd[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syscall.Write(pfd[1], []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Close(pfd[1]); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readHostSecrets("", pfd[0]); err != nil || string(b) != "[]" {
+		t.Errorf("pipe: %q %v", b, err)
+	}
+	if err := syscall.Close(pfd[0]); err != syscall.EBADF {
+		t.Errorf("the pipe's read end is still open (close = %v)", err)
+	}
+	if _, err := readHostSecrets(t.TempDir(), -1); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Errorf("a directory: %v", err)
+	}
+}
+
+// The hand-over never closes a descriptor it does not own: after reading a secrets file, every
+// descriptor that was open before is still open, and a file opened afterwards works.
+func TestHandOverClosesOnlyItsOwnDescriptor(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.json")
 	if err := os.WriteFile(p, []byte(`[]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		t.Fatal(err)
+	var held []*os.File
+	for range 4 {
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, f)
 	}
-	// readHostSecrets takes the descriptor over and closes it.
-	b, err := readHostSecrets("", int(f.Fd()))
-	if err != nil || string(b) != "[]" {
-		t.Errorf("fd: %q %v", b, err)
+	for range 20 {
+		if _, err := readHostSecrets(p, -1); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := readHostSecrets(t.TempDir(), -1); err == nil || !strings.Contains(err.Error(), "regular file") {
-		t.Errorf("a directory: %v", err)
+	goruntime.GC()
+	goruntime.GC()
+	for _, f := range held {
+		if _, err := f.Stat(); err != nil {
+			t.Errorf("%d was closed by someone else: %v", f.Fd(), err)
+		}
+		if err := f.Close(); err != nil {
+			t.Errorf("close %d: %v", f.Fd(), err)
+		}
 	}
 }
 

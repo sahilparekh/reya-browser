@@ -45,3 +45,23 @@ func openSecretsFile(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
+
+// adoptSecretsFD takes over an inherited descriptor carrying the hand-over. It must be open and be
+// a pipe, a socket or a regular file: anything else (a terminal, a directory, or a descriptor the
+// process opened for itself, such as the runtime's poller) is refused and left open, because this
+// process does not own it. The returned file is the descriptor's only owner.
+func adoptSecretsFD(fd int) (*os.File, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		if errors.Is(err, unix.EBADF) {
+			return nil, fmt.Errorf("secrets fd %d is not open; pass a descriptor this process inherits", fd)
+		}
+		return nil, fmt.Errorf("secrets fd %d: %w", fd, err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFIFO, unix.S_IFSOCK, unix.S_IFREG:
+	default:
+		return nil, fmt.Errorf("secrets fd %d is not a pipe, socket or file; pass the read end of a pipe", fd)
+	}
+	return os.NewFile(uintptr(fd), "secrets-fd"), nil
+}

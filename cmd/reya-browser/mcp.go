@@ -148,7 +148,8 @@ type mcpSetup struct {
 }
 
 // readHostSecrets reads the secrets hand-over from a file (a regular file of this user that only
-// they may read) or an inherited descriptor (3 or above).
+// they may read) or an inherited descriptor (3 or above), which it then closes: the descriptor
+// is handed over, so nothing else in the process may use or close it.
 func readHostSecrets(path string, fd int) ([]byte, error) {
 	if path != "" && fd >= 0 {
 		return nil, errors.New("give --secrets-file or --secrets-fd, not both")
@@ -163,9 +164,9 @@ func readHostSecrets(path string, fd int) ([]byte, error) {
 		if fd < 3 {
 			return nil, fmt.Errorf("secrets fd %d is standard input, output or error; pass another descriptor", fd)
 		}
-		f = os.NewFile(uintptr(fd), "secrets-fd")
-		if f == nil {
-			return nil, fmt.Errorf("secrets fd %d is not open", fd)
+		var err error
+		if f, err = adoptSecretsFD(fd); err != nil {
+			return nil, err
 		}
 	}
 	defer f.Close()
