@@ -1,6 +1,7 @@
 package input
 
 import (
+	"runtime"
 	"sort"
 	"strings"
 	"unicode"
@@ -234,4 +235,17 @@ func editDistance(a, b string) int {
 		prev, cur = cur, prev
 	}
 	return prev[len(rb)]
+}
+
+// nativeKeyCode is the native key code of k for the browser on this host
+// (the browser runs where this binary does). On macOS it is left out: the
+// browser there treats a key event with a native code as a real Cocoa key
+// event, and after one that types no text (Shift, Backspace, arrows) it
+// holds every later mouse event for seconds. Pages never see native codes.
+// Elsewhere it is the Windows code, as before.
+func nativeKeyCode(k KeyDef) int64 {
+	if runtime.GOOS == "darwin" {
+		return 0
+	}
+	return k.KeyCode
 }

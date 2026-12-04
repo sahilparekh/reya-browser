@@ -2,8 +2,12 @@
 // the CDP Input domain.
 //
 // Driver is the seam for input styles: Plain sends events directly, with a
-// pluggable Timing that decides pauses and pointer paths, so a humanized
-// driver can either supply its own Timing or replace the Driver entirely.
+// pluggable Timing that decides pauses and pointer paths; Human sends input
+// that looks like a person's (a cursor per tab moving on curved paths,
+// typing rhythm, wheel gestures), seeded so its event stream is
+// reproducible, with Plain's behaviour as its "off" mode. Per-call options
+// (mode, sensitive text, a typing checkpoint) travel in the context; see
+// WithCallOptions.
 // All coordinates are CSS pixels in the top-level page's viewport, and every
 // event goes to the page target's session (input routing is per page; the
 // browser forwards it to cross-site frames itself).

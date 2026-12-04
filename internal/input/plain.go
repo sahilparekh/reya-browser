@@ -22,6 +22,10 @@ type Plain struct {
 
 	mu      sync.Mutex
 	pointer map[string]pointerState // by session id
+	// share, if set, is the driver whose pointer state this one reads and
+	// writes, so a humanized driver and the plain sends it makes keep one
+	// cursor per tab.
+	share *Plain
 }
 
 type pointerState struct {
@@ -49,12 +53,19 @@ func (d *Plain) platform() Platform {
 }
 
 func (d *Plain) state(s *cdp.Session) pointerState {
+	if d.share != nil {
+		return d.share.state(s)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.pointer[string(s.ID())]
 }
 
 func (d *Plain) setState(s *cdp.Session, f func(*pointerState)) {
+	if d.share != nil {
+		d.share.setState(s, f)
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pointer == nil {
@@ -256,7 +267,7 @@ func (d *Plain) keyParams(c Chord, down bool) cdpinput.DispatchKeyEventParams {
 	}
 	p := cdpinput.DispatchKeyEventParams{
 		Modifiers: int64(c.Mods), Key: key, Code: k.Code, WindowsVirtualKeyCode: k.KeyCode,
-		NativeVirtualKeyCode: k.KeyCode, Location: k.Location,
+		NativeVirtualKeyCode: nativeKeyCode(k), Location: k.Location,
 	}
 	if !down {
 		p.Type = cdpinput.DispatchKeyEventTypeKeyUp
