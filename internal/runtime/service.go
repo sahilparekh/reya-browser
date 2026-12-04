@@ -316,7 +316,7 @@ type fragMasker struct {
 
 func (m fragMasker) MaskString(s string) string { return m.frags.Mask(m.inner.MaskString(s)) }
 func (m fragMasker) MaskBytes(b []byte) []byte  { return m.frags.MaskBytes(m.inner.MaskBytes(b)) }
-func (m fragMasker) MaskTail(b []byte) []byte   { return m.frags.MaskBytes(m.inner.MaskTail(b)) }
+func (m fragMasker) MaskTail(b []byte) []byte   { return m.frags.MaskCut(m.inner.MaskTail(b)) }
 
 // HostSecrets returns the store of secrets handed over by the host program, or nil when the
 // configured source does not include host. Only operator channels may write to it.

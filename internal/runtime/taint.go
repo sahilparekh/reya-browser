@@ -317,13 +317,19 @@ func (b *Browser) linkedFrames(ctx context.Context, tab string) (map[string]bool
 // with its address and its out-of-process frames (cross-site frames run out of process); when
 // even that cannot be told, everything is tainted.
 func (b *Browser) taintOpen(ctx context.Context, why string) {
-	all := map[string]bool{}
+	m := pending{why: why}
+	b.openMarks(ctx, &m)
+	m.apply(&b.rt.taint)
+}
+
+// openMarks adds the marks of taintOpen to m, without making them.
+func (b *Browser) openMarks(ctx context.Context, m *pending) {
 	for _, t := range b.Tabs.List().Tabs {
 		sites, ok := b.tabSites(ctx, t.ID)
 		if !ok {
 			s, sok := frameSite(t.URL, t.URL, true, t.Opener != nil)
 			if !sok {
-				b.rt.taint.setAllWhy(why)
+				m.all = true
 				return
 			}
 			sites = map[string]bool{s: true}
@@ -331,19 +337,57 @@ func (b *Browser) taintOpen(ctx context.Context, why string) {
 				if info.Type == "iframe" && tabOf(b.inst.Targets, b.Tabs, info, 0) == t.ID {
 					fs, fok := frameSite(info.URL, info.URL, false, false)
 					if !fok {
-						b.rt.taint.setAllWhy(why)
+						m.all = true
 						return
 					}
 					sites[fs] = true
 				}
 			}
 		}
-		for s := range sites {
-			all[s] = true
-		}
+		m.add(sites, nil)
 	}
-	b.rt.taint.addWhy(all, nil, why)
 }
+
+// pending are marks worked out before they are made. Working them out reads the browser (frame
+// trees, which a page can hold up); making them only changes memory. armMu is held for the
+// making alone, never across a call to the browser, so a page held up at a route cannot hold up
+// a secret's last check, and the reverse.
+type pending struct {
+	why     string
+	all     bool // every site
+	sites   map[string]bool
+	origins []string
+}
+
+func (m *pending) add(sites map[string]bool, origins []string) {
+	if m.sites == nil {
+		m.sites = map[string]bool{}
+	}
+	for s := range sites {
+		m.sites[s] = true
+	}
+	m.origins = append(m.origins, origins...)
+}
+
+func (m *pending) apply(t *taintSet) {
+	if len(m.sites) > 0 || len(m.origins) > 0 {
+		t.addWhy(m.sites, m.origins, m.why)
+	}
+	if m.all {
+		t.setAllWhy(m.why)
+	}
+}
+
+// armGeneration returns the count of secrets' last checks so far (see Session.armed). Work
+// done without armMu that must not miss such a check reads it before and compares after.
+func (rt *Session) armGeneration() uint64 {
+	rt.armMu.Lock()
+	defer rt.armMu.Unlock()
+	return rt.armGen
+}
+
+// armRetries bounds how often a guard starts again because a secret's last check fell into it.
+const armRetries = 3
 
 // TaintEval records that the agent is about to run script in a tab ("" means the active tab).
 // Call it after the evaluate guard passed and before the script runs.
@@ -351,17 +395,30 @@ func (b *Browser) TaintEval(ctx context.Context, tab string) {
 	if tab == "" {
 		tab = b.Tabs.ActiveTab()
 	}
+	m := b.evalMarks(ctx, tab)
+	b.applyEval(&m)
+	b.markKeys(ctx, b.linkedTabs(tab)...)
+}
+
+// evalMarks works out the marks of an eval in tab: the sites of its frames and of the tabs
+// linked to it, or every open site when those cannot be read.
+func (b *Browser) evalMarks(ctx context.Context, tab string) pending {
+	m := pending{why: "the agent ran script (eval) in tab " + tab}
+	sites, origins, ok := b.linkedFrames(ctx, tab)
+	if !ok {
+		b.openMarks(ctx, &m)
+		return m
+	}
+	m.add(sites, origins)
+	return m
+}
+
+// applyEval makes an eval's marks.
+func (b *Browser) applyEval(m *pending) {
 	// Running script again is the agent's own choice to script the page: the hold on new
 	// rewriting routes after a cleaning ends with it (the site is marked again).
 	b.rt.routeHold.Store(false)
-	why := "the agent ran script (eval) in tab " + tab
-	sites, origins, ok := b.linkedFrames(ctx, tab)
-	if !ok {
-		b.taintOpen(ctx, why)
-		return
-	}
-	b.rt.taint.addWhy(sites, origins, why)
-	b.markKeys(ctx, b.linkedTabs(tab)...)
+	m.apply(&b.rt.taint)
 }
 
 // linkedTabs returns tab and the tabs linked to it by an opener.
@@ -382,15 +439,32 @@ func (b *Browser) linkedTabs(tab string) []string {
 
 // EvalBegin is the evaluate guard and TaintEval together, excluding the last check of the marks
 // before a secret's first character (see Session.armed): either the script is refused because the
-// tab's page holds the secret, or the secret sees the tab's sites marked.
+// tab's page holds the secret, or the secret sees the tab's sites marked. The guard and the marks
+// are worked out without armMu; the marks are made under it only if no secret's last check ran
+// meanwhile (otherwise it starts again).
 func (b *Browser) EvalBegin(ctx context.Context, tab string) error {
-	b.rt.armMu.Lock()
-	defer b.rt.armMu.Unlock()
-	if err := b.EvaluateGuard(ctx, tab); err != nil {
-		return err
+	if tab == "" {
+		tab = b.Tabs.ActiveTab()
 	}
-	b.TaintEval(ctx, tab)
-	return nil
+	for range armRetries {
+		gen := b.rt.armGeneration()
+		if err := b.EvaluateGuard(ctx, tab); err != nil {
+			return err
+		}
+		m := b.evalMarks(ctx, tab)
+		b.rt.armMu.Lock()
+		if b.rt.armGen != gen {
+			b.rt.armMu.Unlock()
+			continue
+		}
+		b.applyEval(&m)
+		b.rt.armMu.Unlock()
+		b.markKeys(ctx, b.linkedTabs(tab)...)
+		return nil
+	}
+	return action.New(vault.CodeEvaluateBlocked,
+		"a secret is being typed in this session, so the script was not run",
+		"Run it again once the fill or type call has finished.")
 }
 
 // TaintEvalRanIn records the document the agent's script actually ran in, by its origin, as the
@@ -415,14 +489,41 @@ func (b *Browser) TaintEvalRanIn(ctx context.Context, tab, origin string) {
 // session holds a secret, no rule may change a request of a tab that can reach that page, or
 // of that page's site: the request fails instead (when unsure, too). Otherwise the change is
 // allowed and taints the request's site and the sites of the tab that made it.
+//
+// The check and the marks are worked out without armMu (they read frame trees, and the page
+// that made the request may be held up until this returns); the marks are made under it only if
+// no secret's last check ran meanwhile, otherwise the work starts again.
 func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
-	rt.armMu.Lock()
-	defer rt.armMu.Unlock()
-	reqSite, reqOK := siteOf(c.URL)
-	b := rt.current()
-	if b == nil {
-		return false // between browsers (a restart): nothing can be checked, so nothing changes
+	for range armRetries {
+		gen := rt.armGeneration()
+		b := rt.current()
+		if b == nil {
+			return false // between browsers (a restart): nothing can be checked, so nothing changes
+		}
+		m, keysTab, ok := b.changeMarks(ctx, c)
+		if !ok {
+			return false
+		}
+		rt.armMu.Lock()
+		if rt.armGen != gen {
+			rt.armMu.Unlock()
+			continue
+		}
+		m.apply(&rt.taint)
+		rt.armMu.Unlock()
+		if keysTab != "" {
+			b.markKeys(ctx, keysTab)
+		}
+		return true
 	}
+	return false
+}
+
+// changeMarks is beforeChange's check and marks, worked out: ok is false when the change is
+// refused; keysTab is the tab whose storage keys go with the marks ("" for none).
+func (b *Browser) changeMarks(ctx context.Context, c network.Change) (m pending, keysTab string, ok bool) {
+	rt := b.rt
+	reqSite, reqOK := siteOf(c.URL)
 	if c.Tab == "" && c.TargetID != "" {
 		// The target was attached before its tab was known.
 		if info, ok := b.inst.Targets.Get(c.TargetID); ok {
@@ -437,43 +538,42 @@ func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
 	}
 	if holders := b.secretHolders(ctx); len(holders) > 0 || !rt.carried.empty() {
 		if !known || !reqOK {
-			return false
+			return m, "", false
 		}
 		r := b.reacher(ctx)
 		if b.reachesCarried(ctx, c.Tab) || rt.carried.hit(map[string]bool{reqSite: true}) != "" {
-			return false
+			return m, "", false
 		}
 		for _, h := range holders {
 			if r.reaches(c.Tab, h) {
-				return false
+				return m, "", false
 			}
 			hs, ok := r.sitesOf(h)
 			if !ok || hs[reqSite] {
-				return false
+				return m, "", false
 			}
 		}
 	}
-	why := "a mock or modify route of the agent answered a request"
+	m.why = "a mock or modify route of the agent answered a request"
 	if o := originOf(c.URL); o != "" {
-		why += " to " + o
+		m.why += " to " + o
 	}
 	if reqOK {
-		rt.taint.addWhy(map[string]bool{reqSite: true}, []string{originOf(c.URL)}, why)
+		m.add(map[string]bool{reqSite: true}, []string{originOf(c.URL)})
 	} else {
-		b.taintOpen(ctx, why) // the request's own site cannot be told
+		b.openMarks(ctx, &m) // the request's own site cannot be told
 	}
 	if !known {
-		b.taintOpen(ctx, why)
-		return true
+		b.openMarks(ctx, &m)
+		return m, "", true
 	}
-	sites, origins, ok := b.tabFrames(ctx, c.Tab)
-	if !ok {
-		b.taintOpen(ctx, why)
-		return true
+	sites, origins, fok := b.tabFrames(ctx, c.Tab)
+	if !fok {
+		b.openMarks(ctx, &m)
+		return m, "", true
 	}
-	rt.taint.addWhy(sites, origins, why)
-	b.markKeys(ctx, c.Tab)
-	return true
+	m.add(sites, origins)
+	return m, c.Tab, true
 }
 
 // originOf returns the origin (scheme://host[:port]) of a web address, or "".
@@ -503,22 +603,37 @@ func (b *Browser) secretGuard(ctx context.Context, tab string, origins []string)
 	if b.rt.taint.empty() {
 		return nil
 	}
+	sites, err := b.secretSites(ctx, tab, origins)
+	if err != nil {
+		return err
+	}
+	return b.rt.secretVerdict(sites)
+}
+
+// secretSites returns the sites secretGuard checks: those of origins and of the frames of tab
+// and of the tabs linked to it (read from the browser).
+func (b *Browser) secretSites(ctx context.Context, tab string, origins []string) (map[string]bool, error) {
 	sites := map[string]bool{}
 	for _, o := range origins {
 		s, ok := siteOf(o)
 		if !ok {
-			return action.SecretDocumentScripted("")
+			return nil, action.SecretDocumentScripted("")
 		}
 		sites[s] = true
 	}
 	linked, ok := b.linkedSites(ctx, tab)
 	if !ok {
-		return action.SecretDocumentScripted("")
+		return nil, action.SecretDocumentScripted("")
 	}
 	for s := range linked {
 		sites[s] = true
 	}
-	switch hits := b.rt.taint.hits(sites); {
+	return sites, nil
+}
+
+// secretVerdict is secretGuard's answer for sites, from the marks alone.
+func (rt *Session) secretVerdict(sites map[string]bool) error {
+	switch hits := rt.taint.hits(sites); {
 	case len(hits) == 0:
 		return nil
 	case hits[0] == "*":

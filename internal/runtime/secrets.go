@@ -285,25 +285,32 @@ func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string
 // holding the secret, the marks are checked again, just before the first character. A mock or
 // modify route that answered a request between the first check and that record marked the site
 // meanwhile; from the record on, the route guard refuses such answers for the document. The
-// check and that guard exclude each other (armMu), so nothing falls between them.
+// check and that guard exclude each other (armMu), so nothing falls between them: the sites are
+// read first, without the lock (a call to the browser), and the lock is held only to compare
+// them with the marks and to count the check (armGen), which sends a guard that was working
+// meanwhile back to its start (taint.go).
 func (rt *Session) armed(tab string) func(context.Context, page.FieldContext) error {
 	return func(ctx context.Context, f page.FieldContext) error {
 		rt.armMu.Lock()
-		var err error
-		br := rt.current()
-		if !rt.taint.empty() {
-			if br == nil {
-				err = action.SecretDocumentScripted("")
-			} else {
-				err = br.secretGuard(ctx, tab, f.Origins)
-			}
-		}
-		rt.armMu.Unlock()
-		if err == nil {
+		if rt.taint.empty() {
+			rt.armGen++
+			rt.armMu.Unlock()
 			return nil
 		}
+		rt.armMu.Unlock()
+		br := rt.current()
 		if br == nil {
-			return err
+			return action.SecretDocumentScripted("")
+		}
+		sites, err := br.secretSites(ctx, tab, f.Origins)
+		if err == nil {
+			rt.armMu.Lock()
+			err = rt.secretVerdict(sites)
+			rt.armGen++
+			rt.armMu.Unlock()
+		}
+		if err == nil {
+			return nil
 		}
 		return rt.scripted(ctx, br, err, false)
 	}

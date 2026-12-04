@@ -1,11 +1,14 @@
 package page
 
 import (
-	"net/url"
+	"encoding/base64"
+	"encoding/binary"
 	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/reya-ai/reya-browser/internal/vault"
 )
 
 // MinFragment is the shortest piece of a typed secret that is hidden on its
@@ -19,16 +22,26 @@ const MinFragment = 4
 // "[secret:…NAME]" for an end ("[secret]" when the name is not known).
 // Values are kept in memory only, per owner (a session), until dropped.
 //
-// Each value costs two scans of the text (for its first and its last
-// MinFragment bytes) whatever its length, and as many again for each of its
-// URL-encoded spellings that differ.
+// A piece is found in every spelling the vault masks whole values in
+// (vault.SpellingsOf): raw, JSON and \u escapes, HTML entities, Go quoting,
+// upper and lower case, percent-encodings in both hex cases and hex, each
+// matched one encoded character at a time; and base64, a start from the
+// beginning of the value's encoding and an end at each of the three byte
+// alignments. A piece of base64 that would start inside a longer encoded
+// blob (the value not at a 3-byte boundary of it) is not found.
+//
+// Labels already in the text ("[secret...]", "[redacted...]") are left as
+// they are: no piece is looked for inside one.
+//
+// Masking is one pass over the text whatever the number of values and
+// spellings: each spelling's first and last four characters are looked up at
+// every position (a two-byte filter, then a four-byte index), and a hit is
+// extended one encoded character at a time.
 type FragmentSet struct {
 	mu     sync.RWMutex
 	owners map[string]map[string]string // owner -> value -> name
-	vals   []fragValue                  // the union of the owners' values and their spellings, longest first
+	idx    *fragIndex
 }
-
-type fragValue struct{ v, name string }
 
 // NewFragmentSet returns an empty set.
 func NewFragmentSet() *FragmentSet {
@@ -64,37 +77,33 @@ func (f *FragmentSet) Drop(owner string) {
 	if _, ok := f.owners[owner]; !ok {
 		return
 	}
-	for v := range f.owners[owner] {
-		delete(f.owners[owner], v)
-	}
 	delete(f.owners, owner)
 	f.rebuildLocked()
 }
 
 func (f *FragmentSet) rebuildLocked() {
-	seen := map[string]int{}
-	var vals []fragValue
+	names := map[string]string{}
 	for _, o := range f.owners {
 		for v, name := range o {
-			for _, s := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
-				if i, ok := seen[s]; ok {
-					if vals[i].name == "" {
-						vals[i].name = name
-					}
-					continue
-				}
-				seen[s] = len(vals)
-				vals = append(vals, fragValue{s, name})
+			if old, ok := names[v]; !ok || old == "" {
+				names[v] = name
 			}
 		}
 	}
-	sort.Slice(vals, func(i, j int) bool {
-		if len(vals[i].v) != len(vals[j].v) {
-			return len(vals[i].v) > len(vals[j].v)
-		}
-		return vals[i].v < vals[j].v
-	})
-	f.vals = vals
+	if len(names) == 0 {
+		f.idx = nil
+		return
+	}
+	ix := &fragIndex{byKey: map[uint32][]int{}}
+	vals := make([]string, 0, len(names))
+	for v := range names {
+		vals = append(vals, v)
+	}
+	sort.Strings(vals)
+	for _, v := range vals {
+		ix.addValue(v, names[v])
+	}
+	f.idx = ix
 }
 
 // Empty reports whether no value is remembered.
@@ -104,7 +113,7 @@ func (f *FragmentSet) Empty() bool {
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return len(f.vals) == 0
+	return f.idx == nil
 }
 
 // Contains reports whether s holds a piece of a remembered value.
@@ -113,26 +122,38 @@ func (f *FragmentSet) Contains(s string) bool {
 		return false
 	}
 	f.mu.RLock()
-	defer f.mu.RUnlock()
-	for _, v := range f.vals {
-		if len(fragmentRanges(s, v, nil)) > 0 {
-			return true
-		}
-	}
-	return false
+	ix := f.idx
+	f.mu.RUnlock()
+	return ix != nil && len(outsideLabels(s, ix.ranges(s), false)) > 0
 }
 
-// Mask replaces every piece of a remembered value in s with "[secret]".
-func (f *FragmentSet) Mask(s string) string {
+// Mask replaces every piece of a remembered value in s with its label.
+func (f *FragmentSet) Mask(s string) string { return f.mask(s, false) }
+
+// MaskCut is MaskBytes for text cut short just before an ellipsis (see MaskTail of the vault's
+// maskers): a label cut short at its end is left as it is too.
+func (f *FragmentSet) MaskCut(b []byte) []byte {
+	if f.Empty() || len(b) < MinFragment {
+		return b
+	}
+	s := string(b)
+	if out := f.mask(s, true); out != s {
+		return []byte(out)
+	}
+	return b
+}
+
+func (f *FragmentSet) mask(s string, cut bool) string {
 	if f == nil || len(s) < MinFragment {
 		return s
 	}
 	f.mu.RLock()
-	var rs []fragRange
-	for _, v := range f.vals {
-		rs = fragmentRanges(s, v, rs)
-	}
+	ix := f.idx
 	f.mu.RUnlock()
+	if ix == nil {
+		return s
+	}
+	rs := outsideLabels(s, ix.ranges(s), cut)
 	if len(rs) == 0 {
 		return s
 	}
@@ -149,7 +170,7 @@ func (f *FragmentSet) Mask(s string) string {
 	for i := 0; i < len(rs); {
 		first := rs[i]
 		start, end := first.start, first.end
-		for i++; i < len(rs) && rs[i].start <= end; i++ {
+		for i++; i < len(rs) && rs[i].start < end; i++ {
 			end = max(end, rs[i].end)
 		}
 		if start < at {
@@ -195,49 +216,263 @@ func (r fragRange) label() string {
 	return "[secret:…" + r.name + "]"
 }
 
-// fragmentRanges appends the byte ranges of s that are a start or an end of
-// fv's value, MinFragment characters or longer, each as long as it goes.
-func fragmentRanges(s string, fv fragValue, out []fragRange) []fragRange {
-	v := fv.v
-	head, tail := runeHead(v, MinFragment), runeTail(v, MinFragment)
-	if head == "" || tail == "" {
-		return out
+// Pattern kinds.
+const (
+	unitStart = iota // the first characters of a per-character spelling
+	unitEnd          // the last characters of one
+	b64Start         // the start of the base64 of a text
+	b64End           // the end of the base64 of a text's tail at one alignment
+)
+
+// fragPattern is one string looked up in the text, and how a hit extends.
+type fragPattern struct {
+	pat   string
+	kind  int
+	name  string
+	units []string // unitStart, unitEnd: the spelling, one entry per character
+	enc   string   // b64Start, b64End: the whole encoding (no padding)
+	full  bool     // b64End: enc encodes the whole text
+	need  int      // b64Start: how many encoded characters make a piece long enough
+}
+
+// fragIndex finds the patterns of every value in one pass.
+type fragIndex struct {
+	pats   []fragPattern
+	filter [1 << 16 / 64]uint64 // first two bytes of some pattern
+	byKey  map[uint32][]int     // first four bytes -> patterns
+}
+
+func (ix *fragIndex) add(p fragPattern) {
+	if len(p.pat) < 4 {
+		return
 	}
-	// Starts: where the first characters are, as far as the value goes on.
-	for i := 0; ; {
-		j := strings.Index(s[i:], head)
-		if j < 0 {
-			break
+	k2 := uint32(p.pat[0])<<8 | uint32(p.pat[1])
+	ix.filter[k2/64] |= 1 << (k2 % 64)
+	k4 := binary.BigEndian.Uint32([]byte(p.pat[:4]))
+	ix.byKey[k4] = append(ix.byKey[k4], len(ix.pats))
+	ix.pats = append(ix.pats, p)
+}
+
+func (ix *fragIndex) addValue(v, name string) {
+	sp := vault.SpellingsOf(v)
+	for _, units := range sp.Units {
+		n := len(units)
+		if n < MinFragment {
+			continue
 		}
-		at := i + j
-		k := len(head)
-		for at+k < len(s) && k < len(v) && s[at+k] == v[k] {
-			k++
-		}
-		for k < len(v) && k > len(head) && !utf8.RuneStart(v[k]) {
-			k-- // end on a whole character of the value
-		}
-		out = append(out, fragRange{start: at, end: at + k, name: fv.name, whole: k == len(v), top: true})
-		i = at + 1
+		ix.add(fragPattern{pat: strings.Join(units[:MinFragment], ""), kind: unitStart, name: name, units: units})
+		ix.add(fragPattern{pat: strings.Join(units[n-MinFragment:], ""), kind: unitEnd, name: name, units: units})
 	}
-	// Ends: where the last characters are, as far back as the value goes.
-	for i := 0; ; {
-		j := strings.Index(s[i:], tail)
-		if j < 0 {
-			break
+	for _, t := range sp.Texts {
+		headBytes := len(runeHead(t, MinFragment))
+		tailBytes := len(runeTail(t, MinFragment))
+		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			e := enc.EncodeToString([]byte(t))
+			// A start: at least the characters that carry the first
+			// MinFragment characters' bits but the last partial one.
+			ix.add(fragPattern{pat: e[:min(4, len(e))], kind: b64Start, name: name, enc: e, need: max(4, (headBytes*8-1)/6)})
+			// An end: the tails whose length leaves the same remainder
+			// mod 3 share the encoding of the text from that alignment on.
+			for start := 0; start < 3 && start < len(t); start++ {
+				suffix := t[start:]
+				te := enc.EncodeToString([]byte(suffix))
+				k := tailBytes
+				for (len(suffix)-k)%3 != 0 {
+					k++
+				}
+				if k > len(suffix) {
+					continue
+				}
+				l := (k*4 + 2) / 3
+				ix.add(fragPattern{pat: te[len(te)-l:], kind: b64End, name: name, enc: te, full: start == 0})
+			}
 		}
-		end := i + j + len(tail)
-		k := len(tail)
-		for end-k-1 >= 0 && k < len(v) && s[end-k-1] == v[len(v)-k-1] {
-			k++
+	}
+}
+
+// ranges returns the pieces of values in s.
+func (ix *fragIndex) ranges(s string) []fragRange {
+	var out []fragRange
+	for i := 0; i+4 <= len(s); i++ {
+		k2 := uint32(s[i])<<8 | uint32(s[i+1])
+		if ix.filter[k2/64]&(1<<(k2%64)) == 0 {
+			continue
 		}
-		for k < len(v) && k > len(tail) && !utf8.RuneStart(v[len(v)-k]) {
-			k--
+		for _, pi := range ix.byKey[binary.BigEndian.Uint32([]byte(s[i:i+4]))] {
+			p := &ix.pats[pi]
+			if !strings.HasPrefix(s[i:], p.pat) {
+				continue
+			}
+			if r, ok := p.extend(s, i); ok {
+				out = append(out, r)
+			}
 		}
-		out = append(out, fragRange{start: end - k, end: end, name: fv.name, whole: k == len(v)})
-		i = end - len(tail) + 1
 	}
 	return out
+}
+
+func isB64(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_'
+}
+
+// extend grows a hit of p at i as far as the value goes.
+func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
+	switch p.kind {
+	case unitStart:
+		pos, k := i+len(p.pat), MinFragment
+		for k < len(p.units) && strings.HasPrefix(s[pos:], p.units[k]) {
+			pos += len(p.units[k])
+			k++
+		}
+		return fragRange{start: i, end: pos, name: p.name, whole: k == len(p.units), top: true}, true
+	case unitEnd:
+		st, end, k := i, i+len(p.pat), MinFragment
+		n := len(p.units)
+		for k < n && strings.HasSuffix(s[:st], p.units[n-k-1]) {
+			st -= len(p.units[n-k-1])
+			k++
+		}
+		return fragRange{start: st, end: end, name: p.name, whole: k == n}, true
+	case b64Start:
+		pos, j := i+len(p.pat), len(p.pat)
+		for pos < len(s) && j < len(p.enc) && s[pos] == p.enc[j] {
+			pos++
+			j++
+		}
+		if j < p.need {
+			return fragRange{}, false
+		}
+		whole := j == len(p.enc)
+		// The last character of a shorter text's encoding mixes in padding bits.
+		if !whole && pos+1 < len(s) && isB64(s[pos]) && s[pos+1] == '=' {
+			pos++
+		}
+		for n := 0; n < 2 && pos < len(s) && s[pos] == '='; n++ {
+			pos++
+		}
+		return fragRange{start: i, end: pos, name: p.name, whole: whole, top: true}, true
+	case b64End:
+		st, end, covered := i, i+len(p.pat), len(p.pat)
+		for n := 0; n < 2 && end < len(s) && s[end] == '='; n++ {
+			end++
+		}
+		for st >= 4 && covered+4 <= len(p.enc) && s[st-4:st] == p.enc[len(p.enc)-covered-4:len(p.enc)-covered] {
+			st -= 4
+			covered += 4
+		}
+		return fragRange{start: st, end: end, name: p.name, whole: p.full && covered == len(p.enc)}, true
+	}
+	return fragRange{}, false
+}
+
+// outsideLabels drops the parts of rs that fall inside a label already in s, so a label is
+// never cut up. Only the labels the maskers write count ("[secret]", "[secret:NAME]",
+// "[secret:NAME…]", "[secret:…NAME]", "[redacted]", NAME a canonical secret name), and the
+// same cut short at the end of s when cut is set (a clipped line is masked up to its ellipsis,
+// which may be a label's own): text a page shaped like a label around other characters is
+// masked as usual.
+func outsideLabels(s string, rs []fragRange, cut bool) []fragRange {
+	if len(rs) == 0 {
+		return rs
+	}
+	var spans [][2]int
+	for _, open := range []string{"[secret", "[redacted"} {
+		for i := 0; ; {
+			j := strings.Index(s[i:], open)
+			if j < 0 {
+				break
+			}
+			a := i + j
+			if e, ok := labelAt(s, a); ok && (cut || e < len(s) || strings.HasSuffix(s, "]")) {
+				spans = append(spans, [2]int{a, e})
+				i = e
+				continue
+			}
+			i = a + len(open)
+		}
+	}
+	if len(spans) == 0 {
+		return rs
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	var out []fragRange
+	for _, r := range rs {
+		parts := []fragRange{r}
+		for _, sp := range spans {
+			var next []fragRange
+			for _, p := range parts {
+				if sp[1] <= p.start || sp[0] >= p.end {
+					next = append(next, p)
+					continue
+				}
+				if p.start < sp[0] {
+					q := p
+					q.end, q.whole = sp[0], false
+					next = append(next, q)
+				}
+				if sp[1] < p.end {
+					q := p
+					q.start, q.whole = sp[1], false
+					next = append(next, q)
+				}
+			}
+			parts = next
+		}
+		out = append(out, parts...)
+	}
+	return out
+}
+
+// labelAt returns the end of the label that starts at s[a:] (see outsideLabels).
+func labelAt(s string, a int) (int, bool) {
+	rest := s[a:]
+	if strings.HasPrefix(rest, "[redacted") {
+		const l = "[redacted]"
+		if strings.HasPrefix(rest, l) {
+			return a + len(l), true
+		}
+		return len(s), strings.HasPrefix(l, rest)
+	}
+	i := len("[secret")
+	if i == len(rest) {
+		return len(s), true
+	}
+	if rest[i] == ']' {
+		return a + i + 1, true
+	}
+	if rest[i] != ':' {
+		return 0, false
+	}
+	i++
+	const ell = "…"
+	lead := false
+	if strings.HasPrefix(rest[i:], ell) {
+		lead, i = true, i+len(ell)
+	} else if strings.HasPrefix(ell, rest[i:]) {
+		return len(s), true // cut inside the ellipsis
+	}
+	n := i
+	for n < len(rest) && n-i < 64 && (rest[n] >= 'A' && rest[n] <= 'Z' || n > i && (rest[n] >= '0' && rest[n] <= '9' || rest[n] == '_')) {
+		n++
+	}
+	if n == len(rest) {
+		return len(s), true // cut inside the name (or before it)
+	}
+	if n-i < 2 {
+		return 0, false
+	}
+	if !lead && strings.HasPrefix(rest[n:], ell) {
+		n += len(ell)
+	} else if !lead && strings.HasPrefix(ell, rest[n:]) {
+		return len(s), true
+	}
+	if n == len(rest) {
+		return len(s), true
+	}
+	if rest[n] != ']' {
+		return 0, false
+	}
+	return a + n + 1, true
 }
 
 // runeHead returns the first n characters of v ("" when it has fewer).

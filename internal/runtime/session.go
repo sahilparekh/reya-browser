@@ -55,7 +55,8 @@ type Session struct {
 	routeHold atomic.Bool
 	// armMu orders the last check of the marks before a secret's first character (armed) with
 	// the route guard's answer to a request and the evaluate guard: each sees what the other did.
-	armMu sync.Mutex
+	armMu  sync.Mutex
+	armGen uint64
 	// tops are the top-level sites (scheme://site) seen in the session: a frame of a cleaned site
 	// under one of them stores under a key partitioned by it (see cleanSites).
 	topsMu sync.Mutex

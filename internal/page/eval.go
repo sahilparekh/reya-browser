@@ -55,9 +55,9 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 				return err
 			}
 		}
-		// key names, in the value a wrapped call returns, the origin of
-		// the document it ran in; ran is that origin ("" until known).
-		key := "o" + worlds.RandomName()
+		// ran is the origin of the document the script ran in, once it
+		// has run there and that document is still the frame's own ("":
+		// not known, and every open site is marked).
 		ran := ""
 		defer func() {
 			if o.RanIn != nil {
@@ -82,12 +82,16 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 		timeout := o.timeout(defaultEvalTimeout)
 		ectx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		sess := p.s
 		if world == "main" {
 			ectx = cdp.WithGrant(ectx, cdp.GrantMainWorld, "eval tool, world=main")
 			r.AddNotice("main_world_used", "the script ran in the page's own world, where the page can observe it", nil)
 		}
-		var run func(context.Context) (jsonv2.Value, error)
+		// The script runs unwrapped in one execution context, chosen first
+		// and pinned: the target element's (by its handle in that world) or
+		// the frame's world's (by its id). Nothing of ours shares its scope,
+		// it is never retried in a document that replaced that one, and the
+		// origin is read from that same context by a call of its own.
+		var pin evalPin
 		if strings.TrimSpace(o.Target) != "" {
 			sp, serr := o.spec()
 			if serr != nil {
@@ -98,43 +102,46 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 				return herr
 			}
 			p.noteHandle(r, h)
-			sess = h.sess
-			obj := h.obj
+			pin = evalPin{sess: h.sess, frame: cdproto.FrameID(h.key.FrameID), obj: h.obj}
 			if world == "main" {
 				res, rerr := cdproto.Call(ectx, h.sess, dom.ResolveNode, dom.ResolveNodeParams{
 					BackendNodeID: cdproto.BackendNodeID(h.key.Backend), ObjectGroup: p.group})
 				if rerr != nil {
 					return rerr
 				}
-				obj = res.Object.ObjectID
-			}
-			run = func(c context.Context) (jsonv2.Value, error) {
-				v, err := p.evalOn(c, h.sess, obj, expr, key)
-				v, ran = unwrapOrigin(v, key)
-				return v, err
-			}
-		} else if world == "main" {
-			run = func(c context.Context) (jsonv2.Value, error) {
-				var out jsonv2.Value
-				err := p.o.Worlds.CallMainWorld(c, p.s, "", evalMain, []any{expr, key}, &out)
-				out, ran = unwrapOrigin(out, key)
-				return out, err
+				pin.obj = res.Object.ObjectID
 			}
 		} else {
-			run = func(c context.Context) (jsonv2.Value, error) {
-				res, err := p.o.Worlds.Evaluate(c, p.s, "", expr, worlds.CallOptions{AwaitPromise: true, ReturnByValue: true})
-				// The expression is evaluated as it is: the document it
-				// ran in is read right after, from our own world.
-				var o string
-				if rerr := p.o.Worlds.CallValue(c, p.s, "", `function(){return location.origin}`, nil, &o); rerr == nil {
-					ran = o
+			pin = evalPin{sess: p.s}
+		}
+		doc, derr := p.docKey(ectx, pin.sess, pin.frame)
+		if derr != nil {
+			return evalErr(derr, world == "isolated")
+		}
+		if pin.obj == "" {
+			if world == "main" {
+				id, ok, cerr := p.mainContext(ectx, pin.sess, doc)
+				if cerr != nil {
+					return evalErr(cerr, false)
 				}
-				if err != nil || res == nil {
-					return nil, err
+				if !ok {
+					return action.EvalError("the page's own world could not be told apart from another document's, so the script was not run", false)
 				}
-				return res.Value, nil
+				pin.ctxID = id
+			} else {
+				w, werr := p.o.Worlds.Isolated(ectx, pin.sess, pin.frame)
+				if werr != nil {
+					return evalErr(werr, true)
+				}
+				pin.ctxID = w.ContextID
 			}
 		}
+		origin, oerr := pin.origin(ectx, p)
+		if oerr != nil {
+			return evalGone(oerr, world == "isolated")
+		}
+		sess := pin.sess
+		run := func(c context.Context) (jsonv2.Value, error) { return pin.run(c, p, expr) }
 		val, err, stopped := p.runScript(ectx, sess, run)
 		if stopped {
 			if ctx.Err() != nil {
@@ -143,7 +150,13 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 			return action.EvalTimeout(timeout.Milliseconds())
 		}
 		if err != nil {
-			return evalErr(err, world == "isolated")
+			return evalGone(err, world == "isolated")
+		}
+		// The context must still be the frame's current document's: a script
+		// that ran in a document that has since gone (or been replaced) is
+		// not told by one origin.
+		if now, nerr := p.docKey(context.WithoutCancel(ectx), pin.sess, pin.frame); nerr == nil && now == doc {
+			ran = origin
 		}
 		if len(val) > maxEvalValue {
 			r.Set("value_json", string(val[:maxEvalValue]))
@@ -229,65 +242,155 @@ func (p *Page) runScript(ctx context.Context, s *cdp.Session, run func(context.C
 	}
 }
 
-// evalMain evaluates its argument in the page's own world. The value comes
-// back under the key k+"v", beside the origin of the document under k (read
-// before the script runs; a promise is awaited with the page's Promise as
-// it was then, so the script cannot change how its value is wrapped).
-const evalMain = `function(src,k){var o=location.origin,P=Promise,th=P.prototype.then,w=function(x){var r={};r[k]=o;r[k+'v']=x;return r};
-var v=(0,eval)(src);if(v instanceof P)return new P(function(res,rej){th.call(v,function(x){res(w(x))},rej)});return w(v)}`
-
-// unwrapOrigin splits a wrapped value (see evalMain) into the script's
-// value and the origin it ran in. A value that is not wrapped (the script
-// got around the wrapping) is returned as it is, with no origin.
-func unwrapOrigin(v jsonv2.Value, key string) (jsonv2.Value, string) {
-	if len(v) == 0 || v[0] != '{' {
-		return v, ""
-	}
-	var m map[string]jsonv2.Value
-	if err := unmarshal(v, &m); err != nil {
-		return v, ""
-	}
-	raw, ok := m[key]
-	if !ok {
-		return v, ""
-	}
-	var origin string
-	if err := unmarshal(raw, &origin); err != nil {
-		return v, ""
-	}
-	return m[key+"v"], origin
+// evalPin is the one execution context an eval runs in: named by its id
+// (no target) or by the target element's handle in it.
+type evalPin struct {
+	sess  *cdp.Session
+	frame cdproto.FrameID // "" for the session's main frame
+	ctxID runtime.ExecutionContextID
+	obj   runtime.RemoteObjectID
 }
 
-// evalOn calls expr on an element: a function is called with the element,
-// any other expression or statement list is evaluated with the element as
-// this and as el.
-func (p *Page) evalOn(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID, expr, key string) (jsonv2.Value, error) {
-	body := "var el=this;var f=(" + expr + "\n);return typeof f==='function'?f.call(el,el):f"
-	if looksLikeStatements(expr) {
-		// In a function of its own, so the statements may declare el too.
-		body = "var el=this;return (function(){" + expr + "\n}).call(el)"
-	}
-	// As evalMain: the value is wrapped with the origin of the document.
-	decl := "function(){var o=location.origin,P=Promise,th=P.prototype.then,k=" + strconv.Quote(key) +
-		",w=function(x){var r={};r[k]=o;r[k+'v']=x;return r};var v=(function(){" + body + "\n}).call(this);" +
-		"if(v instanceof P)return new P(function(res,rej){th.call(v,function(x){res(w(x))},rej)});return w(v)}"
+// origin reads location.origin in the pinned context, by a call of its own
+// (location cannot be redefined by a page).
+func (pin evalPin) origin(ctx context.Context, p *Page) (string, error) {
 	t := true
-	res, err := cdproto.Call(ctx, s, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: decl, ObjectID: obj,
-		AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})
-	if err != nil {
-		return nil, err
+	var res *runtime.RemoteObject
+	var ex *runtime.ExceptionDetails
+	if pin.obj != "" {
+		r, err := cdproto.Call(ctx, pin.sess, runtime.CallFunctionOn, runtime.CallFunctionOnParams{
+			FunctionDeclaration: "function(){return location.origin}", ObjectID: pin.obj, ReturnByValue: &t, ObjectGroup: p.group})
+		if err != nil {
+			return "", err
+		}
+		res, ex = r.Result, r.ExceptionDetails
+	} else {
+		r, err := cdproto.Call(ctx, pin.sess, runtime.Evaluate, runtime.EvaluateParams{
+			Expression: "location.origin", ContextID: pin.ctxID, ReturnByValue: &t, ObjectGroup: p.group})
+		if err != nil {
+			return "", err
+		}
+		res, ex = r.Result, r.ExceptionDetails
 	}
-	if res.ExceptionDetails != nil {
-		msg := res.ExceptionDetails.Text
-		if e := res.ExceptionDetails.Exception; e != nil && e.Description != "" {
+	var o string
+	if ex != nil || res == nil || unmarshal(res.Value, &o) != nil {
+		return "", errors.New("the document's origin could not be read")
+	}
+	return o, nil
+}
+
+// run runs the agent's script, as it is, in the pinned context, with the
+// protocol's own wait for a promise. With a target, a function is called
+// with the element as this and as its argument; an expression or a
+// statement list sees the element as this and as el, and nothing else.
+func (pin evalPin) run(ctx context.Context, p *Page, expr string) (jsonv2.Value, error) {
+	t := true
+	var res *runtime.RemoteObject
+	var ex *runtime.ExceptionDetails
+	if pin.obj != "" {
+		decl := expr
+		switch {
+		case reFunction.MatchString(expr):
+		case looksLikeStatements(expr):
+			// In a block, so the statements may declare el themselves.
+			decl = "function(el){{" + expr + "\n}}"
+		default:
+			decl = "function(el){return (" + expr + "\n)}"
+		}
+		r, err := cdproto.Call(ctx, pin.sess, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: decl, ObjectID: pin.obj,
+			Arguments: []*runtime.CallArgument{{ObjectID: pin.obj}}, AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})
+		if err != nil {
+			return nil, err
+		}
+		res, ex = r.Result, r.ExceptionDetails
+	} else {
+		r, err := cdproto.Call(ctx, pin.sess, runtime.Evaluate, runtime.EvaluateParams{Expression: expr, ContextID: pin.ctxID,
+			AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})
+		if err != nil {
+			return nil, err
+		}
+		res, ex = r.Result, r.ExceptionDetails
+	}
+	if ex != nil {
+		msg := ex.Text
+		if e := ex.Exception; e != nil && e.Description != "" {
 			msg = e.Description
 		}
 		return nil, &worlds.ExceptionError{Text: msg}
 	}
-	if res.Result == nil {
+	if res == nil {
 		return nil, nil
 	}
-	return res.Result.Value, nil
+	return res.Value, nil
+}
+
+// docKey identifies the frame's current document (its node's backend id),
+// read from our isolated world.
+func (p *Page) docKey(ctx context.Context, s *cdp.Session, frame cdproto.FrameID) (cdproto.BackendNodeID, error) {
+	d, err := p.o.Worlds.Call(ctx, s, frame, "function(){return document}", nil, worlds.CallOptions{ObjectGroup: p.group})
+	if err != nil {
+		return 0, err
+	}
+	if d == nil || d.ObjectID == "" {
+		return 0, errors.New("the document could not be read")
+	}
+	n, err := cdproto.Call(ctx, s, dom.DescribeNode, dom.DescribeNodeParams{ObjectID: d.ObjectID})
+	if err != nil {
+		return 0, err
+	}
+	if n.Node == nil {
+		return 0, errors.New("the document could not be read")
+	}
+	return n.Node.BackendNodeID, nil
+}
+
+// mainContext returns the id of the page's own world in the document doc:
+// the context its document object lives in. ok is false when the id cannot
+// be read from the handle.
+func (p *Page) mainContext(ctx context.Context, s *cdp.Session, doc cdproto.BackendNodeID) (runtime.ExecutionContextID, bool, error) {
+	res, err := cdproto.Call(ctx, s, dom.ResolveNode, dom.ResolveNodeParams{BackendNodeID: doc, ObjectGroup: p.group})
+	if err != nil {
+		return 0, false, err
+	}
+	if res.Object == nil {
+		return 0, false, nil
+	}
+	id, ok := contextOfObject(res.Object.ObjectID)
+	return id, ok, nil
+}
+
+// contextOfObject reads the execution context id a remote object id names:
+// "ISOLATE.CONTEXT.ID" (current V8) or {"injectedScriptId":CONTEXT,...}.
+func contextOfObject(id runtime.RemoteObjectID) (runtime.ExecutionContextID, bool) {
+	s := string(id)
+	if strings.HasPrefix(s, "{") {
+		var o struct {
+			InjectedScriptID int64 `json:"injectedScriptId"`
+		}
+		if unmarshal([]byte(s), &o) != nil || o.InjectedScriptID <= 0 {
+			return 0, false
+		}
+		return runtime.ExecutionContextID(o.InjectedScriptID), true
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return runtime.ExecutionContextID(n), true
+}
+
+// evalGone is evalErr, with a context that went away (the document navigated
+// before or while the script ran) said as such.
+func evalGone(err error, isolated bool) error {
+	var pe *cdp.ProtocolError
+	if errors.As(err, &pe) && strings.Contains(strings.ToLower(pe.Message), "context") {
+		return action.EvalError("the page navigated before the script finished; it was not run again in the new page", isolated)
+	}
+	return evalErr(err, isolated)
 }
 
 // looksLikeStatements reports whether expr is a statement list with a

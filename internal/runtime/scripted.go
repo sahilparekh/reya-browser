@@ -95,7 +95,9 @@ type marksSite struct {
 
 // parseMarks reads a stored marks document. No file (nil) is no marks; anything else that is not
 // a marks document of this version (empty, null, other JSON, wrong types, a key that is not a
-// site) is an error, never read as "nothing marked".
+// site, more storage keys for a site than a session keeps: maxKeys) is an error, never read as
+// "nothing marked" and never cut short (a cut list would leave partitions unwiped unseen); the
+// session then refuses to start until the operator replaces the file (profile unmark).
 func parseMarks(data []byte) (marksDoc, error) {
 	if data == nil {
 		return marksDoc{Version: 1, Sites: map[string]marksSite{}}, nil
@@ -124,6 +126,9 @@ func parseMarks(data []byte) (marksDoc, error) {
 				return bad(fmt.Sprintf("%q is not an origin of %s", o, site))
 			}
 		}
+		if len(e.Keys) > maxKeys {
+			return bad(fmt.Sprintf("%s has %d storage keys, more than the %d a session keeps", site, len(e.Keys), maxKeys))
+		}
 		for _, k := range e.Keys {
 			if !validKey(site, k) {
 				return bad(fmt.Sprintf("%q is not a storage key of %s", k, site))
@@ -150,6 +155,9 @@ func (t *taintSet) load(d marksDoc) {
 		}
 		t.sites[s] = true
 		for _, k := range e.Keys {
+			if len(t.keys[s]) >= maxKeys {
+				break // parseMarks refuses such a document; this only bounds a document built elsewhere
+			}
 			if t.keys[s] == nil {
 				t.keys[s] = map[string]bool{}
 			}

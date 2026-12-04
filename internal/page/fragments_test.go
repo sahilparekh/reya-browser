@@ -93,3 +93,36 @@ func TestFragmentSetLabels(t *testing.T) {
 		}
 	}
 }
+
+// Labels the maskers wrote are left whole, even when a value starts or ends like them; text a
+// page shaped like a label around a piece of the value is masked as usual; a label cut short
+// at the end of a clipped line is left as it is in the clipped pass only.
+func TestFragmentSetLabelsLeftWhole(t *testing.T) {
+	f := NewFragmentSet()
+	f.Add("s1", "PW", "secret:TOKEN-77x")
+	f.Add("s1", "AB", "redacted]-Zq9")
+	for _, in := range []string{
+		"a [secret:TOKEN] b", "a [secret:TOKEN…] b", "a [secret:…TOKEN] b", "a [secret] b",
+		"[secret:TOKEN]", "x=[redacted]", "x=[redacted]; y=[secret:PW…]",
+	} {
+		if got := f.Mask(in); got != in {
+			t.Errorf("Mask(%q) = %q", in, got)
+		}
+	}
+	for _, in := range []string{
+		"[secret:TOKEN-77]", // not a name: shaped by a page
+		"[secret secret:TOKEN-7]",
+		"[secret:TOKEN-77",
+		"[redacted]-Zq",
+	} {
+		if got := f.Mask(in); got == in {
+			t.Errorf("Mask(%q) left it as it is", in)
+		}
+	}
+	if got := string(f.MaskCut([]byte("title [secret:TOKEN"))); got != "title [secret:TOKEN" {
+		t.Errorf("MaskCut cut a label: %q", got)
+	}
+	if got := f.Mask("title [secret:TOKEN"); got == "title [secret:TOKEN" {
+		t.Errorf("Mask left a start shaped like a cut label: %q", got)
+	}
+}
