@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Scroll</title>
+<style>body{font:15px sans-serif;margin:16px} .item{height:60px} #box{height:200px;overflow:auto;border:1px solid #888} #box div{height:50px}</style>
+</head>
+<body>
+<h1>Long page</h1>
+<div id="box" role="region" aria-label="Inner list" tabindex="0"></div>
+<div id="list"></div>
+<button id="end">End button</button>
+<script>
+var l = document.getElementById('list');
+for (var i = 1; i <= 60; i++) { var d = document.createElement('div'); d.className = 'item'; d.innerHTML = '<a href="#i' + i + '">Item ' + i + '</a>'; l.appendChild(d); }
+var b = document.getElementById('box');
+for (var j = 1; j <= 20; j++) { var e = document.createElement('div'); e.textContent = 'Row ' + j; b.appendChild(e); }
+</script>
+</body>
+</html>

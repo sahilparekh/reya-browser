@@ -1,0 +1,686 @@
+package page
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/page"
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/reya-ai/reya-browser/internal/snapshot"
+)
+
+// FillOptions are the parameters of Fill.
+type FillOptions struct {
+	Common
+	Locator
+	// Text replaces the field's text (or is added to it with Append).
+	Text string
+	// Append keeps the current text and adds Text at the end.
+	Append bool
+	// Slowly types one key at a time, for fields that react to each key.
+	Slowly bool
+	// Submit presses Enter after typing.
+	Submit bool
+	// Force skips the stability and hit tests.
+	Force bool
+}
+
+// SelectOptions are the parameters of Select.
+type SelectOptions struct {
+	Common
+	Locator
+	// Values are option values or labels; several only for a multiple select.
+	Values []string
+}
+
+// CheckOptions are the parameters of Check.
+type CheckOptions struct {
+	Common
+	Locator
+	// Checked is the wanted state (default true).
+	Checked *bool
+	Force   bool
+}
+
+// field is what jsField reports.
+type field struct {
+	Kind      string `json:"kind"`
+	Tag       string `json:"tag"`
+	Type      string `json:"type"`
+	Role      string `json:"role"`
+	Readonly  bool   `json:"readonly"`
+	Multiple  bool   `json:"multiple"`
+	MaxLength int    `json:"maxlength"`
+	OTP       bool   `json:"otp"`
+}
+
+func (f field) textual() bool {
+	switch f.Kind {
+	case "text", "textarea", "contenteditable", "ariatext":
+		return true
+	}
+	return false
+}
+
+type focusState struct {
+	Inside   bool   `json:"inside"`
+	Editable bool   `json:"editable"`
+	Desc     string `json:"desc"`
+	Self     bool   `json:"self"`
+}
+
+// Fill types text into a text field, replacing what it holds, and checks
+// that the field shows it. A native select takes the text as an option, a
+// checkbox takes true or false.
+func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
+	return p.job(ctx, "fill", o.Common, func(ctx context.Context, r *action.Result) error {
+		sp, err := o.spec()
+		if err != nil {
+			return err
+		}
+		timeout := o.timeout(defaultActionTimeout)
+		h, err := p.resolveWait(ctx, sp, timeout)
+		if err != nil {
+			return err
+		}
+		p.noteHandle(r, h)
+		var f field
+		if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil {
+			return err
+		}
+		switch f.Kind {
+		case "checkbox", "radio", "ariacheck", "ariaradio":
+			want, ok := parseBool(o.Text)
+			if !ok {
+				return action.InvalidArgs("fill", "text", "must be true or false for "+h.desc(), "true or false, or use check")
+			}
+			return p.setChecked(ctx, r, h, f, want, o.Common, o.Force)
+		case "file":
+			return action.New(action.CodeNotEditable, h.desc()+" is a file input; it takes files, not text. Nothing was typed.",
+				"Upload a file to it instead of filling it.")
+		case "custom-select":
+			return action.NotASelect(h.desc(), h.label(), f.Role)
+		}
+		sp = spec{raw: h.label(), kind: kindRef, ref: h.ref, nth: -1}
+		if f.Kind == "select" || f.Kind == "direct" {
+			rd, err := p.actionable(ctx, sp, actOpts{timeout: timeout, enabled: true})
+			if err != nil {
+				return err
+			}
+			if f.Kind == "select" {
+				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text})
+			}
+			return p.fillDirect(ctx, r, rd.h, f, o.Text)
+		}
+		rd, err := p.actionable(ctx, sp, actOpts{timeout: timeout, hit: true, enabled: true, force: o.Force})
+		if err != nil {
+			return err
+		}
+		h = rd.h
+		if f.Readonly {
+			return action.New(action.CodeNotEditable, h.desc()+" is read-only. Nothing was typed.",
+				"It may be filled by another control, such as a date picker; look for one next to it.")
+		}
+		return p.typeInto(ctx, r, rd, f, o)
+	})
+}
+
+func parseBool(s string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "on", "yes", "1", "checked":
+		return true, true
+	case "false", "off", "no", "0", "unchecked":
+		return false, true
+	}
+	return false, false
+}
+
+func directFormat(t string) string {
+	switch t {
+	case "date":
+		return "Use the format YYYY-MM-DD."
+	case "datetime-local":
+		return "Use the format YYYY-MM-DDTHH:MM."
+	case "month":
+		return "Use the format YYYY-MM."
+	case "week":
+		return "Use the format YYYY-Www, such as 2026-W05."
+	case "time":
+		return "Use the format HH:MM (24-hour)."
+	case "color":
+		return "Use a lowercase hex color such as #3366ff."
+	case "range":
+		return "Use a number within the slider's range and step."
+	}
+	return "Check the field's format."
+}
+
+// typeInto focuses a text field (or the text field inside a wrapper),
+// clears it, types the text and verifies it.
+func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f field, o FillOptions) error {
+	h := rd.h
+	segs := []Segment{{Text: o.Text}}
+	origins, chainOK := p.origins(ctx, h)
+	if p.o.TextTransform != nil {
+		fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins}
+		var err error
+		if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
+			return err
+		}
+	}
+	secret := false
+	for _, s := range segs {
+		secret = secret || s.Secret
+	}
+	if secret {
+		if !chainOK {
+			return action.SecretRefused("the frame the field is in could not be traced to the page")
+		}
+		for _, s := range segs {
+			if s.Secret {
+				p.rememberSecret(s.Text, s.Name)
+			}
+		}
+		p.mu.Lock()
+		p.secrets[h.key] = true
+		p.mu.Unlock()
+	}
+	// Focus with a trusted click, as a person would; then make sure the
+	// focus is in a text field that is (or is inside) the element.
+	if rd.quad != (input.Quad{}) {
+		if err := p.drv.Click(ctx, p.s, input.Target{Quad: rd.quad, Point: rd.point}, input.ClickOpts{Button: input.Left, Count: 1}); err != nil {
+			return err
+		}
+	}
+	wrapper := false
+	fs, err := p.focusState(ctx, h)
+	if err != nil {
+		return err
+	}
+	if !fs.Inside || !fs.Editable {
+		if f.textual() {
+			_, _ = cdproto.Call(ctx, h.sess, dom.Focus, dom.FocusParams{BackendNodeID: cdproto.BackendNodeID(h.key.Backend)})
+		} else {
+			var ok bool
+			_ = p.callOn(ctx, h.sess, h.obj, jsFocusEditableIn, nil, &ok)
+		}
+		if fs, err = p.focusState(ctx, h); err != nil {
+			return err
+		}
+		if !fs.Inside || !fs.Editable {
+			return action.NotEditable(h.desc(), fs.Desc)
+		}
+	}
+	wrapper = !fs.Self
+	read := func() (string, error) { return p.fieldValue(ctx, h, wrapper) }
+
+	prefix := ""
+	if o.Append {
+		if prefix, err = read(); err != nil {
+			return err
+		}
+		if err := p.caretToEnd(ctx, f); err != nil {
+			return err
+		}
+	} else if err := p.clearField(ctx, r, h, wrapper, read); err != nil {
+		return err
+	}
+	// Anything that held or will hold a secret is never echoed and is
+	// verified without reading the value back.
+	sensitive := secret || f.Type == "password" || p.secretField(h.key) || p.hasSecret(prefix)
+
+	perKey := o.Slowly || f.MaxLength == 1 || f.OTP
+	nl := "space"
+	switch f.Kind {
+	case "textarea":
+		nl = "enter"
+	case "contenteditable", "ariatext":
+		nl = "shift-enter"
+	}
+	expect := prefix
+	for _, s := range segs {
+		parts := strings.Split(s.Text, "\n")
+		for i, part := range parts {
+			if i > 0 {
+				switch nl {
+				case "enter":
+					if err := p.pressKey(ctx, "Enter"); err != nil {
+						return err
+					}
+					expect += "\n"
+				case "shift-enter":
+					if err := p.pressKey(ctx, "Shift+Enter"); err != nil {
+						return err
+					}
+					expect += "\n"
+				default:
+					part = " " + part
+				}
+			}
+			if part == "" {
+				continue
+			}
+			if perKey && !s.Secret {
+				err = p.drv.TypeText(ctx, p.s, part)
+			} else {
+				err = p.drv.InsertText(ctx, p.s, part)
+			}
+			if err != nil {
+				return err
+			}
+			expect += part
+		}
+	}
+
+	if sensitive {
+		ok, err := p.waitValueIs(ctx, h, wrapper, expect)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
+		}
+		r.Set("value", snapshot.MaskedValue)
+		if o.Submit {
+			return p.pressKey(ctx, "Enter")
+		}
+		return nil
+	}
+	got, err := p.waitValue(ctx, read, expect)
+	if err != nil {
+		return err
+	}
+	shown := got
+	if p.hasSecret(got) {
+		shown = snapshot.MaskedValue
+	}
+	switch {
+	case got == expect || (f.Kind != "text" && foldSpace(got) == foldSpace(expect)):
+	case perKey && (f.MaxLength == 1 || f.OTP) && got != "" && strings.HasPrefix(expect, got):
+		r.AddNotice("value_split", fmt.Sprintf("the text was typed across several fields starting at %s", h.desc()), nil)
+	case f.MaxLength > 0 && len([]rune(got)) == f.MaxLength && strings.HasPrefix(expect, got):
+		return action.TypeVerifyFailed(h.desc(), shown, f.MaxLength)
+	case got != "" && alnum(got) == alnum(expect):
+		r.AddNotice("value_reformatted", fmt.Sprintf("the page reformatted the text to %q", clip(shown, 60)), map[string]any{"value": shown})
+	default:
+		return action.TypeVerifyFailed(h.desc(), shown, 0)
+	}
+	r.Set("value", shown)
+	if o.Submit {
+		return p.pressKey(ctx, "Enter")
+	}
+	return nil
+}
+
+// waitValueIs checks, in the page's isolated world and without reading the
+// value back, that the field shows expect; it retries for up to 500 ms.
+func (p *Page) waitValueIs(ctx context.Context, h *handle, wrapper bool, expect string) (bool, error) {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var ok bool
+		var err error
+		if wrapper {
+			err = p.o.Worlds.CallValue(ctx, h.sess, cdproto.FrameID(h.key.FrameID), jsFocusedValueIs, []any{expect}, &ok)
+		} else {
+			err = p.callOn(ctx, h.sess, h.obj, jsValueIs, []any{expect}, &ok)
+		}
+		if err != nil || ok || time.Now().After(deadline) {
+			return ok, err
+		}
+		if !sleep(ctx, 25*time.Millisecond) {
+			return false, nil
+		}
+	}
+}
+
+// waitValue reads the field until it shows expect (pages update fields on
+// input events, sometimes a frame later), for up to 500 ms; it returns the
+// last value read.
+func (p *Page) waitValue(ctx context.Context, read func() (string, error), expect string) (string, error) {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		got, err := read()
+		if err != nil || got == expect || time.Now().After(deadline) {
+			return got, err
+		}
+		if !sleep(ctx, 25*time.Millisecond) {
+			return got, nil
+		}
+	}
+}
+
+func foldSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func alnum(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
+}
+
+func (p *Page) focusState(ctx context.Context, h *handle) (focusState, error) {
+	var fs focusState
+	err := p.callOn(ctx, h.sess, h.obj, jsFocusState, nil, &fs)
+	return fs, err
+}
+
+// fieldValue reads the text of the field: the element's own, or the
+// focused field's when the element is a wrapper.
+func (p *Page) fieldValue(ctx context.Context, h *handle, wrapper bool) (string, error) {
+	var v string
+	if wrapper {
+		err := p.o.Worlds.CallValue(ctx, h.sess, cdproto.FrameID(h.key.FrameID), jsFocusedValue, nil, &v)
+		return v, err
+	}
+	err := p.callOn(ctx, h.sess, h.obj, jsValue, nil, &v)
+	return v, err
+}
+
+// clearField empties a field with select-all and Backspace, as a person
+// would, then through the native value setter (with an untrusted_events
+// notice); CLEAR_FAILED otherwise.
+func (p *Page) clearField(ctx context.Context, r *action.Result, h *handle, wrapper bool, read func() (string, error)) error {
+	v, err := read()
+	if err != nil || v == "" {
+		return err
+	}
+	if err := p.pressKey(ctx, "ControlOrMeta+A"); err != nil {
+		return err
+	}
+	if err := p.pressKey(ctx, "Backspace"); err != nil {
+		return err
+	}
+	if v, err = read(); err != nil || v == "" {
+		return err
+	}
+	if !wrapper {
+		var got string
+		if err := p.callOn(ctx, h.sess, h.obj, jsSetValue, []any{""}, &got); err != nil {
+			return err
+		}
+		untrusted(r, h.desc()+" did not clear with select-all and Backspace; it was emptied by script")
+		if v, err = read(); err != nil || v == "" {
+			return err
+		}
+	}
+	if p.secretField(h.key) || p.hasSecret(v) {
+		return action.ClearFailedSecret(h.desc())
+	}
+	return action.ClearFailed(h.desc(), len([]rune(v)))
+}
+
+// caretToEnd moves the caret to the end of the focused field.
+func (p *Page) caretToEnd(ctx context.Context, f field) error {
+	mac := p.o.Platform.Mac()
+	switch {
+	case f.Kind == "text" && mac:
+		return p.pressKey(ctx, "Meta+ArrowRight")
+	case f.Kind == "text":
+		return p.pressKey(ctx, "End")
+	case mac:
+		return p.pressKey(ctx, "Meta+ArrowDown")
+	}
+	return p.pressKey(ctx, "Control+End")
+}
+
+func (p *Page) pressKey(ctx context.Context, chord string) error {
+	c, err := input.ParseChord(chord, p.o.Platform)
+	if err != nil {
+		return err
+	}
+	return p.drv.Key(ctx, p.s, c, input.KeyPress)
+}
+
+// origins lists the origins of the frame chain of a field, innermost
+// first, ending with the top-level page. ok is false when the chain could
+// not be traced (a frame missing from its tree, or a cross-site frame whose
+// owner frame is unknown); callers refuse secrets then.
+func (p *Page) origins(ctx context.Context, h *handle) (out []string, ok bool) {
+	add := func(u string) {
+		if pu, err := url.Parse(u); err == nil && pu.Host != "" {
+			o := pu.Scheme + "://" + pu.Host
+			if len(out) == 0 || out[len(out)-1] != o {
+				out = append(out, o)
+			}
+		}
+	}
+	frame := h.key.FrameID
+	if frame == "" {
+		frame = string(h.sess.TargetID())
+	}
+	s := h.sess
+	for depth := 0; depth < 32; depth++ {
+		ft, err := cdproto.Call(ctx, s, page.GetFrameTree, cdproto.Empty{})
+		if err != nil {
+			return out, false
+		}
+		chain := frameChain(ft.FrameTree, frame)
+		if chain == nil {
+			return out, false
+		}
+		for i := len(chain) - 1; i >= 0; i-- {
+			add(chain[i])
+		}
+		if s.ID() == p.s.ID() {
+			return out, true
+		}
+		// A cross-site frame: continue in the frame that holds its owner
+		// element, which may itself be a same-site child frame of the parent.
+		par := s.Parent()
+		if par == nil || p.o.Manager == nil {
+			return out, false
+		}
+		info, found := p.o.Manager.Get(s.TargetID())
+		if !found || info.ParentFrameID == "" {
+			return out, false
+		}
+		frame, s = string(info.ParentFrameID), par
+	}
+	return out, false
+}
+
+// frameChain returns the URLs from the root frame down to frame.
+func frameChain(t *page.FrameTree, frame string) []string {
+	if t == nil || t.Frame == nil {
+		return nil
+	}
+	if string(t.Frame.ID) == frame {
+		return []string{t.Frame.URL}
+	}
+	for _, c := range t.ChildFrames {
+		if sub := frameChain(c, frame); sub != nil {
+			return append([]string{t.Frame.URL}, sub...)
+		}
+	}
+	return nil
+}
+
+// Select picks options of a native <select> by value or label.
+func (p *Page) Select(ctx context.Context, o SelectOptions) *action.Result {
+	return p.job(ctx, "select", o.Common, func(ctx context.Context, r *action.Result) error {
+		sp, err := o.spec()
+		if err != nil {
+			return err
+		}
+		if len(o.Values) == 0 {
+			return action.InvalidArgs("select", "values", "is empty", `one option value or label, such as ["Canada"]`)
+		}
+		rd, err := p.actionable(ctx, sp, actOpts{timeout: o.timeout(defaultActionTimeout), enabled: true})
+		if err != nil {
+			return err
+		}
+		p.noteHandle(r, rd.h)
+		var f field
+		if err := p.callOn(ctx, rd.h.sess, rd.h.obj, jsField, nil, &f); err != nil {
+			return err
+		}
+		if f.Kind != "select" {
+			return action.NotASelect(rd.h.desc(), rd.h.label(), rd.h.role)
+		}
+		return p.selectOptions(ctx, r, rd.h, f, o.Values)
+	})
+}
+
+// Check sets a checkbox, radio or switch to the wanted state by clicking
+// it (or its label when the input itself is hidden).
+func (p *Page) Check(ctx context.Context, o CheckOptions) *action.Result {
+	want := true
+	if o.Checked != nil {
+		want = *o.Checked
+	}
+	tool := "check"
+	if !want {
+		tool = "uncheck"
+	}
+	return p.job(ctx, tool, o.Common, func(ctx context.Context, r *action.Result) error {
+		sp, err := o.spec()
+		if err != nil {
+			return err
+		}
+		h, err := p.resolveWait(ctx, sp, o.timeout(defaultActionTimeout))
+		if err != nil {
+			return err
+		}
+		p.noteHandle(r, h)
+		var f field
+		if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil {
+			return err
+		}
+		switch f.Kind {
+		case "checkbox", "radio", "ariacheck", "ariaradio":
+		default:
+			var st string
+			if err := p.callOn(ctx, h.sess, h.obj, jsChecked, nil, &st); err != nil {
+				return err
+			}
+			if st == "" {
+				return action.New(action.CodeNotCheckable, h.desc()+" is not a checkbox, radio or switch",
+					"Click it instead, or check the control it labels.")
+			}
+		}
+		return p.setChecked(ctx, r, h, f, want, o.Common, o.Force)
+	})
+}
+
+// setChecked clicks h (or its label) until it has the wanted state.
+func (p *Page) setChecked(ctx context.Context, r *action.Result, h *handle, f field, want bool, c Common, force bool) error {
+	state := func() (string, error) {
+		var st string
+		err := p.callOn(ctx, h.sess, h.obj, jsChecked, nil, &st)
+		return st, err
+	}
+	st, err := state()
+	if err != nil {
+		return err
+	}
+	if st == fmt.Sprint(want) {
+		r.AddNotice("check_noop", fmt.Sprintf("%s was already %s", h.desc(), checkWord(want)), nil)
+		r.Set("checked", want)
+		return nil
+	}
+	if !want && (f.Kind == "radio" || f.Kind == "ariaradio") {
+		return action.NotCheckable(h.desc())
+	}
+	timeout := c.timeout(defaultActionTimeout)
+	sp := spec{raw: h.label(), kind: kindRef, ref: h.ref, nth: -1}
+	// Custom checkboxes hide the input and draw a styled label: when the
+	// input has no box at all, go to the label without waiting.
+	var vis bool
+	if err := p.callOn(ctx, h.sess, h.obj, jsVisible, nil, &vis); err != nil {
+		return err
+	}
+	var area float64
+	if vis {
+		if err := p.callOn(ctx, h.sess, h.obj, jsClipArea, nil, &area); err != nil {
+			return err
+		}
+	}
+	var rd *ready
+	err = action.NotVisible(h.desc(), "hidden")
+	if vis && area >= 4 {
+		rd, err = p.actionable(ctx, sp, actOpts{timeout: timeout, hit: true, enabled: true, force: force})
+	}
+	labelRef := ""
+	if err != nil && action.CodeOf(err) == action.CodeNotVisible {
+		lh, lerr := p.labelOf(ctx, h)
+		if lerr != nil || lh == nil {
+			return err
+		}
+		labelRef = lh.label()
+		rd, err = p.actionable(ctx, spec{raw: labelRef, kind: kindRef, ref: lh.ref, nth: -1},
+			actOpts{timeout: timeout, hit: true, enabled: true, force: force})
+	}
+	if err != nil {
+		return err
+	}
+	if err := p.drv.Click(ctx, p.s, input.Target{Quad: rd.quad, Point: rd.point}, input.ClickOpts{Button: input.Left, Count: 1}); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if st, err = state(); err != nil {
+			return err
+		}
+		if st == fmt.Sprint(want) {
+			r.Set("checked", want)
+			return nil
+		}
+		if time.Now().After(deadline) || !sleep(ctx, 25*time.Millisecond) {
+			break
+		}
+	}
+	if labelRef == "" {
+		if lh, _ := p.labelOf(ctx, h); lh != nil {
+			labelRef = lh.label()
+		}
+	}
+	return action.CheckFailed(h.desc(), checkWord(st == "true"), labelRef)
+}
+
+func checkWord(b bool) string {
+	if b {
+		return "checked"
+	}
+	return "unchecked"
+}
+
+// labelOf returns the label element of a form control, with a ref.
+func (p *Page) labelOf(ctx context.Context, h *handle) (*handle, error) {
+	res, err := p.callOnRaw(ctx, h.sess, h.obj, jsLabelOf, nil, false)
+	if err != nil || res == nil || res.ObjectID == "" {
+		return nil, err
+	}
+	lh, err := p.handleForObject(ctx, h.sess, h.key.FrameID, res.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	if lh.role == "" || lh.role == "LabelText" || lh.role == "generic" {
+		lh.role = "label"
+	}
+	return lh, nil
+}
+
+// resolveWait resolves a target, waiting up to timeout for a selector to
+// match something.
+func (p *Page) resolveWait(ctx context.Context, sp spec, timeout time.Duration) (*handle, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		h, err := p.resolve(ctx, sp)
+		if err == nil || action.CodeOf(err) != action.CodeElementNotFound || sp.kind == kindRef || time.Now().After(deadline) {
+			return h, err
+		}
+		if !sleep(ctx, pollEvery) {
+			return nil, err
+		}
+	}
+}

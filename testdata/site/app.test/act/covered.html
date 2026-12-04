@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Covered</title>
+<style>body{font:15px sans-serif;margin:0;padding:80px 16px 16px} header{position:fixed;top:0;left:0;right:0;height:60px;background:#eee;z-index:5}
+#banner{position:fixed;left:0;right:0;bottom:0;height:120px;background:#fffbe6;z-index:10;padding:10px}
+.spacer{height:1400px}
+#veil{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:20}</style>
+</head>
+<body>
+<header><nav aria-label="Top">Site header</nav></header>
+<h1>Covered</h1>
+<button id="free">Free button</button> <button id="veil-btn" onclick="veil()">Show veil</button>
+<div class="spacer"></div>
+<button id="under-header">Under header</button>
+<div class="spacer"></div>
+<button id="bottom" style="position:fixed;bottom:20px;left:20px;z-index:1">Bottom button</button>
+<section id="banner" role="region" aria-label="Cookie consent"><p>We use cookies.</p><button id="accept" onclick="document.getElementById('banner').remove()">Accept all</button></section>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+function log(type, target){ events.push({type:type, target:target}); document.getElementById('log').textContent = JSON.stringify(events); }
+document.addEventListener('click', function(e){ log('click', e.target.id); }, true);
+function veil(){
+  var v = document.createElement('div'); v.id = 'veil'; document.body.appendChild(v);
+  setTimeout(function(){ v.remove(); }, 200);
+}
+</script>
+</body>
+</html>

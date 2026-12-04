@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Moving</title>
+<style>body{font:15px sans-serif;margin:16px} #slide{position:relative;left:0;transition:left .5s linear} #slide.go{left:300px}</style>
+</head>
+<body>
+<h1>Moving</h1>
+<button id="start" onclick="document.getElementById('slide').classList.add('go'); setTimeout(function(){document.getElementById('late-holder').innerHTML='<button id=late>Late button</button>'},300); setTimeout(function(){document.getElementById('wait-enable').disabled=false},300); setTimeout(function(){document.getElementById('shown').style.display=''},300)">Start</button>
+<div><button id="slide">Sliding button</button></div>
+<div id="late-holder"></div>
+<button id="wait-enable" disabled>Enabled soon</button>
+<button id="shown" style="display:none">Shown soon</button>
+<button id="never" disabled>Never enabled</button>
+<div style="height:0;overflow:hidden"><button id="clipped">Clipped</button></div>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+document.addEventListener('click', function(e){ events.push({type:'click', target:e.target.id}); document.getElementById('log').textContent = JSON.stringify(events); }, true);
+</script>
+</body>
+</html>

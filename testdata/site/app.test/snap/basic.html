@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in – Shop</title>
+<style>body{font:16px sans-serif;margin:20px} label{display:block;margin:6px 0}</style>
+</head>
+<body>
+<header>
+  <nav aria-label="Main">
+    <a href="/snap/basic.html">Home</a>
+    <a href="/snap/basic.html#help">Help</a>
+  </nav>
+</header>
+<main>
+  <h1>Sign in</h1>
+  <form aria-label="Sign in" onsubmit="return false">
+    <label>Email <input id="email" type="email" required value="ana@example.com"></label>
+    <label>Password <input id="pw" type="password" value="hunter22"></label>
+    <label><input id="remember" type="checkbox" checked> Remember me</label>
+    <button id="go" type="submit">Continue</button>
+  </form>
+  <p>New here? <a href="/snap/basic.html#signup">Create an account</a></p>
+  <div role="alert">Your session expires in 2 minutes</div>
+</main>
+</body>
+</html>

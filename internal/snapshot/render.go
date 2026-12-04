@@ -1,0 +1,459 @@
+package snapshot
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Mode selects what a snapshot prints.
+type Mode string
+
+// Snapshot modes.
+const (
+	// Interactive prints elements with refs, headings, live regions,
+	// dialogs and the named landmarks that hold refs.
+	Interactive Mode = "interactive"
+	// Full also prints text, images, list items and table rows.
+	Full Mode = "full"
+)
+
+// Name and value lengths, in runes.
+const (
+	maxName  = 80
+	maxValue = 60
+	maxText  = 300
+	maxHint  = 30
+)
+
+// LineKind marks lines the budget treats specially.
+type LineKind uint8
+
+// Line kinds.
+const (
+	KindLive    LineKind = 1 << iota // alert, status, log, dialog
+	KindHeading                      // heading
+	KindFocused                      // the focused element
+	KindFrame                        // an iframe container
+)
+
+// Line is one printed line.
+type Line struct {
+	Depth int
+	// Text is the line without indentation or the trailing colon.
+	Text string
+	// Ref is the line's ref number, 0 for none.
+	Ref int
+	// Parent is the index of the enclosing line, -1 at the top.
+	Parent int
+	VP     Viewport
+	Kind   LineKind
+	// Live is the index of the enclosing dialog or alert line (or the line
+	// itself), -1 when none.
+	Live int
+	// Key identifies the line across snapshots, for diffs.
+	Key string
+	// HasKids is true when the next lines are this line's children.
+	HasKids bool
+}
+
+// Snapshot is a rendered page: the full list of lines before any budget.
+type Snapshot struct {
+	Seq        int
+	Mode       Mode
+	URL, Title string
+	Tab        string
+	Lines      []Line
+	// Refs lists the printed refs in order.
+	Refs             []int
+	ViewW, ViewH     float64
+	ScrollY          float64
+	ContentH         float64
+	MainLoader       string
+	nodeByRef        map[int]*Node
+	hiddenRefs       int
+	frameErrs        int
+	interactiveTotal int
+}
+
+// Node returns the node a printed ref stands for.
+func (s *Snapshot) Node(ref int) *Node { return s.nodeByRef[ref] }
+
+// RenderOptions configures Render.
+type RenderOptions struct {
+	Mode Mode
+	// URLs adds link targets (→ /path) to link lines.
+	URLs bool
+	// Scope renders only this node's subtree.
+	Scope *Node
+	// Seq is the snapshot's number; Tab labels the header.
+	Seq int
+	Tab string
+}
+
+// out is a line under construction.
+type out struct {
+	n      *Node
+	role   string
+	name   string
+	ref    int
+	flags  []string
+	value  string
+	url    string
+	hint   string
+	suffix string // "(host)" for frames
+	text   string // preformatted text (full-mode text runs, rows)
+	kind   LineKind
+	kids   []*out
+}
+
+type renderer struct {
+	o    RenderOptions
+	reg  *Registry
+	refs []*out
+	base string // origin of the top document, for relative URLs
+}
+
+// Render turns a tree into lines, minting refs through reg. It applies no
+// budget; see Snapshot.Text.
+func Render(t *Tree, reg *Registry, o RenderOptions) *Snapshot {
+	if o.Mode == "" {
+		o.Mode = Interactive
+	}
+	r := &renderer{o: o, reg: reg}
+	if u, err := url.Parse(t.URL); err == nil {
+		r.base = u.Scheme + "://" + u.Host
+	}
+	root := t.Root
+	if o.Scope != nil {
+		root = o.Scope
+	}
+	var top []*out
+	if o.Scope != nil {
+		top = r.emit(root)
+	} else if root != nil {
+		top = r.children(root)
+	}
+	r.hints()
+	s := &Snapshot{Seq: o.Seq, Mode: o.Mode, URL: t.URL, Title: t.Title, Tab: o.Tab, ViewW: t.ViewW, ViewH: t.ViewH,
+		ScrollY: t.ScrollY, ContentH: t.ContentH, MainLoader: t.MainLoader, nodeByRef: map[int]*Node{}}
+	keys := map[string]int{}
+	var flatten func(list []*out, depth, parent, live int, parentKey string)
+	flatten = func(list []*out, depth, parent, live int, parentKey string) {
+		for _, x := range list {
+			ln := Line{Depth: depth, Text: x.format(), Ref: x.ref, Parent: parent, VP: x.n.VP, Kind: x.kind,
+				Live: live, HasKids: len(x.kids) > 0}
+			if x.ref > 0 {
+				ln.Key = RefLabel(x.ref)
+				s.Refs = append(s.Refs, x.ref)
+				s.nodeByRef[x.ref] = x.n
+			} else {
+				base := parentKey + "/" + x.role + ":" + x.name
+				keys[base]++
+				ln.Key = base + "#" + strconv.Itoa(keys[base])
+			}
+			idx := len(s.Lines)
+			if x.kind&KindLive != 0 && ln.Live < 0 {
+				ln.Live = idx
+			}
+			s.Lines = append(s.Lines, ln)
+			flatten(x.kids, depth+1, idx, ln.Live, ln.Key)
+		}
+	}
+	flatten(top, 0, -1, -1, "")
+	return s
+}
+
+func (r *renderer) children(n *Node) []*out {
+	var outs []*out
+	var text []string
+	flushText := func() {
+		if len(text) == 0 {
+			return
+		}
+		joined := cleanText(strings.Join(text, " "), maxText)
+		if joined != "" {
+			outs = append(outs, &out{n: n, role: "text", text: "text: " + joined, name: joined})
+		}
+		text = text[:0]
+	}
+	for _, c := range n.Children {
+		if r.o.Mode == Full && c.Role == "StaticText" && c.Visible {
+			text = append(text, c.Name)
+			continue
+		}
+		flushText()
+		outs = append(outs, r.emit(c)...)
+	}
+	flushText()
+	return outs
+}
+
+// emit returns the lines for n's subtree: one line holding its children, or
+// the children themselves when n is not worth a line.
+func (r *renderer) emit(n *Node) []*out {
+	role := n.Role
+	switch role {
+	case "InlineTextBox", "LineBreak", "ListMarker":
+		return nil
+	case "StaticText":
+		return nil // printed through names, or merged by children() in full mode
+	}
+	if n.Interactive && (n.Visible || role == "file-input") {
+		o := r.line(n)
+		o.ref = r.reg.Assign(n, r.o.Seq)
+		r.refs = append(r.refs, o)
+		if n.Has(FlagFocused) {
+			o.kind |= KindFocused
+		}
+		if !leafRoles[displayRole(n)] {
+			o.kids = r.children(n)
+		}
+		return []*out{o}
+	}
+	kids := r.children(n)
+	if !n.Visible && role != "Iframe" {
+		return kids
+	}
+	switch {
+	case role == "heading":
+		o := r.line(n)
+		o.kind |= KindHeading
+		if n.Level > 0 {
+			o.flags = append([]string{"h" + strconv.Itoa(n.Level)}, o.flags...)
+		}
+		o.kids = keepRefs(kids)
+		return []*out{o}
+	case liveRoles[role]:
+		o := r.line(n)
+		o.kind |= KindLive
+		// Messages must be readable even in interactive mode, where text
+		// is otherwise not printed.
+		if o.name == "" && (role == "alert" || role == "status" || role == "log" || !hasRefs(kids)) {
+			o.name = subtreeText(n, maxName)
+			kids = keepRefs(kids) // the text is in the name now
+		}
+		o.kids = kids
+		return []*out{o}
+	case role == "Iframe":
+		if len(kids) == 0 && (n.Frame == nil || n.Frame.Err == "") {
+			return nil
+		}
+		o := r.line(n)
+		o.kind |= KindFrame
+		o.suffix = frameSuffix(n.Frame)
+		o.kids = kids
+		return []*out{o}
+	case landmarkRoles[role]:
+		if len(kids) > 0 && (n.Name != "" || role == "main") && (hasRefs(kids) || r.o.Mode == Full) {
+			o := r.line(n)
+			o.kids = kids
+			return []*out{o}
+		}
+		return kids
+	}
+	if r.o.Mode == Full {
+		switch role {
+		case "img", "image":
+			if n.Name != "" {
+				return []*out{r.line(n)}
+			}
+			return kids
+		case "listitem":
+			if len(kids) == 0 {
+				return nil
+			}
+			o := r.line(n)
+			if len(kids) == 1 && kids[0].role == "text" {
+				o.text = "listitem: " + kids[0].name
+				return []*out{o}
+			}
+			o.kids = kids
+			return []*out{o}
+		case "row":
+			if !hasRefs(kids) {
+				o := r.line(n)
+				o.text = "row: " + rowText(n)
+				return []*out{o}
+			}
+		case "table", "list", "article", "figure", "group", "tabpanel":
+			if n.Name != "" && len(kids) > 0 {
+				o := r.line(n)
+				o.kids = kids
+				return []*out{o}
+			}
+		}
+	}
+	return kids
+}
+
+// keepRefs drops non-ref lines (headings print their own name).
+func keepRefs(kids []*out) []*out {
+	var k []*out
+	for _, x := range kids {
+		if x.ref > 0 || hasRefs(x.kids) {
+			k = append(k, x)
+		}
+	}
+	return k
+}
+
+func hasRefs(list []*out) bool {
+	for _, x := range list {
+		if x.ref > 0 || hasRefs(x.kids) {
+			return true
+		}
+	}
+	return false
+}
+
+func rowText(n *Node) string {
+	var cells []string
+	for _, c := range n.Children {
+		cells = append(cells, subtreeOrName(c, 40))
+	}
+	return cleanText(strings.Join(cells, " | "), maxText)
+}
+
+func subtreeOrName(n *Node, max int) string {
+	if n.Name != "" {
+		return nameText(n.Name, max)
+	}
+	return subtreeText(n, max)
+}
+
+func frameSuffix(f *FrameInfo) string {
+	if f == nil {
+		return ""
+	}
+	host := ""
+	if u, err := url.Parse(f.URL); err == nil {
+		host = u.Host
+	}
+	switch {
+	case f.Err != "" && host != "":
+		return "(" + host + ", not captured: " + f.Err + ")"
+	case f.Err != "":
+		return "(not captured: " + f.Err + ")"
+	case host != "":
+		return "(" + host + ")"
+	}
+	return ""
+}
+
+// line builds the line for a node from its role, name, states and value.
+func (r *renderer) line(n *Node) *out {
+	o := &out{n: n, role: displayRole(n), name: nameText(n.Name, maxName)}
+	for _, f := range flagNames {
+		if n.Flags&f.f != 0 {
+			o.flags = append(o.flags, f.name)
+		}
+	}
+	switch {
+	case n.Password:
+		if n.ValueLen > 0 {
+			o.value = MaskedValue // fixed width: the length is not revealed
+		}
+	case n.Has(FlagEditable) && n.Value == "" && n.Interactive && !interactiveRoles[n.Role]:
+		o.value = cleanText(subtreeText(n, maxValue+1), maxValue)
+	case n.Value != "" && n.Role != "link" && n.Role != "button" && n.Value != n.Name:
+		o.value = cleanText(n.Value, maxValue)
+	}
+	if r.o.URLs && n.Role == "link" && n.URL != "" {
+		o.url = r.shortURL(n.URL)
+	}
+	return o
+}
+
+func (r *renderer) shortURL(u string) string {
+	if r.base != "" && strings.HasPrefix(u, r.base+"/") {
+		return strings.TrimPrefix(u, r.base)
+	}
+	if r.base != "" && u == r.base {
+		return "/"
+	}
+	return u
+}
+
+func (o *out) format() string {
+	if o.text != "" {
+		return o.text
+	}
+	var b strings.Builder
+	b.WriteString(o.role)
+	if o.name != "" {
+		b.WriteString(" ")
+		b.WriteString(strconv.Quote(o.name))
+	}
+	if o.ref > 0 {
+		b.WriteString(" ")
+		b.WriteString(RefLabel(o.ref))
+	}
+	if len(o.flags) > 0 {
+		b.WriteString(" [")
+		b.WriteString(strings.Join(o.flags, ", "))
+		b.WriteString("]")
+	}
+	if o.value != "" {
+		b.WriteString(" = ")
+		b.WriteString(strconv.Quote(o.value))
+	}
+	if o.url != "" {
+		b.WriteString(" → ")
+		b.WriteString(o.url)
+	}
+	if o.hint != "" {
+		b.WriteString(" ")
+		b.WriteString(o.hint)
+	}
+	if o.suffix != "" {
+		b.WriteString(" ")
+		b.WriteString(o.suffix)
+	}
+	return b.String()
+}
+
+// Format renders lines with indentation; a line with children ends in ":".
+func Format(lines []Line) string {
+	var b strings.Builder
+	for _, l := range lines {
+		writeLine(&b, l, "")
+	}
+	return b.String()
+}
+
+func writeLine(b *strings.Builder, l Line, prefix string) {
+	b.WriteString(prefix)
+	for i := 0; i < l.Depth; i++ {
+		b.WriteString("  ")
+	}
+	b.WriteString(l.Text)
+	if l.HasKids {
+		b.WriteByte(':')
+	}
+	b.WriteByte('\n')
+}
+
+// Header returns the two header lines of a snapshot.
+func (s *Snapshot) Header() string {
+	var b strings.Builder
+	title := cleanText(s.Title, 80)
+	fmt.Fprintf(&b, "# %s · %s", title, s.URL)
+	if s.Tab != "" {
+		fmt.Fprintf(&b, " · %s", s.Tab)
+	}
+	fmt.Fprintf(&b, " · snap %d · %s\n", s.Seq, s.Mode)
+	where := "top"
+	switch {
+	case s.ContentH <= s.ViewH+1:
+		where = "all"
+	case s.ScrollY+s.ViewH >= s.ContentH-1:
+		where = "bottom"
+	case s.ScrollY > 0:
+		where = "middle"
+	}
+	fmt.Fprintf(&b, "# viewport %d×%d · scroll %d/%d (%s) · %d refs\n", int(s.ViewW), int(s.ViewH),
+		int(s.ScrollY), int(max(0, s.ContentH-s.ViewH)), where, len(s.Refs))
+	return b.String()
+}

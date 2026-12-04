@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Held input</title></head>
+<body>
+<button id="btn" style="margin:40px;padding:20px">Press me</button>
+<label>Note <input id="note"></label>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+['mousedown','mouseup','keydown','keyup'].forEach(function (t) {
+  document.addEventListener(t, function (e) {
+    events.push({type: t, target: e.target.id, key: e.key || '', trusted: e.isTrusted});
+    document.getElementById('log').textContent = JSON.stringify(events);
+  }, true);
+});
+</script>
+</body>
+</html>

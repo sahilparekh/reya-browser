@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Drag</title>
+<style>body{font:15px sans-serif;margin:16px} .zone{width:200px;height:120px;border:2px dashed #888;margin:10px;display:inline-block;vertical-align:top}
+#card{width:80px;height:40px;background:#cde;cursor:move} #knob{position:absolute;left:20px;top:300px;width:40px;height:40px;background:#e99}</style>
+</head>
+<body>
+<h1>Board</h1>
+<div class="zone" id="todo" aria-label="To do" role="region"><div id="card" draggable="true" role="button" aria-label="Card A">Card A</div></div>
+<div class="zone" id="done" aria-label="Done" role="region"></div>
+<div id="knob" role="slider" aria-label="Knob" aria-valuenow="20" tabindex="0"></div>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+function log(type, target, extra){ var e={type:type,target:target}; if(extra) for (var k in extra) e[k]=extra[k]; events.push(e); document.getElementById('log').textContent = JSON.stringify(events); }
+var card = document.getElementById('card');
+card.addEventListener('dragstart', function(e){ e.dataTransfer.setData('text/plain', 'card-a'); log('dragstart', 'card'); });
+['todo','done'].forEach(function(id){
+  var z = document.getElementById(id);
+  z.addEventListener('dragover', function(e){ e.preventDefault(); });
+  z.addEventListener('drop', function(e){ e.preventDefault(); var d = e.dataTransfer.getData('text/plain'); log('drop', id, {data:d}); z.appendChild(card); });
+});
+var knob = document.getElementById('knob'), dragging = false;
+knob.addEventListener('mousedown', function(){ dragging = true; });
+document.addEventListener('mousemove', function(e){ if (dragging) { knob.style.left = (e.clientX - 20) + 'px'; } });
+document.addEventListener('mouseup', function(e){ if (dragging) { dragging = false; knob.setAttribute('aria-valuenow', String(Math.round(e.clientX))); log('knob', 'knob', {x: Math.round(e.clientX)}); } });
+</script>
+</body>
+</html>

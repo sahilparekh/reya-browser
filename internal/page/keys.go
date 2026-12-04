@@ -1,0 +1,159 @@
+package page
+
+import (
+	"context"
+	"strings"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/input"
+)
+
+// PressOptions are the parameters of Press.
+type PressOptions struct {
+	Common
+	// Locator, if set, is focused before the keys are pressed.
+	Locator
+	// Keys are chords separated by spaces or commas: "Enter",
+	// "Control+Shift+K", "ArrowDown ArrowDown Enter".
+	Keys string
+	// Repeat presses the whole sequence this many times (default 1, at most 50).
+	Repeat int
+}
+
+// TypeOptions are the parameters of Type.
+type TypeOptions struct {
+	Common
+	// Locator, if set, is focused before typing.
+	Locator
+	// Text is typed one key at a time into whatever has focus.
+	Text string
+}
+
+// Press presses keys with trusted keyboard events, in the focused element
+// (or the target, focused first).
+func (p *Page) Press(ctx context.Context, o PressOptions) *action.Result {
+	r := p.job(ctx, "press", o.Common, func(ctx context.Context, r *action.Result) error {
+		chords, err := input.ParseKeys(o.Keys, p.o.Platform)
+		if err != nil {
+			return err
+		}
+		if len(chords) == 0 {
+			return action.InvalidArgs("press", "keys", "is empty", "a key such as Enter or Control+A")
+		}
+		n := o.Repeat
+		if n == 0 {
+			n = 1
+		}
+		if n < 1 || n > 50 {
+			return action.InvalidArgs("press", "repeat", "must be between 1 and 50", "1")
+		}
+		if strings.TrimSpace(o.Target) != "" {
+			sp, err := o.spec()
+			if err != nil {
+				return err
+			}
+			h, err := p.focus(ctx, sp, o.timeout(defaultActionTimeout))
+			if err != nil {
+				return err
+			}
+			p.noteHandle(r, h)
+		}
+		var names []string
+		for _, c := range chords {
+			names = append(names, c.String())
+			if c.IsSelectAll(p.o.Platform) {
+				// Select-all outside a text field selects the whole page,
+				// which is never what an agent means. Focus may be in a frame.
+				_, fs, err := p.activeElement(ctx)
+				if err != nil {
+					return err
+				}
+				if !fs.Editable {
+					return action.SelectAllRefused(fs.Desc)
+				}
+			}
+		}
+		for range n {
+			for _, c := range chords {
+				if err := p.drv.Key(ctx, p.s, c, input.KeyPress); err != nil {
+					return err
+				}
+			}
+		}
+		r.Set("keys", strings.Join(names, " "))
+		return nil
+	})
+	p.repeatGuard(r, "press", o.Keys+"|"+o.Target)
+	return r
+}
+
+// Type types text one key at a time into the focused text field (or the
+// target, focused first), without clearing or verifying. Characters a US
+// keyboard lacks are inserted as an input method would. Focus is followed
+// into frames; when it is not on a text field nothing is typed
+// (NOT_EDITABLE): keys sent to a page body or a button trigger shortcuts.
+func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
+	return p.job(ctx, "type", o.Common, func(ctx context.Context, r *action.Result) error {
+		if o.Text == "" {
+			return action.InvalidArgs("type", "text", "is empty", "the text to type")
+		}
+		desc := "the focused element"
+		if strings.TrimSpace(o.Target) != "" {
+			sp, err := o.spec()
+			if err != nil {
+				return err
+			}
+			h, err := p.focus(ctx, sp, o.timeout(defaultActionTimeout))
+			if err != nil {
+				return err
+			}
+			p.noteHandle(r, h)
+			desc = h.desc()
+		}
+		h, fs, err := p.activeElement(ctx)
+		if err != nil {
+			return err
+		}
+		if h == nil || !fs.Editable {
+			if h != nil && desc == "the focused element" {
+				desc = h.desc()
+			}
+			return action.NotEditable(desc, fs.Desc)
+		}
+		segs := []Segment{{Text: o.Text}}
+		if p.o.TextTransform != nil {
+			origins, chainOK := p.origins(ctx, h)
+			var f field
+			_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
+			fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins}
+			if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
+				return err
+			}
+			for _, s := range segs {
+				if s.Secret && !chainOK {
+					return action.SecretRefused("the frame the field is in could not be traced to the page")
+				}
+			}
+			for _, s := range segs {
+				if s.Secret {
+					p.rememberSecret(s.Text, s.Name)
+					p.mu.Lock()
+					p.secrets[h.key] = true
+					p.mu.Unlock()
+				}
+			}
+		}
+		for _, s := range segs {
+			var err error
+			if s.Secret {
+				err = p.drv.InsertText(ctx, p.s, s.Text)
+			} else {
+				err = p.drv.TypeText(ctx, p.s, s.Text)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

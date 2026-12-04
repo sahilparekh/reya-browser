@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Inner</title></head>
+<body style="margin:0">
+<button id="inner-btn">Inner button</button>
+<input id="inner-input" aria-label="Inner field">
+<output id="log" hidden>[]</output>
+<script>
+(function(){
+  var log = [];
+  function put(e){ log.push({type:e.type, target:e.target.id, trusted:e.isTrusted}); document.getElementById('log').textContent = JSON.stringify(log); }
+  document.getElementById('inner-btn').addEventListener('click', put);
+})();
+</script>
+</body>
+</html>

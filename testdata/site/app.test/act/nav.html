@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Nav start</title></head>
+<body>
+<h1>Start</h1>
+<a id="next" href="/act/next.html">Next page</a>
+<a id="later" href="#" onclick="setTimeout(function(){location.href='/act/next.html'},100);return false">Later</a>
+<a id="spa" href="#" onclick="history.pushState({}, '', '/act/spa-route');document.title='SPA route';document.querySelector('h1').textContent='Routed';return false">Route</a>
+<button id="popup" onclick="window.open('/act/next.html')">Open popup</button>
+<button id="slow" onclick="setTimeout(function(){var p=document.createElement('p');p.id='done';p.textContent='Loaded results';document.body.appendChild(p);document.title='Results'},400)">Load results</button>
+<button id="hide" onclick="setTimeout(function(){document.getElementById('spinner').remove()},300)">Hide spinner</button>
+<p id="spinner">Loading…</p>
+</body>
+</html>

@@ -1,0 +1,198 @@
+package page
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/launcher"
+	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
+	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/reya-ai/reya-browser/internal/worlds"
+)
+
+// env is one browser shared by the subtests of a test.
+type env struct {
+	site *testsite.Site
+	b    *launcher.Browser
+	m    *targets.Manager
+	w    *worlds.Registry
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	site := testsite.Start(t)
+	b := chrometest.Launch(t, chrometest.Options(t, site))
+	m := targets.New(b.Conn(), targets.Options{})
+	t.Cleanup(m.Close)
+	w, err := worlds.New(b.Conn(), "", worlds.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return &env{site: site, b: b, m: m, w: w}
+}
+
+func tctx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// open opens a tab on url, waits until it is loaded, and returns its Page.
+func (e *env) open(t *testing.T, url string, o ...func(*Options)) *Page {
+	t.Helper()
+	ctx := tctx(t)
+	tg, err := e.m.Open(ctx, "", targets.OpenOptions{Background: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = e.b.Conn().Browser().Call(cctx, "Target.closeTarget", map[string]any{"targetId": tg.ID()}, nil)
+	})
+	opts := Options{Manager: e.m, Worlds: e.w, Tab: "t1"}
+	for _, f := range o {
+		f(&opts)
+	}
+	p, err := New(tg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != "" {
+		r := p.Navigate(ctx, NavigateOptions{URL: url, Common: Common{Observe: "none"}})
+		mustOK(t, r)
+	}
+	return p
+}
+
+func mustOK(t *testing.T, r *action.Result) *action.Result {
+	t.Helper()
+	if !r.OK {
+		t.Fatalf("%s failed: %s: %s (hint: %s)", r.Tool, r.Error.Code, r.Error.Message, r.Error.Hint)
+	}
+	return r
+}
+
+func mustFail(t *testing.T, r *action.Result, code action.Code) *action.Error {
+	t.Helper()
+	if r.OK {
+		t.Fatalf("%s succeeded; want %s", r.Tool, code)
+	}
+	if r.Error.Code != code {
+		t.Fatalf("%s failed with %s (%s); want %s", r.Tool, r.Error.Code, r.Error.Message, code)
+	}
+	if r.Error.Hint == "" {
+		t.Errorf("%s: %s has no hint", r.Tool, code)
+	}
+	return r.Error
+}
+
+func hasNotice(r *action.Result, typ string) bool {
+	for _, n := range r.Notices {
+		if n.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+type logEntry map[string]any
+
+// pageLog reads the JSON event log a fixture keeps in <output id="log">,
+// in the session's main frame (frame "" ) or a same-site child frame.
+func pageLog(t *testing.T, p *Page, s *cdp.Session, frame cdproto.FrameID) []logEntry {
+	t.Helper()
+	var txt string
+	if err := p.o.Worlds.CallValue(tctx(t), s, frame, `function(){var o=document.getElementById('log');return o?o.textContent:'[]'}`, nil, &txt); err != nil {
+		t.Fatal(err)
+	}
+	var out []logEntry
+	if err := json.Unmarshal([]byte(txt), &out); err != nil {
+		t.Fatalf("log %q: %v", txt, err)
+	}
+	return out
+}
+
+func findLog(l []logEntry, typ, target string) logEntry {
+	for _, e := range l {
+		if e["type"] == typ && (target == "" || e["target"] == target) {
+			return e
+		}
+	}
+	return nil
+}
+
+// refFor returns the ref on the snapshot line that contains want.
+func refFor(t *testing.T, text, want string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, want) {
+			if i := strings.Index(line, "@e"); i >= 0 {
+				j := i + 2
+				for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+					j++
+				}
+				return line[i:j]
+			}
+		}
+	}
+	t.Fatalf("no ref for %q in:\n%s", want, text)
+	return ""
+}
+
+func snap(t *testing.T, p *Page, o SnapshotOptions) string {
+	t.Helper()
+	r := mustOK(t, p.Snapshot(tctx(t), o))
+	return r.Snapshot.Text
+}
+
+// eventually polls cond until it holds or d passes.
+func eventually(t *testing.T, d time.Duration, cond func() bool) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(d)
+	for !cond() {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("condition not met within %v", d)
+		}
+	}
+}
+
+func intp(i int) *int { return &i }
+
+func boolp(b bool) *bool { return &b }
+
+// eval reads a value in our isolated world of the page's main frame.
+func evalIso(t *testing.T, p *Page, fn string, out any) {
+	t.Helper()
+	if err := p.o.Worlds.CallValue(tctx(t), p.s, "", fn, nil, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustSpec(t *testing.T, s string) spec {
+	t.Helper()
+	sp, err := parseTarget(s, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp
+}
+
+func cdprotoFrame(id string) cdproto.FrameID { return cdproto.FrameID(id) }

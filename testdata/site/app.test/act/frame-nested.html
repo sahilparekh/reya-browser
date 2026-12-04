@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cross-site frame inside a scaled same-site frame</title>
+<style>body{margin:0} #wrap{position:absolute;left:80px;top:60px;width:420px;height:330px;transform:scale(.75) rotate(-8deg);transform-origin:0 0}
+iframe{width:420px;height:330px;border:5px solid #888;box-sizing:border-box}</style></head>
+<body>
+<button id="top">Top button</button>
+<div id="wrap"><iframe id="host" title="Host" src="/act/frame-host.html"></iframe></div>
+</body>
+</html>

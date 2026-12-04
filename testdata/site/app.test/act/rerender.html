@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Rerender</title></head>
+<body>
+<h1>Items</h1>
+<div id="app"></div>
+<output id="log" hidden>[]</output>
+<script>
+var state = {items: ['Alpha', 'Beta'], saved: 0, count: 0};
+var events = [];
+function log(type, target){ events.push({type:type, target:target}); document.getElementById('log').textContent = JSON.stringify(events); }
+function render(){
+  // Replace every node, as frameworks without keys do.
+  var html = '<p>Saved ' + state.saved + ' times. Clicked ' + state.count + '.</p><ul>';
+  state.items.forEach(function(it, i){ html += '<li>' + it + ' <button data-i="' + i + '" class="del">Delete</button></li>'; });
+  html += '</ul><button id="save">Save</button> <button id="add">Add item</button> <button id="tick">Tick</button>';
+  document.getElementById('app').innerHTML = html;
+}
+document.getElementById('app').addEventListener('click', function(e){
+  var t = e.target;
+  if (t.id === 'save') { state.saved++; log('click', 'save'); render(); }
+  else if (t.id === 'add') { state.items.push('Item ' + (state.items.length + 1)); log('click', 'add'); render(); }
+  else if (t.id === 'tick') { state.count++; log('click', 'tick'); render(); }
+  else if (t.classList.contains('del')) { log('click', 'del-' + state.items[+t.dataset.i]); state.items.splice(+t.dataset.i, 1); render(); }
+});
+render();
+</script>
+</body>
+</html>

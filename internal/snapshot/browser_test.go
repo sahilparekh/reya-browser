@@ -1,0 +1,170 @@
+package snapshot
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
+	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/reya-ai/reya-browser/internal/testsite"
+)
+
+// TestCaptureInBrowser captures the fixture pages in real Chrome and
+// checks what the snapshot shows and hides.
+func TestCaptureInBrowser(t *testing.T) {
+	site := testsite.Start(t)
+	b := chrometest.Launch(t, chrometest.Options(t, site))
+	m := targets.New(b.Conn(), targets.Options{})
+	t.Cleanup(m.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tg, err := m.Open(ctx, "", targets.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := tg.Session()
+	children := func(p *cdp.Session) []*cdp.Session {
+		var out []*cdp.Session
+		for _, i := range m.Targets() {
+			if i.Type == "iframe" && i.Attached && i.ParentSession == p.ID() {
+				if c := m.Target(i.TargetID); c != nil {
+					out = append(out, c.Session())
+				}
+			}
+		}
+		return out
+	}
+	reg := NewRegistry()
+	seq := 0
+	// load navigates and captures until every want appears (frames attach
+	// and load on their own schedule), then returns the text.
+	load := func(t *testing.T, path string, mode Mode, want ...string) (string, *Tree) {
+		t.Helper()
+		loaded := s.Listen(page.LoadEventFired.Method)
+		defer loaded.Close()
+		if _, err := cdproto.Call(ctx, s, page.Navigate, page.NavigateParams{URL: "https://app.test/snap/" + path}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-loaded.C():
+		case <-ctx.Done():
+			t.Fatal("page did not load")
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			raw, err := Capture(ctx, s, CaptureOptions{Children: children})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := Build(raw)
+			reg.Observe(tr.Docs)
+			seq++
+			txt := Render(tr, reg, RenderOptions{Seq: seq, Mode: mode}).Text(TextOptions{MaxTokens: 100000}).Text
+			missing := ""
+			for _, w := range want {
+				if !strings.Contains(txt, w) {
+					missing = w
+				}
+			}
+			if missing == "" {
+				return txt, tr
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %q never appeared in:\n%s", path, missing, txt)
+			}
+			<-time.After(50 * time.Millisecond) // poll interval while frames load
+		}
+	}
+
+	t.Run("Basic", func(t *testing.T) {
+		txt, _ := load(t, "basic.html", Interactive, "Continue")
+		want := `navigation "Main":
+  link "Home" @e1
+  link "Help" @e2
+main:
+  heading "Sign in" [h1]
+  form "Sign in":
+    textbox "Email" @e3 [required] = "ana@example.com"
+    textbox "Password" @e4 = "••••••"
+    checkbox "Remember me" @e5 [checked]
+    button "Continue" @e6
+  link "Create an account" @e7
+  alert "Your session expires in 2 minutes"
+`
+		if body(txt) != want {
+			t.Fatalf("got:\n%s", txt)
+		}
+		again, _ := load(t, "basic.html", Interactive, "Continue")
+		if body(again) == body(txt) {
+			t.Fatal("a reload kept the old refs")
+		}
+		if !strings.Contains(again, `button "Continue" @e`) {
+			t.Fatalf("reload:\n%s", again)
+		}
+	})
+	t.Run("Hidden", func(t *testing.T) {
+		txt, _ := load(t, "hidden.html", Interactive, "Visible button")
+		for _, hidden := range []string{"Display none", "Visibility hidden", "Opacity zero", "Aria hidden", "Inert", "Honeypot", "Off canvas", "Clipped"} {
+			if strings.Contains(txt, hidden) {
+				t.Errorf("%q listed:\n%s", hidden, txt)
+			}
+		}
+		if !strings.Contains(txt, `file-input "Upload resume" @e`) || !strings.Contains(txt, "[hidden]") {
+			t.Errorf("hidden file input not listed:\n%s", txt)
+		}
+	})
+	t.Run("Shadow", func(t *testing.T) {
+		txt, _ := load(t, "shadow.html", Interactive, "Closed button")
+		for _, w := range []string{`button "Open button" @e`, `button "Closed button" @e`, `textbox "Closed field" @e`, `button "Light button" @e`} {
+			if !strings.Contains(txt, w) {
+				t.Errorf("missing %q:\n%s", w, txt)
+			}
+		}
+	})
+	t.Run("Frames", func(t *testing.T) {
+		txt, tr := load(t, "frames.html", Interactive, "Inner button", "Pay now", "Verify me")
+		for _, w := range []string{`iframe "Same site"`, `iframe "Payment"`, "(idp.test)", "(evil.test)", `textbox "Card number" @e`} {
+			if !strings.Contains(txt, w) {
+				t.Errorf("missing %q:\n%s", w, txt)
+			}
+		}
+		sessions := map[string]bool{}
+		tr.Walk(func(n *Node) {
+			if n.Name == "Pay now" || n.Name == "Verify me" || n.Name == "Top button" {
+				sessions[n.SessionID] = true
+			}
+		})
+		if len(sessions) != 3 {
+			t.Errorf("cross-site frames not captured on their own sessions: %v", sessions)
+		}
+		t.Log("\n" + txt)
+	})
+	t.Run("Duplicates", func(t *testing.T) {
+		txt, _ := load(t, "dup.html", Interactive, "Open details")
+		for _, w := range []string{`button "Save" @e`, `in:"Billing"`, `in:"Shipping"`, `clickable "Open details" @e`} {
+			if !strings.Contains(txt, w) {
+				t.Errorf("missing %q:\n%s", w, txt)
+			}
+		}
+		full, _ := load(t, "dup.html", Full, "Open details")
+		if !strings.Contains(full, "Ana") || !strings.Contains(full, "row:") && !strings.Contains(full, "text:") {
+			t.Errorf("full mode lacks text:\n%s", full)
+		}
+	})
+	t.Run("Large", func(t *testing.T) {
+		_, tr := load(t, "large.html", Interactive, "Product number 400 ")
+		s := Render(tr, reg, RenderOptions{Seq: 99})
+		txt := s.Text(TextOptions{})
+		if !txt.Truncated || txt.Tokens > DefaultMaxTokens || txt.Omitted.Below == 0 {
+			t.Errorf("default budget: truncated=%v tokens=%d omitted=%+v", txt.Truncated, txt.Tokens, txt.Omitted)
+		}
+	})
+}

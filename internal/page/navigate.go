@@ -1,0 +1,202 @@
+package page
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
+	"github.com/reya-ai/reya-browser/internal/action"
+)
+
+// NavigateOptions are the parameters of Navigate.
+type NavigateOptions struct {
+	Common
+	// URL to load. Without a scheme, https:// is assumed.
+	URL string
+	// Force navigates even when earlier attempts kept redirecting away.
+	Force bool
+}
+
+const (
+	defaultNavTimeout = 30 * time.Second
+	// redirectLimit is how many navigations to the same page may land
+	// somewhere else before REDIRECT_LOOP.
+	redirectLimit = 3
+)
+
+// redirectRec counts navigations to one page that landed on another.
+type redirectRec struct {
+	landed string
+	count  int
+}
+
+// Navigate loads a URL in the tab and waits until its document is ready.
+func (p *Page) Navigate(ctx context.Context, o NavigateOptions) *action.Result {
+	if o.Settle == "" {
+		o.Settle = "navigation"
+	}
+	u, err := normalizeURLOpt(o.URL, p.o.AllowFileURLs)
+	if err != nil {
+		return p.finish(action.Fail("navigate", err), time.Now())
+	}
+	key := pageKey(u)
+	if !o.Force {
+		p.mu.Lock()
+		rec := p.redirects[key]
+		p.mu.Unlock()
+		if rec != nil && rec.count >= redirectLimit {
+			return p.finish(action.Fail("navigate", action.RedirectLoop(u, rec.count, rec.landed)), time.Now())
+		}
+	}
+	timeout := o.timeout(defaultNavTimeout)
+	nl := &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: u}
+	r := p.job(context.WithValue(ctx, navLimitKey{}, nl), "navigate", o.Common, func(ctx context.Context, r *action.Result) error {
+		return p.navigate(ctx, r, u, nl)
+	})
+	if r.OK && r.URL != "" {
+		landed := pageKey(r.URL)
+		p.mu.Lock()
+		if landed == key || strings.HasPrefix(u, "about:") || strings.HasPrefix(u, "data:") {
+			delete(p.redirects, key)
+		} else {
+			rec := p.redirects[key]
+			if rec == nil || rec.landed != landed {
+				rec = &redirectRec{landed: landed}
+				p.redirects[key] = rec
+			}
+			rec.count++
+			if rec.count >= 2 {
+				r.AddNotice("redirected", "the page sent the browser to "+r.URL+" instead of "+u, map[string]any{"count": rec.count})
+			} else {
+				r.AddNotice("redirected", "landed on "+r.URL, nil)
+			}
+		}
+		p.mu.Unlock()
+	}
+	return r
+}
+
+func (p *Page) navigate(ctx context.Context, r *action.Result, u string, nl *navLimit) error {
+	timeout := nl.timeout
+	nctx, cancel := context.WithDeadline(ctx, nl.deadline)
+	defer cancel()
+	res, err := cdproto.Call(nctx, p.s, page.Navigate, page.NavigateParams{URL: u})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			_, _ = cdproto.Call(sctx, p.s, page.StopLoading, cdproto.Empty{})
+			scancel()
+			return action.NavigationTimeout(u, timeout.Seconds())
+		}
+		return err
+	}
+	if res.ErrorText != "" {
+		if strings.Contains(res.ErrorText, "TOO_MANY_REDIRECTS") {
+			return action.RedirectLoop(u, 20, "")
+		}
+		return action.NavigationFailed(u, res.ErrorText)
+	}
+	if res.IsDownload {
+		r.AddNotice("download", "the URL started a download instead of loading a page", map[string]any{"url": u})
+	}
+	return nil
+}
+
+// Back goes back one entry in the tab's history.
+func (p *Page) Back(ctx context.Context, c Common) *action.Result {
+	return p.history(ctx, "back", -1, c)
+}
+
+// Forward goes forward one entry in the tab's history.
+func (p *Page) Forward(ctx context.Context, c Common) *action.Result {
+	return p.history(ctx, "forward", 1, c)
+}
+
+func (p *Page) history(ctx context.Context, tool string, delta int, c Common) *action.Result {
+	if c.Settle == "" {
+		c.Settle = "navigation"
+	}
+	timeout := c.timeout(defaultNavTimeout)
+	ctx = context.WithValue(ctx, navLimitKey{}, &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: tool})
+	return p.job(ctx, tool, c, func(ctx context.Context, r *action.Result) error {
+		h, err := cdproto.Call(ctx, p.s, page.GetNavigationHistory, cdproto.Empty{})
+		if err != nil {
+			return err
+		}
+		i := int(h.CurrentIndex) + delta
+		if i < 0 || i >= len(h.Entries) {
+			return action.NoHistory(tool)
+		}
+		_, err = cdproto.Call(ctx, p.s, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: h.Entries[i].ID})
+		return err
+	})
+}
+
+// Reload reloads the tab.
+func (p *Page) Reload(ctx context.Context, c Common) *action.Result {
+	if c.Settle == "" {
+		c.Settle = "navigation"
+	}
+	timeout := c.timeout(defaultNavTimeout)
+	ctx = context.WithValue(ctx, navLimitKey{}, &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: "reload"})
+	return p.job(ctx, "reload", c, func(ctx context.Context, r *action.Result) error {
+		_, err := cdproto.Call(ctx, p.s, page.Reload, page.ReloadParams{})
+		return err
+	})
+}
+
+// normalizeURL adds https:// to a URL without a scheme and refuses schemes
+// an agent should not load: only http, https, about:blank and data: URLs
+// pass. file: URLs need Options.AllowFileURLs (normalizeURLOpt).
+func normalizeURL(raw string) (string, error) { return normalizeURLOpt(raw, false) }
+
+func normalizeURLOpt(raw string, allowFile bool) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", action.InvalidArgs("navigate", "url", "is empty", "a URL such as https://example.com")
+	}
+	low := strings.ToLower(u)
+	switch {
+	case low == "about:blank":
+		return "about:blank", nil
+	case strings.HasPrefix(low, "about:"):
+		return "", action.InvalidArgs("navigate", "url", "is an about: page other than about:blank", "an http or https URL")
+	case strings.HasPrefix(low, "data:"):
+		return u, nil
+	}
+	if !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		return "", action.InvalidArgs("navigate", "url", "is not a valid URL", "a URL such as https://example.com")
+	}
+	switch strings.ToLower(pu.Scheme) {
+	case "http", "https":
+		if pu.Host == "" {
+			return "", action.InvalidArgs("navigate", "url", "is not a valid URL", "a URL such as https://example.com")
+		}
+	case "file":
+		if !allowFile {
+			return "", action.InvalidArgs("navigate", "url", "is a local file URL, which this session does not allow",
+				"an http or https URL (local files need the session's file access option)")
+		}
+	default:
+		return "", action.InvalidArgs("navigate", "url", "has the unsupported scheme "+pu.Scheme, "an http or https URL")
+	}
+	return u, nil
+}
+
+// pageKey identifies a page for redirect tracking: scheme, host and path.
+func pageKey(raw string) string {
+	pu, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	path := strings.TrimSuffix(pu.Path, "/")
+	return strings.ToLower(pu.Scheme+"://"+pu.Host) + path
+}

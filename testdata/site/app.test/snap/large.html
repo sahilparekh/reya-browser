@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Catalog</title><style>body{margin:16px;font:15px sans-serif} .p{height:48px}</style></head>
+<body>
+<h1>Catalog</h1>
+<div role="dialog" aria-modal="false" aria-label="Offer" style="position:fixed;right:10px;top:10px;background:#fff;border:1px solid #888;padding:8px"><p>10% off today</p><button>Close offer</button></div>
+<main id="m"></main>
+<script>
+var m = document.getElementById('m');
+for (var i = 1; i <= 400; i++) { var d = document.createElement('div'); d.className = 'p'; d.innerHTML = '<a href="#p' + i + '">Product number ' + i + ' with a fairly long descriptive name</a> <button>Add to cart</button>'; m.appendChild(d); }
+</script>
+</body>
+</html>

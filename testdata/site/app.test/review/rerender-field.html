@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Rerender field</title></head>
+<body>
+<h1>Account</h1>
+<div id="host"><label>Username <input id="user" aria-label="Username"></label></div>
+<button id="other">Other</button>
+<script>
+// A framework-style re-render: the field is replaced by a new node that
+// carries the same value.
+var host = document.getElementById('host');
+host.addEventListener('input', function (e) {
+  var v = e.target.value;
+  setTimeout(function () {
+    host.innerHTML = '<label>Username <input id="user" aria-label="Username"></label>';
+    host.querySelector('input').value = v;
+  }, 30);
+});
+</script>
+</body>
+</html>

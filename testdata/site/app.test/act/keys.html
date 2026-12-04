@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Keys</title></head>
+<body>
+<h1>Keys</h1>
+<label>Field <input id="field" value="hello world"></label>
+<button id="btn">Button</button>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+function put(e){ events.push({type:e.type, key:e.key, code:e.code, shift:e.shiftKey, ctrl:e.ctrlKey, meta:e.metaKey, alt:e.altKey, trusted:e.isTrusted, target:e.target.id}); document.getElementById('log').textContent = JSON.stringify(events); }
+document.addEventListener('keydown', put, true);
+document.addEventListener('keyup', put, true);
+</script>
+</body>
+</html>

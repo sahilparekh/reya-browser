@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Verify</title></head>
+<body style="margin:0;padding:4px">
+<button id="verify">Verify me</button>
+<output id="log" hidden>[]</output>
+<script>
+(function(){
+  var log = [];
+  function put(e){ log.push({type:e.type, target:e.target.id, trusted:e.isTrusted}); document.getElementById('log').textContent = JSON.stringify(log); }
+  document.getElementById('verify').addEventListener('click', put);
+})();
+</script>
+</body>
+</html>

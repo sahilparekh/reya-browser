@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Observed page</title>
+<style>#a,#b{display:inline-block;width:90px;height:60px;margin:10px;background:#ddd} #tall{height:1600px}</style></head>
+<body>
+<h1>Observed</h1>
+<button id="btn">Do it</button>
+<label>Name <input id="name"></label>
+<label>Notes <textarea id="notes"></textarea></label>
+<label>Plan <select id="plan"><option>Basic</option><option>Team</option><option>Enterprise</option></select></label>
+<label>Extras <select id="extras" multiple size="3"><option>Support</option><option>Backups</option><option>Audit</option></select></label>
+<label><input id="terms" type="checkbox"> Accept terms</label>
+<label>Start <input id="start" type="date"></label>
+<label>At <input id="at" type="time"></label>
+<label>Tint <input id="tint" type="color"></label>
+<div id="a" draggable="true" aria-label="Card A" role="button">A</div>
+<div id="b" aria-label="Slot B" role="button">B</div>
+<div id="tall"></div>
+<button id="far">Far away</button>
+<script>
+// Records what the page can see: every DOM mutation and every event that
+// is not trusted. It never touches the DOM itself.
+var seen = {mutations: [], untrusted: [], events: 0};
+new MutationObserver(function (list) {
+  list.forEach(function (m) {
+    seen.mutations.push({type: m.type, target: (m.target.id || m.target.nodeName), attr: m.attributeName || ''});
+  });
+}).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+['click','dblclick','mousedown','mouseup','mousemove','pointerdown','pointerup','pointermove','keydown','keyup','keypress',
+ 'input','change','beforeinput','focus','blur','focusin','focusout','wheel','contextmenu','dragstart','dragenter','dragover','drop','dragend',
+ 'select','selectionchange'].forEach(function (t) {
+  document.addEventListener(t, function (e) {
+    seen.events++;
+    if (!e.isTrusted) seen.untrusted.push({type: t, target: (e.target && e.target.id) || ''});
+  }, true);
+});
+document.getElementById('b').addEventListener('dragover', function (e) { e.preventDefault(); });
+document.getElementById('b').addEventListener('drop', function (e) { e.preventDefault(); });
+</script>
+</body>
+</html>

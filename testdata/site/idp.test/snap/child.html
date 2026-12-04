@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Card</title>
+<style>body{margin:0;padding:8px} iframe{display:block;width:300px;height:90px;border:2px solid #aaa;margin-top:6px}</style>
+</head>
+<body>
+<label>Card number <input id="card"></label>
+<button id="pay">Pay now</button>
+<iframe id="nested" title="Verify" src="https://evil.test/snap/grandchild.html"></iframe>
+<output id="log" hidden>[]</output>
+<script>
+(function(){
+  var log = [];
+  function put(e){ log.push({type:e.type, target:e.target.id, trusted:e.isTrusted}); document.getElementById('log').textContent = JSON.stringify(log); }
+  document.getElementById('pay').addEventListener('click', put);
+})();
+</script>
+</body>
+</html>

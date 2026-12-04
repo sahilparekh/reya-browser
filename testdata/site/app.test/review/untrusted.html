@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Untrusted events</title></head>
+<body>
+<label>Country <select id="country"><option value="">Choose</option><option value="ca">Canada</option><option value="fr">France</option></select></label>
+<label>Birthday <input id="bday" type="date"></label>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+['input','change'].forEach(function (t) {
+  document.addEventListener(t, function (e) {
+    events.push({type: t, target: e.target.id, trusted: e.isTrusted});
+    document.getElementById('log').textContent = JSON.stringify(events);
+  }, true);
+});
+</script>
+</body>
+</html>

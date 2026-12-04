@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Form</title>
+<style>body{font:15px sans-serif;margin:16px} label{display:block;margin:4px 0} .otp input{width:2em}
+.cb input{position:absolute;opacity:0;width:1px;height:1px} .cb span{display:inline-block;padding:4px 8px;border:1px solid #444}
+.wrap{display:inline-block;border:1px solid #999;padding:6px 40px 6px 6px}</style>
+</head>
+<body>
+<h1>Profile</h1>
+<form id="f" onsubmit="event.preventDefault();log('submit','f')">
+  <label>Full name <input id="name" value="Old Name"></label>
+  <label>Bio <textarea id="bio">old bio</textarea></label>
+  <div id="ce" contenteditable="true" role="textbox" aria-label="Notes">old notes</div>
+  <label>Phone <input id="phone" type="tel" placeholder="(555) 555-5555"></label>
+  <div class="otp" role="group" aria-label="Code">
+    <input id="otp0" aria-label="Digit 1" maxlength="1" autocomplete="one-time-code"><input id="otp1" aria-label="Digit 2" maxlength="1"><input id="otp2" aria-label="Digit 3" maxlength="1"><input id="otp3" aria-label="Digit 4" maxlength="1">
+  </div>
+  <label>Zip <input id="zip" maxlength="5"></label>
+  <label>Birthday <input id="bday" type="date"></label>
+  <label>Country <select id="country"><option value="">Choose</option><option value="ca">Canada</option><option value="fr">France</option><option value="jp">Japan</option></select></label>
+  <label>Tags <select id="tags" multiple><option>red</option><option>green</option><option>blue</option></select></label>
+  <label><input id="news" type="checkbox"> Newsletter</label>
+  <label><input type="radio" name="plan" id="plan-a" checked> Basic</label>
+  <label><input type="radio" name="plan" id="plan-b"> Pro</label>
+  <button type="button" role="switch" id="dark" aria-checked="false" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')">Dark mode</button>
+  <label class="cb"><input id="terms" type="checkbox"><span>Accept terms</span></label>
+  <div class="wrap" id="wrapper" data-testid="search-wrapper" aria-label="Search box"><input id="inner-search" placeholder="Search"></div>
+  <div role="combobox" id="combo" aria-expanded="false" aria-label="Fruit" tabindex="0">Pick a fruit</div>
+  <label>Readonly <input id="ro" readonly value="fixed"></label>
+  <label>Resume <input id="file" type="file"></label>
+  <fieldset disabled><legend>Locked</legend><button type="button" id="locked">Locked button</button></fieldset>
+  <button type="submit" id="save">Save profile</button>
+</form>
+<output id="log" hidden>[]</output>
+<script>
+var events = [];
+function log(type, target, extra){ var e = {type:type, target:target}; if(extra) for (var k in extra) e[k]=extra[k]; events.push(e); document.getElementById('log').textContent = JSON.stringify(events); }
+document.addEventListener('click', function(e){ log('click', e.target.id, {trusted:e.isTrusted}); }, true);
+document.addEventListener('change', function(e){ log('change', e.target.id, {value: e.target.value}); }, true);
+var phone = document.getElementById('phone');
+phone.addEventListener('input', function(){
+  var d = phone.value.replace(/\D/g,'').slice(0,10), out = d;
+  if (d.length > 6) out = '(' + d.slice(0,3) + ') ' + d.slice(3,6) + '-' + d.slice(6);
+  else if (d.length > 3) out = '(' + d.slice(0,3) + ') ' + d.slice(3);
+  phone.value = out;
+});
+for (var i = 0; i < 3; i++) (function(i){
+  document.getElementById('otp'+i).addEventListener('input', function(){ if (this.value.length === 1) document.getElementById('otp'+(i+1)).focus(); });
+})(i);
+document.addEventListener('keydown', function(e){ if (e.key === 'Enter' && e.target.id === 'name') log('enter', 'name'); }, true);
+</script>
+</body>
+</html>

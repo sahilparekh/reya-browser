@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shadow</title></head>
+<body>
+<h1>Shadow roots</h1>
+<div id="open-host"></div>
+<div id="closed-host"></div>
+<fancy-card id="slotted"><button id="light-btn" slot="action">Light button</button></fancy-card>
+<output id="log" hidden>[]</output>
+<script>
+(function(){
+  var log = [];
+  function put(e){ var t = e.composedPath()[0]; log.push({type:e.type, target:t.id, trusted:e.isTrusted, value:t.value}); document.getElementById('log').textContent = JSON.stringify(log); }
+  var open = document.getElementById('open-host').attachShadow({mode:'open'});
+  open.innerHTML = '<button id="open-btn">Open button</button><input id="open-input" aria-label="Open field" value="old">';
+  var closed = document.getElementById('closed-host').attachShadow({mode:'closed'});
+  closed.innerHTML = '<button id="closed-btn">Closed button</button><input id="closed-input" aria-label="Closed field" value="was here">';
+  open.addEventListener('click', put); closed.addEventListener('click', put);
+  closed.addEventListener('input', put);
+  var card = document.getElementById('slotted').attachShadow({mode:'closed'});
+  card.innerHTML = '<section aria-label="Card"><span>Card body</span><slot name="action"></slot></section>';
+  document.getElementById('light-btn').addEventListener('click', put);
+})();
+</script>
+</body>
+</html>
