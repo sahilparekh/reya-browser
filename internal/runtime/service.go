@@ -69,6 +69,10 @@ type Options struct {
 	SweepOrphans bool
 	// ReapInterval overrides the idle reaper's tick (tests); 0 keeps the default.
 	ReapInterval time.Duration
+	// Restart is what happens when a session's browser crashes. Empty means never: the
+	// session stays crashed. supervisor.RestartOnCrash starts a new browser in the same
+	// session, which keeps the session's taint and the sites that held a secret.
+	Restart supervisor.RestartPolicy
 
 	// Logger receives diagnostics. Nil discards them. It never receives secret values.
 	Logger *slog.Logger
@@ -171,6 +175,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		ReapInterval:  o.ReapInterval,
 		PrivateReads:  s.cfg.Sessions.PrivateReads,
 		AgentForce:    s.cfg.Sessions.AgentForce,
+		Restart:       o.Restart,
 		Logger:        log,
 	}
 	s.mgr, err = session.New(so)

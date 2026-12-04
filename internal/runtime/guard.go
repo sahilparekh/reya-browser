@@ -51,6 +51,7 @@ const maxDocs = 32
 type evalGuard struct {
 	mu   sync.Mutex
 	tabs map[string]*tabDoc
+	held map[string][]heldRec // secrets typed, per tab (see carryHeld)
 }
 
 func remember(list []string, loader string) []string {
@@ -170,7 +171,8 @@ func (b *Browser) knownLoader(tab string) string {
 // markPrompt records that a prompt on tab is being answered with a secret, in the document that
 // is current now. The page cannot be asked while the prompt is open; when its loader was not
 // seen yet, the next check takes the document current then.
-func (b *Browser) markPrompt(tab string) {
+func (b *Browser) markPrompt(tab string, frames []string) {
+	b.recordHeld(tab, frames)
 	l := b.knownLoader(tab)
 	b.guard.mu.Lock()
 	defer b.guard.mu.Unlock()
@@ -287,6 +289,11 @@ func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
 	if _, err := b.Tabs.Target(tab); err != nil {
 		b.forget(tab)
 		return nil // the caller reports the missing tab
+	}
+	if b.reachesCarried(ctx, tab) {
+		return action.New(vault.CodeEvaluateBlocked,
+			"a page of this site held a secret when the session's browser went away, and this tab can reach that site, so scripts and raw reads are refused here for the rest of the session",
+			"Use snapshot to look at the page and click or fill to act; for scripts, use a new session.")
 	}
 	holders := b.secretHolders(ctx)
 	if len(holders) == 0 {

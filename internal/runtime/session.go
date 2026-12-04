@@ -45,6 +45,9 @@ type Session struct {
 
 	// taint is the sites the agent's own code ran on in this session (see taint.go).
 	taint taintSet
+	// carried is the sites that held a secret when an earlier browser of the session went away
+	// (see carryHeld).
+	carried taintSet
 
 	mu        sync.Mutex
 	cur       *Browser
@@ -170,6 +173,7 @@ func (rt *Session) setup(_ context.Context, inst *supervisor.Instance) error {
 	closed := rt.closed
 	rt.mu.Unlock()
 	if old != nil {
+		rt.carryHeld(old)
 		old.close()
 	}
 	if closed {

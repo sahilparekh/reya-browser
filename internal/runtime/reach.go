@@ -2,10 +2,18 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net"
 	"net/url"
 	"strings"
 	"time"
 
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/reya-ai/reya-browser/internal/worlds"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -20,85 +28,195 @@ import (
 // documents can share storage and channels, and can become same-origin through document.domain).
 // When a tab's frames cannot be read, it is taken to reach everything.
 
-// siteOf returns the site of an origin ("https://example.co.uk" for
-// "https://login.example.co.uk:8443"), "" for an opaque origin (it reaches nothing), and ok=false
-// when the origin cannot be read.
+// siteOf returns the site key of an origin or URL for taint and reach: its registrable domain
+// ("example.co.uk" for "https://login.example.co.uk:8443"), with scheme and port dropped, since
+// http and https pages of one domain share cookies and can frame and navigate each other. An IP
+// literal or a single-label host is its own site. Hosts are lower-cased, lose a trailing dot and
+// are converted to punycode. Schemes other than http(s) and ws(s) keep their scheme
+// ("chrome://newtab"); host-less file: URLs share the site "file://". A blob: URL takes the site
+// of the origin inside it.
+//
+// ok is false when the origin cannot be attributed to a site: "null" and other opaque origins
+// (sandboxed frames, data: documents), about: and javascript: URLs, and anything unparsable.
+// Callers decide whether a creator frame can stand in for it; otherwise it means unsure.
+//
+// This key is coarser than the frame-origin check that decides where a secret may be typed,
+// which stays exact (scheme, host and port).
 func siteOf(origin string) (site string, ok bool) {
-	if origin == "" || origin == "null" || origin == "://" {
-		return "", true
+	o := strings.TrimSpace(origin)
+	if len(o) > 5 && strings.EqualFold(o[:5], "blob:") {
+		o = o[5:]
 	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" {
+	u, err := url.Parse(o)
+	if err != nil || u.Scheme == "" || u.Opaque != "" {
 		return "", false
 	}
-	switch u.Scheme {
-	case "data", "javascript", "blob", "about":
-		return "", true // opaque, or inherited (then the frame tree gives the real origin)
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "data", "about", "javascript", "blob":
+		return "", false
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if host == "" {
-		return u.Scheme + "://", true // file: and other host-less schemes share one site
+		if scheme == "file" {
+			return "file://", true
+		}
+		return "", false
 	}
-	reg, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if a, err := idna.Punycode.ToASCII(host); err == nil {
+		host = a
+	} else {
+		return "", false
+	}
+	reg := host
+	if net.ParseIP(host) == nil && strings.Contains(host, ".") {
+		if r, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+			reg = r
+		}
+	}
+	switch scheme {
+	case "http", "https", "ws", "wss":
+		return reg, true
+	}
+	return scheme + "://" + reg, true
+}
+
+// frameSite attributes a frame to a site from its document's real origin. The frame tree's
+// own securityOrigin is derived from the frame's address, so it says nothing for an about:srcdoc,
+// about:blank, data: or blob: frame and hides that a frame is sandboxed; the document's origin
+// (self.origin, read in an isolated world) tells. An opaque origin cannot be attributed (a
+// sandboxed frame, a data: document), except for a tab's own empty start page, which holds
+// nothing, and a top-level about:blank or data: page with an opener, whose reach is the opener
+// link's (see reaches).
+func frameSite(docOrigin, frameURL string, top, hasOpener bool) (site string, ok bool) {
+	if s, ok := siteOf(docOrigin); ok {
+		return s, true
+	}
+	lu := strings.ToLower(frameURL)
+	blank := lu == "" || lu == "about:blank" || strings.HasPrefix(lu, "about:blank#") || strings.HasPrefix(lu, "about:blank?")
+	switch {
+	case top && blank && !hasOpener:
+		return "", true
+	case top && hasOpener && (blank || strings.HasPrefix(lu, "data:")):
+		return "", true
+	}
+	return "", false
+}
+
+// webAddress reports whether a frame's address names the origin its document has, unless the
+// frame is sandboxed: http(s), ws(s) and file addresses.
+func webAddress(u string) bool {
+	p, err := url.Parse(u)
 	if err != nil {
-		reg = host // an IP address, localhost or a bare public suffix: the host is the site
+		return false
 	}
-	return u.Scheme + "://" + reg, true
+	switch strings.ToLower(p.Scheme) {
+	case "http", "https", "ws", "wss", "file":
+		return true
+	}
+	return false
+}
+
+// docOrigin reads the real origin of a frame's document ("null" when opaque).
+func (b *Browser) docOrigin(ctx context.Context, s *cdp.Session, frame string) (string, error) {
+	if b.inst.Worlds == nil {
+		return "", errors.New("no isolated worlds")
+	}
+	ro, err := b.inst.Worlds.Call(ctx, s, cdproto.FrameID(frame), "function(){return String(self.origin)}", nil,
+		worlds.CallOptions{ReturnByValue: true})
+	if err != nil || ro == nil {
+		return "", errors.Join(err, errors.New("no result"))
+	}
+	var o string
+	if err := json.Unmarshal(ro.Value, &o); err != nil {
+		return "", err
+	}
+	return o, nil
 }
 
 // tabSites returns the sites of every frame of a tab (its own frame tree, plus out-of-process
-// frames the target registry knows). ok is false when they cannot be read.
+// frames the target registry knows). ok is false when they cannot be read, or a frame cannot be
+// attributed to a site. A frame at a web address counts with that address's site even when it
+// is sandboxed (that only narrows what it reaches); any other frame counts with its document's
+// origin.
 func (b *Browser) tabSites(ctx context.Context, tab string) (map[string]bool, bool) {
 	tg, err := b.Tabs.Target(tab)
 	if err != nil {
 		return nil, false
 	}
+	hasOpener := b.hasOpener(tab, tg)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var res struct {
-		FrameTree frameNode `json:"frameTree"`
-	}
-	if err := tg.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
-		return nil, false
-	}
 	sites := map[string]bool{}
 	ok := true
-	add := func(origin string) {
-		s, known := siteOf(origin)
-		if !known {
-			ok = false
+	for i, t := range b.frameRoots(tab, tg) {
+		var res struct {
+			FrameTree frameNode `json:"frameTree"`
 		}
-		if s != "" {
-			sites[s] = true
+		if err := t.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
+			return nil, false
 		}
-	}
-	var walk func(n *frameNode, depth int)
-	walk = func(n *frameNode, depth int) {
-		if n == nil || depth > 64 {
-			ok = false
-			return
+		var walk func(n *frameNode, depth int)
+		walk = func(n *frameNode, depth int) {
+			if n == nil || depth > 64 {
+				ok = false
+				return
+			}
+			origin := n.Frame.SecurityOrigin
+			if !webAddress(n.Frame.URL) {
+				if o, err := b.docOrigin(ctx, t.Session(), n.Frame.ID); err == nil {
+					origin = o
+				} else {
+					origin = ""
+				}
+			}
+			s, known := frameSite(origin, n.Frame.URL, i == 0 && depth == 0, hasOpener)
+			if !known {
+				ok = false
+			}
+			if s != "" {
+				sites[s] = true
+			}
+			for j := range n.ChildFrames {
+				walk(&n.ChildFrames[j], depth+1)
+			}
 		}
-		origin := n.Frame.SecurityOrigin
-		if origin == "" {
-			origin = n.Frame.URL
-		}
-		add(origin)
-		for i := range n.ChildFrames {
-			walk(&n.ChildFrames[i], depth+1)
-		}
-	}
-	walk(&res.FrameTree, 0)
-	for _, info := range b.inst.Targets.Targets() {
-		if info.Type == "iframe" && tabOf(b.inst.Targets, b.Tabs, info, 0) == tab {
-			add(info.URL)
-		}
+		walk(&res.FrameTree, 0)
 	}
 	return sites, ok
+}
+
+// hasOpener reports whether a tab was opened by another page.
+func (b *Browser) hasOpener(tab string, tg *targets.Target) bool {
+	if info, ok := b.inst.Targets.Get(tg.ID()); ok && info.OpenerID != "" {
+		return true
+	}
+	for _, t := range b.Tabs.List().Tabs {
+		if t.ID == tab && t.Opener != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// frameRoots returns the tab's own target and its out-of-process frames (each with its own
+// frame tree).
+func (b *Browser) frameRoots(tab string, tg *targets.Target) []*targets.Target {
+	roots := []*targets.Target{tg}
+	for _, info := range b.inst.Targets.Targets() {
+		if info.Type == "iframe" && tabOf(b.inst.Targets, b.Tabs, info, 0) == tab {
+			if t := b.inst.Targets.Target(info.TargetID); t != nil {
+				roots = append(roots, t)
+			}
+		}
+	}
+	return roots
 }
 
 // frameNode is one node of Page.getFrameTree's result.
 type frameNode struct {
 	Frame struct {
+		ID             string `json:"id"`
 		URL            string `json:"url"`
 		SecurityOrigin string `json:"securityOrigin"`
 	} `json:"frame"`
@@ -193,4 +311,91 @@ func (r *reacher) reaches(a, c string) bool {
 		}
 	}
 	return false
+}
+
+// urlOrigin is the origin the page engine and the tab layer give a frame from its address:
+// scheme and host, lower-cased; "" for an address without a host (about:srcdoc, data:, blob:).
+func urlOrigin(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme == "" || p.Host == "" {
+		return ""
+	}
+	return strings.ToLower(p.Scheme) + "://" + strings.ToLower(p.Host)
+}
+
+// fieldFramesTraceable reports whether the frame a field is in, and every frame above it, has a
+// document origin that can be attributed to a site. The field's frame chain (origins, innermost
+// first) is built from frame addresses: a frame without a host (srcdoc, data:, blob:) is folded
+// into its parent, and a sandboxed frame shows its address's origin, so the chain alone cannot
+// tell an opaque frame. Every frame of the tab whose address-derived origin matches the chain's
+// first entry could be the field's frame: all of them, and their ancestors, are checked by their
+// documents' real origins. It is false, too, when the frames cannot be read or none matches.
+func (b *Browser) fieldFramesTraceable(ctx context.Context, tab string, origins []string) bool {
+	if len(origins) == 0 {
+		return false
+	}
+	want := strings.ToLower(origins[0])
+	tg, err := b.Tabs.Target(tab)
+	if err != nil {
+		return false
+	}
+	hasOpener := b.hasOpener(tab, tg)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	type step struct {
+		s     *cdp.Session
+		frame string
+		url   string
+		top   bool
+	}
+	checked := map[string]bool{}
+	attributable := func(st step) bool {
+		key := string(st.s.ID()) + "/" + st.frame
+		if v, ok := checked[key]; ok {
+			return v
+		}
+		o, err := b.docOrigin(ctx, st.s, st.frame)
+		_, ok := frameSite(o, st.url, st.top, hasOpener)
+		ok = ok && err == nil
+		checked[key] = ok
+		return ok
+	}
+	found, bad := false, false
+	for i, t := range b.frameRoots(tab, tg) {
+		var res struct {
+			FrameTree frameNode `json:"frameTree"`
+		}
+		if err := t.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
+			return false
+		}
+		var walk func(n *frameNode, path []step, parentOrigin string, depth int)
+		walk = func(n *frameNode, path []step, parentOrigin string, depth int) {
+			if n == nil || depth > 64 || bad {
+				bad = true
+				return
+			}
+			path = append(path[:len(path):len(path)], step{t.Session(), n.Frame.ID, n.Frame.URL, i == 0 && depth == 0})
+			uo := urlOrigin(n.Frame.URL)
+			if uo == "" {
+				uo = parentOrigin // folded into the parent; at an out-of-process root, unknown
+			}
+			if uo == want || uo == "" {
+				found = found || uo == want
+				for _, st := range path {
+					if !attributable(st) {
+						bad = true
+						return
+					}
+				}
+			}
+			for j := range n.ChildFrames {
+				walk(&n.ChildFrames[j], path, uo, depth+1)
+			}
+		}
+		walk(&res.FrameTree, nil, "", 0)
+		if bad {
+			return false
+		}
+	}
+	return found
 }

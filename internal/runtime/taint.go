@@ -110,7 +110,7 @@ func (b *Browser) taintOpen(ctx context.Context) {
 	for _, t := range b.Tabs.List().Tabs {
 		sites, ok := b.tabSites(ctx, t.ID)
 		if !ok {
-			s, sok := siteOf(t.URL)
+			s, sok := frameSite(t.URL, t.URL, true, t.Opener != nil)
 			if !sok {
 				b.rt.taint.setAll()
 				return
@@ -118,7 +118,7 @@ func (b *Browser) taintOpen(ctx context.Context) {
 			sites = map[string]bool{s: true}
 			for _, info := range b.inst.Targets.Targets() {
 				if info.Type == "iframe" && tabOf(b.inst.Targets, b.Tabs, info, 0) == t.ID {
-					fs, fok := siteOf(info.URL)
+					fs, fok := frameSite(info.URL, info.URL, false, false)
 					if !fok {
 						b.rt.taint.setAll()
 						return
@@ -156,12 +156,7 @@ func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
 	reqSite, reqOK := siteOf(c.URL)
 	b := rt.current()
 	if b == nil {
-		if reqOK {
-			rt.taint.add(map[string]bool{reqSite: true})
-		} else {
-			rt.taint.setAll()
-		}
-		return true
+		return false // between browsers (a restart): nothing can be checked, so nothing changes
 	}
 	if c.Tab == "" && c.TargetID != "" {
 		// The target was attached before its tab was known.
@@ -175,11 +170,14 @@ func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
 			known = false
 		}
 	}
-	if holders := b.secretHolders(ctx); len(holders) > 0 {
+	if holders := b.secretHolders(ctx); len(holders) > 0 || !rt.carried.empty() {
 		if !known || !reqOK {
 			return false
 		}
 		r := b.reacher(ctx)
+		if b.reachesCarried(ctx, c.Tab) || rt.carried.hit(map[string]bool{reqSite: true}) != "" {
+			return false
+		}
 		for _, h := range holders {
 			if r.reaches(c.Tab, h) {
 				return false
@@ -193,7 +191,7 @@ func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
 	if reqOK {
 		rt.taint.add(map[string]bool{reqSite: true})
 	} else {
-		rt.taint.setAll()
+		b.taintOpen(ctx) // the request's own site cannot be told
 	}
 	if !known {
 		b.taintOpen(ctx)
@@ -211,7 +209,7 @@ func (rt *Session) beforeChange(ctx context.Context, c network.Change) bool {
 // RouteGuard refuses a route that mocks or modifies responses while a page of the session holds
 // a secret: the content it serves could be script that reads the value.
 func (b *Browser) RouteGuard(ctx context.Context) error {
-	if len(b.secretHolders(ctx)) == 0 {
+	if len(b.secretHolders(ctx)) == 0 && b.rt.carried.empty() {
 		return nil
 	}
 	return action.New(vault.CodeEvaluateBlocked,
@@ -249,4 +247,83 @@ func (b *Browser) secretGuard(ctx context.Context, tab string, origins []string)
 	default:
 		return action.SecretDocumentScripted(hit)
 	}
+}
+
+// Secrets across a browser restart. When the session's browser is replaced (it crashed and was
+// restarted), the pages that held a secret are gone, and so is the page engine's record of
+// them, but a restored or reloaded page of the same site could still show the value (form
+// restore, autofill, or the site's own storage). The sites that held a secret when the old
+// browser went away are carried over: until the session ends, every tab that can reach one of
+// them is guarded as if it held a secret (no eval, raw reads or response-changing routes).
+
+// heldRec records a secret typed into a tab: the sites of the field's frame chain, and the
+// tab's main document at the time ("" when not known).
+type heldRec struct {
+	loader string
+	sites  map[string]bool
+}
+
+// recordHeld notes that a secret is being typed into a field of tab whose frame chain is
+// origins.
+func (b *Browser) recordHeld(tab string, origins []string) {
+	sites := map[string]bool{}
+	for _, o := range origins {
+		if s, ok := siteOf(o); ok {
+			sites[s] = true
+		}
+	}
+	l := b.knownLoader(tab)
+	b.guard.mu.Lock()
+	defer b.guard.mu.Unlock()
+	if b.guard.held == nil {
+		b.guard.held = map[string][]heldRec{}
+	}
+	recs := append(b.guard.held[tab], heldRec{loader: l, sites: sites})
+	if len(recs) > maxDocs {
+		recs = recs[len(recs)-maxDocs:]
+	}
+	b.guard.held[tab] = recs
+}
+
+// heldSites returns the sites whose documents still held a secret as last seen, without asking
+// the browser (it may be gone). A record whose document is not known counts.
+func (b *Browser) heldSites() (map[string]bool, bool) {
+	b.guard.mu.Lock()
+	defer b.guard.mu.Unlock()
+	out := map[string]bool{}
+	unknown := false
+	for tab, recs := range b.guard.held {
+		d := b.guard.tabs[tab]
+		for _, r := range recs {
+			if r.loader != "" && d != nil && d.loader != "" && d.loader != r.loader {
+				continue // that document was left
+			}
+			if len(r.sites) == 0 {
+				unknown = true
+			}
+			for s := range r.sites {
+				out[s] = true
+			}
+		}
+	}
+	return out, unknown
+}
+
+// carryHeld moves what the old browser held into the session's carried set.
+func (rt *Session) carryHeld(old *Browser) {
+	sites, unknown := old.heldSites()
+	if unknown {
+		rt.carried.setAll()
+	}
+	rt.carried.add(sites)
+}
+
+// reachesCarried reports whether tab, or a tab linked to it by an opener, is on a site carried
+// over from an earlier browser of the session. Unsure means yes.
+func (b *Browser) reachesCarried(ctx context.Context, tab string) bool {
+	if b.rt.carried.empty() {
+		return false
+	}
+	sites, ok := b.linkedSites(ctx, tab)
+	return !ok || b.rt.carried.hit(sites) != ""
 }

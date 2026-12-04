@@ -238,8 +238,31 @@ func (rt *Session) current() *Browser {
 // secretGuard refuses text that holds a secret placeholder for a field of tab whose frame chain
 // is origins when the agent's own code has run on one of those sites, or on a site of a tab
 // linked to it (see taint.go).
-func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string, text string) error {
-	if !vault.HasPlaceholder(text) || rt.taint.empty() {
+func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string, text string, prompt bool) error {
+	if !vault.HasPlaceholder(text) {
+		return nil
+	}
+	// A frame whose origin cannot be traced to a site (a sandboxed frame, a data: document)
+	// could belong to anyone: no secret is typed into a chain that holds one.
+	untraceable := func() error {
+		return action.New(vault.CodeFrameDenied,
+			"the field is in a frame whose origin cannot be traced to a site (a sandboxed or data: frame), so no secret is typed into it",
+			"Open the page that frame shows in a tab of its own and fill the secret there, or type the value yourself.")
+	}
+	for _, o := range origins {
+		if _, ok := siteOf(o); !ok {
+			return untraceable()
+		}
+	}
+	if !prompt {
+		// The chain is built from frame addresses; the frames themselves tell an opaque one.
+		// (While a prompt is open its page cannot be read: its chain above is all there is.)
+		br := rt.current()
+		if br == nil || !br.fieldFramesTraceable(ctx, tab, origins) {
+			return untraceable()
+		}
+	}
+	if rt.taint.empty() {
 		return nil
 	}
 	br := rt.current()
@@ -261,7 +284,7 @@ func (rt *Session) transform(tab string) page.TextTransform {
 		if f.Tool == "type" {
 			act = vault.ActionType
 		}
-		if err := rt.secretGuard(ctx, tab, f.Origins, text); err != nil {
+		if err := rt.secretGuard(ctx, tab, f.Origins, text, false); err != nil {
 			return nil, err
 		}
 		segs, err := rt.expand(ctx, tab, f.Origins, act, text)
@@ -272,6 +295,14 @@ func (rt *Session) transform(tab string) page.TextTransform {
 			return []page.Segment{{Text: text}}, nil
 		}
 		defer WipeSecretSegments(segs)
+		if br := rt.current(); br != nil {
+			for _, sg := range segs {
+				if sg.Secret {
+					br.recordHeld(tab, f.Origins)
+					break
+				}
+			}
+		}
 		out := make([]page.Segment, 0, len(segs))
 		for _, sg := range segs {
 			if !sg.Secret {
@@ -305,7 +336,7 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 		}
 		return text, nil
 	}
-	if err := rt.secretGuard(ctx, d.Tab, frames, text); err != nil {
+	if err := rt.secretGuard(ctx, d.Tab, frames, text, true); err != nil {
 		return "", err
 	}
 	segs, err := rt.expand(ctx, d.Tab, frames, vault.ActionType, text)
@@ -326,7 +357,7 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 			vault.Hint(vault.CodeTargetChanged))
 	}
 	// The answer reaches the page's script directly: the prompt's tab now holds it.
-	br.markPrompt(d.Tab)
+	br.markPrompt(d.Tab, d.Frames)
 	var b strings.Builder
 	for _, sg := range segs {
 		if sg.Secret {
