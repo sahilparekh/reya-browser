@@ -491,16 +491,22 @@ func (v Verdict) MarshalText() ([]byte, error) { return []byte(v.String()), nil 
 const (
 	methodRuntimeEnable               = "Runtime.enable"
 	methodRuntimeDisable              = "Runtime.disable"
-	methodDebuggerEnable              = "Debugger.enable"
-	methodDebuggerDisable             = "Debugger.disable"
 	methodDebuggerAsyncCallStackDepth = "Debugger.setAsyncCallStackDepth"
 )
 
 // EnableDebugDomains turns on what full console, exception and async-stack
-// capture need: Runtime.enable, Debugger.enable and, when asyncStackDepth is
-// positive, Debugger.setAsyncCallStackDepth{maxDepth: asyncStackDepth}.
+// capture need: Runtime.enable and, when asyncStackDepth is positive,
+// Debugger.setAsyncCallStackDepth{maxDepth: asyncStackDepth}.
 //
-// Pages can detect every one of these, so this is the sanctioned path for an
+// It never enables the Debugger domain, so a page's debugger statement,
+// breakpoints and pause-on-exception stay inert: with no debugger agent
+// enabled on the target nothing can pause it, and nobody would resume it.
+// Async stacks do not need the Debugger domain: Chrome accepts
+// setAsyncCallStackDepth while Runtime is enabled on the session (that is
+// how its experimental Runtime alias of the command works), and collects
+// async stacks for promises and scheduled tasks from then on.
+//
+// Pages can detect these calls, so this is the sanctioned path for an
 // opt-in debug mode, and it only works when the connection's policy mode is
 // ModeOff (the session is stealth-degraded). In any other mode it sends
 // nothing and returns a CDP_POLICY_DENIED error. Each call is still audited,
@@ -512,23 +518,29 @@ func (s *Session) EnableDebugDomains(ctx context.Context, asyncStackDepth int) e
 	if err := s.Call(ctx, methodRuntimeEnable, nil, nil); err != nil {
 		return err
 	}
-	if err := s.Call(ctx, methodDebuggerEnable, nil, nil); err != nil {
+	if asyncStackDepth <= 0 {
+		return nil
+	}
+	if err := s.Call(ctx, methodDebuggerAsyncCallStackDepth, map[string]int{"maxDepth": asyncStackDepth}, nil); err != nil {
 		return err
 	}
-	if asyncStackDepth > 0 {
-		return s.Call(ctx, methodDebuggerAsyncCallStackDepth, map[string]int{"maxDepth": asyncStackDepth}, nil)
-	}
+	s.asyncStacks.Store(true)
 	return nil
 }
 
-// DisableDebugDomains undoes EnableDebugDomains (Debugger.disable, then
-// Runtime.disable). Like it, it only works in ModeOff.
+// DisableDebugDomains undoes EnableDebugDomains: it sets the async stack
+// depth back to 0 if EnableDebugDomains raised it (Runtime.disable alone
+// would leave Chrome collecting async stacks), then sends Runtime.disable.
+// Like EnableDebugDomains, it only works in ModeOff.
 func (s *Session) DisableDebugDomains(ctx context.Context) error {
 	if err := s.requireOff("DisableDebugDomains"); err != nil {
 		return err
 	}
-	if err := s.Call(ctx, methodDebuggerDisable, nil, nil); err != nil {
-		return err
+	if s.asyncStacks.Swap(false) {
+		if err := s.Call(ctx, methodDebuggerAsyncCallStackDepth, map[string]int{"maxDepth": 0}, nil); err != nil {
+			s.asyncStacks.Store(true)
+			return err
+		}
 	}
 	return s.Call(ctx, methodRuntimeDisable, nil, nil)
 }

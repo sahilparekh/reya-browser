@@ -38,7 +38,8 @@ const (
 	NoticeDetectable = "stealth.detectable"
 	// NoticeOverflow: a session's event mailbox hit its soft cap and the
 	// oldest non-critical events were dropped (Data: dropped), or it hit the
-	// hard cap and the session was failed (Data: fatal=true).
+	// hard cap and the session was failed (Data: fatal=true). A holder of
+	// the session can use Session.OnOverflow or Session.DroppedEvents instead.
 	NoticeOverflow = "cdp.overflow"
 	// NoticeDisconnected: the connection closed. Data: error.
 	NoticeDisconnected = "cdp.disconnected"

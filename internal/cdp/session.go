@@ -50,6 +50,10 @@ type Session struct {
 
 	dispatcherID atomic.Uint64 // goroutine id of the dispatcher
 
+	dropped     atomic.Uint64 // events shed from mb
+	overflow    overflowSignal
+	asyncStacks atomic.Bool // EnableDebugDomains raised the async stack depth
+
 	// Consumers, guarded by cmu. Handler slices are copy-on-write so the
 	// dispatcher can read one without holding the lock while it runs them.
 	cmu        sync.Mutex
@@ -396,6 +400,8 @@ func (s *Session) enqueue(ev Event) bool {
 	accepted, shed, overflow := s.mb.put(ev, c.mbEvents, c.mbBytes)
 	if shed > 0 {
 		c.dropped.Add(uint64(shed))
+		s.dropped.Add(uint64(shed))
+		s.overflow.signal(s, shed)
 		c.log.Warn("cdp event queue overflow; dropped oldest non-critical events",
 			"session", string(s.id), "dropped", shed)
 		c.notify(Notice{Type: NoticeOverflow, SessionID: s.id, Data: map[string]any{"dropped": shed}})

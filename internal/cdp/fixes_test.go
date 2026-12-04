@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -180,7 +181,9 @@ func TestCriticalFloodFailsSession(t *testing.T) {
 }
 
 // Debug domains are reachable only through EnableDebugDomains, and only in
-// off mode.
+// ModeOff. Debug mode never enables the Debugger domain, so a page's
+// debugger statement cannot pause it: async stacks are set on top of
+// Runtime alone, and undone on disable.
 func TestEnableDebugDomains(t *testing.T) {
 	cdp.CheckNoLeaks(t)
 	conn, fake, rec, _ := policyConn(t, cdp.ModeStandard)
@@ -194,20 +197,54 @@ func TestEnableDebugDomains(t *testing.T) {
 		t.Fatalf("frames written in standard mode: %+v", rec.Frames())
 	}
 	conn.Policy().SetMode(cdp.ModeOff)
+	base := 0
+	sent := func() []string {
+		var out []string
+		for _, f := range rec.Frames()[base:] {
+			if f.SessionID != "P" {
+				t.Errorf("frame on session %q: %+v", f.SessionID, f)
+			}
+			out = append(out, f.Method+" "+string(f.Params))
+		}
+		return out
+	}
+	want := func(step string, w ...string) {
+		t.Helper()
+		if got := sent(); !slices.Equal(got, w) {
+			t.Fatalf("%s: frames\n got %q\nwant %q", step, got, w)
+		}
+	}
+
 	if err := page.EnableDebugDomains(ctx, 32); err != nil {
 		t.Fatal(err)
 	}
-	var methods []string
-	for _, f := range rec.Frames() {
-		methods = append(methods, f.Method)
+	want("enable with async stacks",
+		"Runtime.enable ",
+		`Debugger.setAsyncCallStackDepth {"maxDepth":32}`)
+	if err := page.DisableDebugDomains(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if len(methods) != 3 || rec.Frames()[2].SessionID != "P" || string(rec.Frames()[2].Params) != `{"maxDepth":32}` {
-		t.Fatalf("frames: %v %+v", methods, rec.Frames())
+	want("disable",
+		"Runtime.enable ",
+		`Debugger.setAsyncCallStackDepth {"maxDepth":32}`,
+		`Debugger.setAsyncCallStackDepth {"maxDepth":0}`,
+		"Runtime.disable ")
+
+	base = len(rec.Frames())
+	if err := page.EnableDebugDomains(ctx, 0); err != nil {
+		t.Fatal(err)
 	}
 	if err := page.DisableDebugDomains(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if conn.Audit().Count(rec.Frames()[0].Method, cdp.VerdictWarned) != 1 {
+	want("Runtime only", "Runtime.enable ", "Runtime.disable ")
+
+	for _, f := range fake.Requests() {
+		if f.Method == "Debugger.enable" || f.Method == "Debugger.setSkipAllPauses" {
+			t.Fatalf("debug mode sent %s", f.Method)
+		}
+	}
+	if conn.Audit().Count("Runtime.enable", cdp.VerdictWarned) != 2 {
 		t.Fatalf("audit: %+v", conn.Audit().Counts())
 	}
 }
