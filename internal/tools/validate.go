@@ -1,0 +1,389 @@
+package tools
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+)
+
+// maxProblems caps how many problems one INVALID_PARAMS message lists.
+const maxProblems = 20
+
+// Validate checks raw JSON arguments against the tool's schema and its Check rules. It reports
+// unknown keys (with a suggestion for likely typos), missing required keys, wrong types, values
+// outside an enum or a range, and per-action requirements, as one INVALID_PARAMS error. An action
+// reserved for humans yields HUMAN_ONLY.
+func (s *ToolSpec) Validate(args json.RawMessage) error {
+	if s.schema == nil {
+		return action.New(CodeInternal, s.Name+" is not registered", "")
+	}
+	obj, err := parseArgs(args)
+	if err != nil {
+		return action.Wrap(err, CodeInvalidParams, err.Error(), "send one JSON object, e.g. "+s.firstExampleArgs())
+	}
+	if a, ok := obj["action"].(string); ok && slices.Contains(s.HumanActions, a) {
+		return action.New(CodeHumanOnly, fmt.Sprintf("%s %s is for a human operator only", s.Name, a),
+			fmt.Sprintf("ask the user to run `reya-browser %s %s` in a terminal", s.Name, a))
+	}
+	return s.validateObject(obj, "")
+}
+
+// parseArgs decodes the argument object. Empty input and null mean {}.
+func parseArgs(args json.RawMessage) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(args)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{}, nil
+	}
+	var v any
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return nil, errors.New("arguments are not valid JSON: " + err.Error())
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("arguments must be a JSON object")
+	}
+	return obj, nil
+}
+
+// validateObject validates an already decoded argument object. prefix names where the object sits
+// when it is nested in another call (e.g. "steps[2].args" inside batch).
+func (s *ToolSpec) validateObject(obj map[string]any, prefix string) error {
+	dropNulls(obj)
+	var problems []string
+	checkValue(s.schema, obj, prefix, &problems)
+	if len(problems) == 0 {
+		if err := s.resolved.Validate(obj); err != nil {
+			problems = append(problems, at(prefix)+": "+err.Error())
+		}
+	}
+	if len(problems) == 0 && s.Check != nil {
+		if err := s.Check(obj); err != nil {
+			var ae *action.Error
+			if !errors.As(err, &ae) {
+				ae = action.New(CodeInvalidParams, err.Error(), "")
+			}
+			msg := ae.Message
+			if prefix != "" {
+				msg = prefix + ": " + msg
+			}
+			hint := ae.Hint
+			if hint == "" {
+				hint = "valid params for " + s.Name + ": " + strings.Join(s.paramNames(), ", ")
+			}
+			return action.New(CodeInvalidParams, msg, hint)
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	if len(problems) > maxProblems {
+		problems = append(problems[:maxProblems], fmt.Sprintf("and %d more problems", len(problems)-maxProblems))
+	}
+	return action.New(CodeInvalidParams, strings.Join(problems, "; "),
+		"valid params for "+s.Name+": "+strings.Join(s.paramNames(), ", "))
+}
+
+// MissingParam is the error a Check function returns when a parameter that the call needs is
+// absent, e.g. MissingParam("keys", "press") → `missing param "keys" (needed for press)`.
+func MissingParam(param, neededFor string) error {
+	msg := fmt.Sprintf("missing param %q", param)
+	if neededFor != "" {
+		msg += " (needed for " + neededFor + ")"
+	}
+	return action.New(CodeInvalidParams, msg, fmt.Sprintf("add %q to the arguments", param))
+}
+
+// actionNeeds returns a Check that requires params per `action` value.
+func actionNeeds(rules map[string][]string) func(map[string]any) error {
+	return func(args map[string]any) error {
+		a, _ := args["action"].(string)
+		for _, p := range rules[a] {
+			if _, ok := args[p]; !ok {
+				return MissingParam(p, a)
+			}
+		}
+		return nil
+	}
+}
+
+func (s *ToolSpec) paramNames() []string {
+	if len(s.schema.PropertyOrder) > 0 {
+		return s.schema.PropertyOrder
+	}
+	return sortedKeys(s.schema.Properties)
+}
+
+func (s *ToolSpec) firstExampleArgs() string {
+	if len(s.Examples) > 0 && s.Examples[0].Args != "" {
+		return s.Examples[0].Args
+	}
+	return "{}"
+}
+
+func at(path string) string {
+	if path == "" {
+		return "arguments"
+	}
+	return path
+}
+
+func checkValue(s *jsonschema.Schema, v any, path string, problems *[]string) {
+	if s == nil || len(*problems) > maxProblems {
+		return
+	}
+	if !typeMatches(s, v) {
+		*problems = append(*problems, fmt.Sprintf("%s must be %s", at(path), typeWord(s)))
+		return
+	}
+	if len(s.Enum) > 0 && !slices.ContainsFunc(s.Enum, func(e any) bool { return e == v }) {
+		allowed := make([]string, len(s.Enum))
+		for i, e := range s.Enum {
+			allowed[i] = fmt.Sprint(e)
+		}
+		msg := fmt.Sprintf("%s: %q is not one of %s", at(path), fmt.Sprint(v), strings.Join(allowed, "|"))
+		if str, ok := v.(string); ok {
+			if near := closest(str, allowed); near != "" {
+				msg += fmt.Sprintf(" (did you mean %s?)", near)
+			}
+		}
+		*problems = append(*problems, msg)
+		return
+	}
+	switch x := v.(type) {
+	case float64:
+		if s.Minimum != nil && x < *s.Minimum {
+			*problems = append(*problems, fmt.Sprintf("%s: %v is below the minimum %v", at(path), x, *s.Minimum))
+		}
+		if s.Maximum != nil && x > *s.Maximum {
+			*problems = append(*problems, fmt.Sprintf("%s: %v is above the maximum %v", at(path), x, *s.Maximum))
+		}
+	case map[string]any:
+		strict := s.AdditionalProperties != nil && s.AdditionalProperties.Not != nil
+		for _, k := range sortedKeys(x) {
+			ps, known := s.Properties[k]
+			child := joinPath(path, k)
+			switch {
+			case known:
+				checkValue(ps, x[k], child, problems)
+			case strict:
+				msg := fmt.Sprintf("unknown param %q", child)
+				if near := closest(k, sortedKeys(s.Properties)); near != "" {
+					msg += fmt.Sprintf(" (did you mean %s?)", joinPath(path, near))
+				}
+				*problems = append(*problems, msg)
+			default:
+				checkValue(s.AdditionalProperties, x[k], child, problems)
+			}
+		}
+		for _, req := range s.Required {
+			if _, ok := x[req]; !ok {
+				*problems = append(*problems, fmt.Sprintf("missing required param %q", joinPath(path, req)))
+			}
+		}
+	case []any:
+		if s.MinItems != nil && len(x) < *s.MinItems {
+			*problems = append(*problems, fmt.Sprintf("%s needs at least %d items, has %d", at(path), *s.MinItems, len(x)))
+			return
+		}
+		if s.MaxItems != nil && len(x) > *s.MaxItems {
+			*problems = append(*problems, fmt.Sprintf("%s allows at most %d items, has %d", at(path), *s.MaxItems, len(x)))
+			return
+		}
+		for i, it := range x {
+			checkValue(s.Items, it, fmt.Sprintf("%s[%d]", at(path), i), problems)
+		}
+	}
+}
+
+// dropNulls removes null members from objects, recursively: some clients send null for optional
+// params they don't use, which means the same as leaving them out.
+func dropNulls(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if e == nil {
+				delete(x, k)
+				continue
+			}
+			dropNulls(e)
+		}
+	case []any:
+		for _, e := range x {
+			dropNulls(e)
+		}
+	}
+}
+
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func schemaTypes(s *jsonschema.Schema) []string {
+	if s.Type != "" {
+		return []string{s.Type}
+	}
+	return s.Types
+}
+
+func typeMatches(s *jsonschema.Schema, v any) bool {
+	types := schemaTypes(s)
+	if len(types) == 0 {
+		return true
+	}
+	for _, t := range types {
+		switch x := v.(type) {
+		case string:
+			if t == "string" {
+				return true
+			}
+		case bool:
+			if t == "boolean" {
+				return true
+			}
+		case float64:
+			if t == "number" || (t == "integer" && isIntegral(x)) {
+				return true
+			}
+		case []any:
+			if t == "array" {
+				return true
+			}
+		case map[string]any:
+			if t == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isIntegral reports whether f is a whole number that an int64 holds exactly.
+func isIntegral(f float64) bool {
+	return f == math.Trunc(f) && math.Abs(f) <= 1<<53
+}
+
+func typeWord(s *jsonschema.Schema) string {
+	words := make([]string, 0, 3)
+	for _, t := range schemaTypes(s) {
+		switch t {
+		case "string":
+			words = append(words, "a string")
+		case "boolean":
+			words = append(words, "true or false")
+		case "integer":
+			words = append(words, "an integer")
+		case "number":
+			words = append(words, "a number")
+		case "array":
+			if s.Items != nil && s.Items.Type == "string" {
+				words = append(words, "a list of strings")
+			} else {
+				words = append(words, "a list")
+			}
+		case "object":
+			words = append(words, "an object")
+		}
+	}
+	return strings.Join(words, " or ")
+}
+
+// ---- typed decoding ----
+
+var decodeSchemas sync.Map // reflect.Type → *jsonschema.Schema
+
+// Decode unmarshals tool arguments into the parameter struct T, rejecting unknown keys. It accepts
+// what [ToolSpec.Validate] accepts: integral numbers written as 3000.0 or 3e3 decode into integer
+// fields. Call it in a handler after validation (which [Registry.Invoke] does).
+func Decode[T any](args json.RawMessage) (T, error) {
+	var v T
+	trimmed := bytes.TrimSpace(args)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return v, nil
+	}
+	data, err := normalizeIntegers(reflect.TypeFor[T](), trimmed)
+	if err != nil {
+		return v, action.Wrap(err, CodeInvalidParams, "invalid arguments: "+err.Error(), "")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return v, action.Wrap(err, CodeInvalidParams, "invalid arguments: "+err.Error(), "")
+	}
+	return v, nil
+}
+
+// normalizeIntegers rewrites numbers at integer positions of T's schema (3000.0, 3e3) as plain
+// integers, leaving every other value untouched. Types without a derivable schema pass through.
+func normalizeIntegers(t reflect.Type, data []byte) ([]byte, error) {
+	var schema *jsonschema.Schema
+	if cached, ok := decodeSchemas.Load(t); ok {
+		schema = cached.(*jsonschema.Schema)
+	} else {
+		s, err := buildSchema(reflect.Zero(t).Interface())
+		if err != nil {
+			return data, nil
+		}
+		decodeSchemas.Store(t, s)
+		schema = s
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if !intNormalize(schema, &v) {
+		return data, nil
+	}
+	return json.Marshal(v)
+}
+
+// intNormalize rewrites integral json.Numbers where s expects an integer. It reports whether it
+// changed anything.
+func intNormalize(s *jsonschema.Schema, v *any) bool {
+	if s == nil {
+		return false
+	}
+	changed := false
+	switch x := (*v).(type) {
+	case json.Number:
+		if slices.Contains(schemaTypes(s), "integer") && strings.ContainsAny(string(x), ".eE") {
+			if f, err := x.Float64(); err == nil && isIntegral(f) {
+				*v = json.Number(strconv.FormatInt(int64(f), 10))
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range x {
+			child := s.Properties[k]
+			if child == nil {
+				child = s.AdditionalProperties
+			}
+			if intNormalize(child, &e) {
+				x[k] = e
+				changed = true
+			}
+		}
+	case []any:
+		for i := range x {
+			if intNormalize(s.Items, &x[i]) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
