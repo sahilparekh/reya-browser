@@ -25,6 +25,9 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: test
+        env:
+          # Hosted Linux runners restrict unprivileged user namespaces, which Chrome's sandbox needs.
+          REYA_TEST_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
         run: go test -race -count=1 ./...
       - name: build (size budget 20 MB)
         env:

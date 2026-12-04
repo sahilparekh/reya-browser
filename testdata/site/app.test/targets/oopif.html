@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>cross-site frame</title></head>
+<body>
+<h1>parent</h1>
+<!-- idp.test is another site, so the frame runs in its own renderer process. -->
+<iframe id="child" src="https://idp.test/targets/child.html"></iframe>
+</body>
+</html>

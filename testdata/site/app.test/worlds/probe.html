@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>world probe</title>
+<script>
+// Everything here runs in the page's own world, as a hostile page would.
+(function () {
+  window.pageSecret = 'main-world-only';
+  // Globals present before any automation could have run.
+  var before = new Set(Object.getOwnPropertyNames(window));
+
+  // Hostile prototypes: break the built-ins automation code relies on.
+  Array.prototype.map = function () { throw new Error('page map'); };
+  Array.prototype.push = function () { return -1; };
+  JSON.stringify = function () { return 'page stringify'; };
+  JSON.parse = function () { return 'page parse'; };
+  Function.prototype.call = function () { throw new Error('page call'); };
+  Object.keys = function () { return ['page']; };
+  Promise.prototype.then = function () { throw new Error('page then'); };
+  document.querySelector = function () { return null; };
+  Element.prototype.getAttribute = function () { return 'page'; };
+
+  // Debugger detection: an error whose stack getter only runs when a
+  // debugging client serializes console arguments.
+  function runtimeProbe() {
+    var hit = false;
+    var e = new Error('probe');
+    Object.defineProperty(e, 'stack', { configurable: true, get: function () { hit = true; return ''; } });
+    console.debug(e);
+    return hit;
+  }
+
+  // The stack page code sees when automation clicks something.
+  var stacks = [];
+  document.addEventListener('click', function () { stacks[stacks.length] = String(new Error().stack); }, true);
+
+  document.addEventListener('probe', function () {
+    var added = Object.getOwnPropertyNames(window).filter(function (k) { return !before.has(k); });
+    var b = document.body;
+    b.dataset.added = added.join(',');
+    b.dataset.runtime = runtimeProbe() ? 'detected' : 'not detected';
+    b.dataset.stacks = stacks.join('\n----\n');
+  });
+})();
+</script>
+</head>
+<body>
+<h1 id="title">probe</h1>
+<input id="field" value="typed by the page">
+</body>
+</html>

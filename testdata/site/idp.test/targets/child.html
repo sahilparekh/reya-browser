@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>child frame</title></head>
+<body>
+<p>child</p>
+<!-- Runs as soon as the document parses: a request made before the frame was prepared would be missed. -->
+<script>fetch('/ping?f=child');</script>
+</body>
+</html>
