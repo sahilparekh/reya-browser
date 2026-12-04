@@ -1,0 +1,11 @@
+# Private planning docs and reference snapshots (kept local, never published)
+refs/
+specs/
+ROADMAP.md
+
+# Build output
+/reya-browser
+/dist/
+*.test
+*.out
+.DS_Store
