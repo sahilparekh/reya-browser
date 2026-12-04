@@ -4,11 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"time"
 
-	"github.com/chromedp/cdproto/target"
-
-	"github.com/reya-ai/reya-browser/internal/network"
 	"github.com/reya-ai/reya-browser/internal/tabs"
 	"github.com/reya-ai/reya-browser/internal/targets"
 )
@@ -67,43 +63,4 @@ func tabOf(m *targets.Manager, tr *tabs.Tracker, info targets.Info, depth int) s
 		return ""
 	}
 	return tabOf(m, tr, parent.Info(), depth+1)
-}
-
-// inflightCutoff is the age after which a pending request no longer counts as in flight for
-// settling: long polls and streams would otherwise keep a page from ever being idle.
-const inflightCutoff = 10 * time.Second
-
-// inflight reports a tab's in-flight requests from the network recorder to the page engine.
-type inflight struct {
-	rec *network.Recorder
-	tr  *tabs.Tracker
-}
-
-// Inflight implements page.NetworkTracker.
-func (f *inflight) Inflight(id target.ID) int {
-	tab := f.tr.TabOf(id)
-	if tab == "" {
-		return 0
-	}
-	now := time.Now()
-	q, err := network.ParseQuery(network.Query{Scope: network.ScopeSession, Tab: tab, Status: "pending", Type: "all",
-		Limit: network.MaxListLimit}, now)
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, e := range f.rec.Entries(q) {
-		if e.State != network.StatePending || e.WS != nil || (e.Target != "page" && e.Target != "iframe") {
-			continue
-		}
-		switch e.Type {
-		case "websocket", "eventsource", "ping":
-			continue
-		}
-		if !e.Start.IsZero() && now.Sub(e.Start) > inflightCutoff {
-			continue
-		}
-		n++
-	}
-	return n
 }

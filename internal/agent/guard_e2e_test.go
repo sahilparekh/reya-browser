@@ -22,6 +22,13 @@ func guardPages(r *rig) {
 <input id="pw" type="password" aria-label="Password">
 <button id="push" onclick="history.pushState(null, '', '/guard/form#step2')">Next step</button>
 <a id="away" href="/guard/plain">Leave</a>`)
+	for _, host := range []string{"app.test", "evil.test"} {
+		r.svcSite.HandleFunc(host, "GET /guard/prompt", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<!doctype html><title>Prompt</title><p id="out">none</p>
+<button id="ask" onclick="const v = prompt('Code?'); document.getElementById('out').textContent = v === null ? 'cancelled' : 'got ' + v.length + ' chars'">Ask</button>`)
+		})
+	}
 	page("/guard/plain", `<!doctype html><title>Plain</title><p>Nothing secret here</p>`)
 	page("/guard/confirm", `<!doctype html><title>Confirm</title>
 <button id="go" onclick="document.body.dataset.clicked = '1'; confirm('Really?')">Go</button>`)
@@ -81,7 +88,7 @@ func TestWatchedClickInterruptedByDialog(t *testing.T) {
 	}
 	found := false
 	for _, n := range res.Notices {
-		found = found || n.Type == "action.interrupted"
+		found = found || n.Type == "input.stopped"
 	}
 	if !found {
 		t.Errorf("no interrupted notice:\n%s", text)
@@ -107,5 +114,36 @@ func TestMaskBeforeCutInTabsAndTitles(t *testing.T) {
 	}
 	if !strings.Contains(snap, "[secret:APP_PASS") {
 		t.Errorf("the snapshot header does not mark the cut secret:\n%s", snap)
+	}
+}
+
+// A prompt answered with a secret: authorised against the dialog's own page, typed only there,
+// and the tab is then guarded like a field that received one.
+func TestPromptAnswerWithSecret(t *testing.T) {
+	r := startRig(t)
+	guardPages(r)
+	r.must("open", `{"url":"https://evil.test/guard/prompt"}`)
+	r.must("click", `{"target":"#ask"}`)
+	if _, res := r.call("dialog", `{"action":"accept","text":"<secret>APP_PASS</secret>"}`); !res.IsError() {
+		t.Fatal("a secret was typed into a prompt on a site outside its domains")
+	}
+	r.must("dialog", `{"action":"dismiss"}`)
+
+	r.must("open", `{"url":"https://app.test/guard/prompt"}`)
+	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
+		t.Fatalf("eval before the prompt: %s", text)
+	}
+	r.must("click", `{"target":"#ask"}`)
+	r.must("dialog", `{"action":"accept","text":"<secret>APP_PASS</secret>"}`)
+	snap := r.must("snapshot", `{"mode":"full"}`)
+	if want := fmt.Sprintf("got %d chars", len(reviewPass)); !strings.Contains(snap, want) {
+		t.Errorf("the page did not get the answer (%q):\n%s", want, snap)
+	}
+	if _, res := r.call("eval", `{"expression":"1+1"}`); res.Error == nil || res.Error.Code != vault.CodeEvaluateBlocked {
+		t.Errorf("eval after a secret prompt answer = %+v", res.Error)
+	}
+	r.must("open", `{"url":"https://app.test/guard/plain"}`)
+	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
+		t.Errorf("eval on the next document: %s", text)
 	}
 }

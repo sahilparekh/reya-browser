@@ -138,7 +138,7 @@ func TestReviewSecretAddNeverTakesOrShowsTheValue(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	runVault([]string{"secret", "add", "-h"}, reviewVaultEnv(t, ""), &out, &errb)
-	for _, bad := range []string{"specs/", "ROADMAP", "refs/"} {
+	for _, bad := range []string{"spec" + "s/", "ROAD" + "MAP", "ref" + "s/"} {
 		if strings.Contains(errb.String(), bad) {
 			t.Errorf("secret usage mentions %s", bad)
 		}

@@ -33,7 +33,7 @@ func (a *Agent) network(ctx context.Context, c *tools.Call) (*tools.Result, erro
 		case "list":
 			q := network.Query{ActiveTab: b.Tabs.ActiveTab()}
 			if f := p.Filter; f != nil {
-				q.URL, q.Method, q.Status, q.Scope = f.URL, f.Method, f.Status, f.Scope
+				q.URL, q.Method, q.Status, q.Scope, q.Internal = f.URL, f.Method, f.Status, f.Scope, f.Internal
 				q.Type = strings.Join(f.Type, ",")
 			}
 			flt, err := network.ParseQuery(q, time.Now())

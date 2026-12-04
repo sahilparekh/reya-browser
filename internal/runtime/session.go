@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/network"
 	"github.com/reya-ai/reya-browser/internal/network/console"
 	"github.com/reya-ai/reya-browser/internal/page"
@@ -74,6 +73,7 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.exportDir, _ = svc.sessionDir(ss.ID(), "exports")
 	limits := network.Limits{
 		MaxEntries:   cfg.Network.MaxEntries,
+		MaxMetaBytes: metaBytesFor(cfg.Network.MaxEntries),
 		BodyMax:      int64(cfg.Network.BodyMaxMB) << 20,
 		BodyMemBytes: int64(cfg.Network.BodyMemoryMB) << 20,
 	}
@@ -88,6 +88,14 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 		RequestRef: rt.Recorder.RequestRef, Logger: svc.log,
 	})
 	return rt
+}
+
+// metaBytesFor scales the recorder's metadata budget with the number of requests kept: the
+// recorder's default, 32 MiB, is sized for 5000 requests, and a larger max_entries would
+// otherwise evict by bytes long before it reached the count.
+func metaBytesFor(entries int) int64 {
+	const perEntry = (32 << 20) / 5000
+	return max(int64(32<<20), int64(entries)*perEntry)
 }
 
 // ID returns the session id.
@@ -139,13 +147,17 @@ func (rt *Session) setup(_ context.Context, inst *supervisor.Instance) error {
 		},
 		Uploads:     tabs.UploadPolicy{Roots: roots, StagingDir: staging, DataDir: rt.svc.o.Dirs.Data},
 		DownloadDir: rt.downloadDir,
+		// Each session's tabs open in its own window. The browser cannot be told which window
+		// later tabs belong in: an agent tab opened while the session still has tabs opens in
+		// the browser's last active window, which is the session's own unless a person moved
+		// the focus to another window of the same browser.
+		OwnWindow:   true,
 		ResolveText: rt.resolvePrompt,
 		Mask:        rt.svc.Mask,
 		Logger:      rt.svc.log,
 	}
 	tr := tabs.New(inst.Browser.Conn(), inst.Targets, to)
 	b := &Browser{rt: rt, inst: inst, Tabs: tr, pages: map[string]*pageEntry{}}
-	b.inflight = &inflight{rec: rt.Recorder, tr: tr}
 	inst.Targets.AddHook(observeHook(rt, inst.Targets, tr))
 
 	rt.mu.Lock()
@@ -229,9 +241,8 @@ func (rt *Session) Notices() []action.Notice {
 
 // Browser is one launch of a session's browser: its tabs and the page engine of each tab.
 type Browser struct {
-	rt       *Session
-	inst     *supervisor.Instance
-	inflight *inflight
+	rt   *Session
+	inst *supervisor.Instance
 	// Tabs tracks the browser's tabs, popups, dialogs and downloads.
 	Tabs *tabs.Tracker
 
@@ -249,8 +260,6 @@ type Browser struct {
 type pageEntry struct {
 	p   *page.Page
 	tgt *targets.Target
-	// inputs counts the input the page engine sent to the tab (see watchDriver).
-	inputs *atomic.Uint64
 }
 
 // Session returns the session runtime.
@@ -268,7 +277,12 @@ func (b *Browser) start(ctx context.Context) error {
 	return b.startErr
 }
 
+// closing tells the tab layer the session is being shut down: tabs that close from now on are
+// not replaced, and nothing is logged about them.
+func (b *Browser) closing() { b.Tabs.Closing() }
+
 func (b *Browser) close() {
+	b.Tabs.Closing()
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -315,23 +329,32 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 	if e := b.pages[tab]; e != nil && e.tgt == tg {
 		return e.p, tab, nil
 	}
-	inputs := &atomic.Uint64{}
 	p, err := page.New(tg, page.Options{
-		Driver:        watchDriver{Driver: &input.Plain{}, n: inputs},
 		Manager:       b.inst.Targets,
 		Worlds:        b.inst.Worlds,
-		Network:       b.inflight,
+		Network:       b.rt.Recorder,
 		TextTransform: b.rt.transform(tab),
 		Mask:          b.rt.svc.Mask,
 		Tab:           tab,
-		NoActivate:    !b.rt.headless,
+		Activation:    activation(b.rt.headless, b.rt.svc.cfg.Browser.RaiseWindow),
 		Logger:        b.rt.svc.log,
 	})
 	if err != nil {
 		return nil, tab, err
 	}
-	b.pages[tab] = &pageEntry{p: p, tgt: tg, inputs: inputs}
+	b.pages[tab] = &pageEntry{p: p, tgt: tg}
 	return p, tab, nil
+}
+
+// activation picks how input reaches a background tab. A headless browser has no window to
+// raise. A headed one is shared with a person: a tab is made active only inside a window that
+// already has the focus (else TAB_HIDDEN says how to bring it forward), unless
+// browser.raise_window allows raising the window.
+func activation(headless, raise bool) page.Activation {
+	if headless || raise {
+		return page.ActivateRaise
+	}
+	return page.ActivateInWindow
 }
 
 // ActOptions describe one input action for [Browser.Act].
@@ -381,7 +404,7 @@ func (b *Browser) Act(ctx context.Context, o ActOptions, run func(ctx context.Co
 		return Outcome{Tab: tab, Active: b.Tabs.ActiveTab(), Notices: b.Tabs.TakeNotices()}, err
 	}
 	mk := b.Tabs.BeginAction(tab)
-	res := b.runWatched(ctx, tab, func(ctx context.Context) *action.Result { return run(ctx, p) })
+	res := interrupted(b.stopOnDialog(ctx, tab, p, run))
 	if !o.NoSettle {
 		b.Tabs.Settle(ctx, mk)
 	}
@@ -392,104 +415,96 @@ func (b *Browser) Act(ctx context.Context, o ActOptions, run func(ctx context.Co
 	return out, nil
 }
 
-// inputCount returns the input counter of a tab's page engine.
-func (b *Browser) inputCount(tab string) *atomic.Uint64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if e := b.pages[tab]; e != nil {
-		return e.inputs
-	}
-	return nil
-}
-
-// Interrupted is the Data key of a result whose action was ended early by the page: "dialog"
-// (a JavaScript dialog opened on the tab) or "closed" (the tab closed).
+// Interrupted is the Data key of a result whose action did its work and was then stopped by the
+// page: "dialog" (the input opened a JavaScript dialog, which holds the page until it is
+// answered) or "closed" (the action closed its own tab, as a popup that closes itself when
+// clicked does).
 const Interrupted = "interrupted"
 
-// runWatched runs an action and ends it early when the page can no longer finish it: a
-// JavaScript dialog opened on the tab (the page waits for its answer, and input sent before it
-// opened only completes once it is answered), or the tab closed (a popup that closed itself when
-// clicked). Only when the action had already sent its input before that happened did it do what
-// it was asked: the result is then OK and says what happened. Otherwise the action failed, and
-// the error says why.
-func (b *Browser) runWatched(ctx context.Context, tab string, run func(ctx context.Context) *action.Result) *action.Result {
-	tg, err := b.Tabs.Target(tab)
-	if err != nil {
-		return run(ctx)
+// interrupted marks a successful result the page engine reports as stopped by a dialog its
+// input opened (input.stopped) or by the tab closing (tab.closed). The engine's notices stay.
+func interrupted(res *action.Result) *action.Result {
+	if res == nil || res.Error != nil {
+		return res
 	}
+	why := ""
+	for _, n := range res.Notices {
+		switch n.Type {
+		case "input.stopped":
+			why = "dialog"
+		case "tab.closed":
+			if why == "" {
+				why = "closed"
+			}
+		}
+	}
+	if why != "" {
+		if res.Data == nil {
+			res.Data = map[string]any{}
+		}
+		res.Data[Interrupted] = why
+	}
+	return res
+}
+
+// stopOnDialog runs an action and ends it when a JavaScript dialog opens on its tab before the
+// action sent any input: a page script (a timer, say) opened it while the action was still
+// waiting for its element, and the page can no longer answer that wait until the dialog is
+// answered. The action did nothing, and fails with DIALOG_OPEN at once instead of at its
+// timeout. A dialog the action's own input opened is the page engine's to report (input.stopped).
+func (b *Browser) stopOnDialog(ctx context.Context, tab string, p *page.Page, run func(ctx context.Context, p *page.Page) *action.Result) *action.Result {
 	known := map[string]bool{}
 	for _, d := range b.Tabs.Dialogs() {
 		known[d.ID] = true
 	}
-	counter := b.inputCount(tab)
-	var start uint64
-	if counter != nil {
-		start = counter.Load()
-	}
+	start := p.InputsSent()
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	type stop struct {
-		why, what string
-		acted     bool
-	}
-	var stopped atomic.Pointer[stop]
+	var opened atomic.Pointer[string]
 	done := make(chan struct{})
-	record := func(why, what string) {
-		acted := counter != nil && counter.Load() > start
-		stopped.Store(&stop{why: why, what: what, acted: acted})
-		cancel()
-	}
 	go func() {
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			changed := b.Tabs.Changed()
 			for _, d := range b.Tabs.Dialogs() {
-				if d.Tab == tab && d.Kind == "js" && !known[d.ID] {
-					kind := d.Type
-					if kind == "" {
-						kind = "JavaScript"
-					}
-					record("dialog", "a "+kind+" dialog opened")
-					return
+				if d.Tab != tab || d.Kind != "js" || known[d.ID] {
+					continue
 				}
+				if p.InputsSent() != start {
+					return // the action's input is out: the page engine reports what happened
+				}
+				what := d.Type
+				if what == "" {
+					what = "JavaScript"
+				}
+				opened.Store(&what)
+				cancel()
+				return
 			}
 			select {
 			case <-done:
-				return
-			case <-tg.Session().Done():
-				record("closed", "the tab closed")
 				return
 			case <-changed:
 			case <-tick.C:
 			}
 		}
 	}()
-	res := run(actx)
+	res := run(actx, p)
 	close(done)
-	st := stopped.Load()
-	// Only the cancellation runWatched caused is converted; any other outcome stands.
-	if st == nil || ctx.Err() != nil || res == nil || res.Error == nil || res.Error.Code != action.CodeCancelled {
+	what := opened.Load()
+	if what == nil || ctx.Err() != nil || res == nil || res.Error == nil || res.Error.Code != action.CodeCancelled {
 		return res
 	}
-	if !st.acted {
-		if st.why == "closed" {
-			return &action.Result{Tool: res.Tool, Error: action.TargetClosed(tab)}
-		}
-		return &action.Result{Tool: res.Tool, URL: res.URL, Title: res.Title,
-			Error: action.New(action.CodeDialogOpen, st.what+" on the tab before the action could act; nothing was done",
-				"Answer the dialog with dialog(action=\"accept\") or dismiss it, then retry.")}
+	if p.InputsSent() != start {
+		// Input went out as the dialog was noticed: the action did act, and the dialog holds
+		// the page now.
+		out := &action.Result{OK: true, Tool: res.Tool, URL: res.URL, Title: res.Title, Changed: true}
+		out.AddNotice("dialog.opened", "a "+*what+" dialog is open", nil)
+		out.AddNotice("input.stopped", "the dialog opened during the input; the action stopped there. Answer the dialog before the next action.", nil)
+		return out
 	}
-	out := &action.Result{OK: true, Tool: res.Tool, URL: res.URL, Title: res.Title, Changed: true, Data: res.Data}
-	if out.Data == nil {
-		out.Data = map[string]any{}
-	}
-	out.Data[Interrupted] = st.why
-	out.Notices = append(out.Notices, action.Notice{Type: "action.interrupted", Text: "the action was done; then " + st.what})
-	for _, n := range res.Notices {
-		if n.Type != "snapshot_failed" {
-			out.Notices = append(out.Notices, n)
-		}
-	}
-	return out
+	return &action.Result{Tool: res.Tool, URL: res.URL, Title: res.Title,
+		Error: action.New(action.CodeDialogOpen, "a "+*what+" dialog opened on the tab before the action could act; nothing was done",
+			"Answer the dialog with dialog(action=\"accept\") or dismiss it, then retry.")}
 }

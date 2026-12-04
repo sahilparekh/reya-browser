@@ -68,12 +68,13 @@ source = "vault+host"
 		"browser.headless":       `"sometimes" is not one of auto, true, false`,
 		"secrets.source":         `"keychain" is not one of vault, host, vault+host, off`,
 		"network.body_policy":    `"some" is not one of auto, all, none`,
-		"network.max_entries":    "must be between 100 and 1000000",
+		"network.max_entries":    "must be between 100 and 50000",
 		"sessions.lease_ttl":     "longer than the 2h maximum",
 		"network.body_memory_mb": "must be between 1 and 8192",
+		"network.body_max_mb":    "is more than network.body_memory_mb (64)",
 	} {
 		value := map[string]string{"browser.headless": "sometimes", "secrets.source": "keychain", "network.body_policy": "some",
-			"network.max_entries": "5", "sessions.lease_ttl": "3h", "network.body_memory_mb": "0"}[flag]
+			"network.max_entries": "5", "sessions.lease_ttl": "3h", "network.body_memory_mb": "0", "network.body_max_mb": "65"}[flag]
 		_, err := Load(Options{Dirs: d, Getenv: envMap(nil), Flags: []Flag{{Key: flag, Value: value}}})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s=%s: %v, want %q", flag, value, err, want)

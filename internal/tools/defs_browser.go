@@ -13,7 +13,7 @@ func tabsTool() *ToolSpec {
 	return &ToolSpec{
 		Name:               "tabs",
 		Title:              "Tabs and popups",
-		Description:        "List, switch, open or close tabs and popups, or set popup follow mode.",
+		Description:        "List, switch, open or close tabs and popups, or set popup follow mode. switch shows the tab and brings its window to the front.",
 		Params:             TabsParams{},
 		Annotations:        Annotations{OpenWorld: true},
 		ReadOnlyActions:    []string{"list"},

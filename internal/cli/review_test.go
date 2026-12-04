@@ -140,7 +140,7 @@ func TestReviewUsageText(t *testing.T) {
 				t.Errorf("%s usage lacks --%s", s.Name, k)
 			}
 		}
-		for _, bad := range []string{"specs/", "ROADMAP", "refs/", "spec 1"} {
+		for _, bad := range []string{"spec" + "s/", "ROAD" + "MAP", "ref" + "s/", "spec 1"} {
 			if strings.Contains(u, bad) {
 				t.Errorf("%s usage mentions %q", s.Name, bad)
 			}

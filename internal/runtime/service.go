@@ -306,14 +306,18 @@ func (s *Service) Close(ctx context.Context) {
 		return
 	}
 	s.closed = true
-	s.mu.Unlock()
-	s.mgr.Shutdown(ctx)
-	s.mu.Lock()
 	rts := make([]*Session, 0, len(s.sessions))
 	for _, rt := range s.sessions {
 		rts = append(rts, rt)
 	}
 	s.mu.Unlock()
+	// Tabs that close while the browsers shut down are not replaced.
+	for _, rt := range rts {
+		if b := rt.current(); b != nil {
+			b.closing()
+		}
+	}
+	s.mgr.Shutdown(ctx)
 	for _, rt := range rts {
 		rt.close()
 	}
@@ -322,6 +326,28 @@ func (s *Service) Close(ctx context.Context) {
 	}
 	s.closeVault()
 	s.bus.Close()
+}
+
+// CloseSession closes a session (the caller's current one when ref is empty) as
+// [session.Manager.Close] does, after telling its tab layer that the session is shutting down,
+// so that no replacement tab is opened while its tabs close. Use it instead of the manager's
+// Close.
+func (s *Service) CloseSession(ctx context.Context, c session.Caller, ref string, force bool) (session.CloseResult, []session.Notice, error) {
+	info, notices, err := s.mgr.Get(ctx, c, ref)
+	if err != nil {
+		return session.CloseResult{}, notices, err
+	}
+	// Only a close that will go ahead marks the tabs: a session another live agent holds keeps
+	// its tab layer as it is.
+	if info.Lease == nil || info.Lease.Owner == c.Owner || !info.Lease.OwnerAlive {
+		if rt := s.runtimeOf(info.ID); rt != nil {
+			if b := rt.current(); b != nil {
+				b.closing()
+			}
+		}
+	}
+	res, more, err := s.mgr.Close(ctx, c, info.ID, force)
+	return res, append(notices, more...), err
 }
 
 // Config returns the effective configuration.

@@ -363,7 +363,7 @@ func (a *Agent) Disconnect(ctx context.Context, c session.Caller) {
 		if s.Lease == nil || s.Lease.Owner != c.Owner {
 			continue
 		}
-		_, _, _ = mgr.Close(ctx, c, s.Name, false)
+		_, _, _ = a.svc.CloseSession(ctx, c, s.Name, false)
 	}
 	_ = mgr.TakeNotices(c.Owner)
 }

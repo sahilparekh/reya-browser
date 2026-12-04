@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,5 +68,20 @@ func TestFinishReportsCancellation(t *testing.T) {
 	r, _ = a.finish(dctx, &tools.Call{Tool: "wait"}, nil, nil, action.New("WAIT_TIMEOUT", "no match", "retry"))
 	if r.Error == nil || r.Error.Code != "WAIT_TIMEOUT" {
 		t.Errorf("deadline = %+v", r.Error)
+	}
+}
+
+// A TAB_HIDDEN refusal from the page engine reaches the agent with its message and hint whole:
+// they say how to bring the window forward.
+func TestTabHiddenHintReachesTheAgent(t *testing.T) {
+	_, a, _ := reviewService(t, nil)
+	const msg = "t2 is in the background of a window that is not in front; switching to it would bring the browser in front of the person's work"
+	const hint = "Switch to the tab first (select it), which brings its window forward, or ask the user to bring the browser window to the front."
+	r, _ := a.finish(context.Background(), &tools.Call{Tool: "click"}, nil, nil, action.New(action.CodeTabHidden, msg, hint))
+	for _, mode := range []tools.Mode{tools.ModeText, tools.ModeJSON} {
+		out := a.Render(r, mode)
+		if !strings.Contains(out, "TAB_HIDDEN") || !strings.Contains(out, msg) || !strings.Contains(out, hint) {
+			t.Errorf("%v rendering lost part of the error:\n%s", mode, out)
+		}
 	}
 }

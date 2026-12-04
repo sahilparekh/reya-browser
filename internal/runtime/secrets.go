@@ -3,10 +3,13 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/page"
+	"github.com/reya-ai/reya-browser/internal/tabs"
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
 
@@ -235,10 +238,16 @@ func (rt *Session) current() *Browser {
 // transform is the page engine's TextTransform for one tab: placeholders become secret
 // segments, after the source checked the field's whole frame chain against the secret's scope.
 // It runs for every field at the moment it is typed, so each field of a multi-field fill and
-// each step of a batch is authorised on its own, against the frame it lands in.
+// each step of a batch is authorised on its own, against the frame it lands in. The page engine
+// pins the typing to that field's document and frame chain and records the document as holding
+// a secret (see EvaluateGuard).
 func (rt *Session) transform(tab string) page.TextTransform {
 	return func(ctx context.Context, f page.FieldContext, text string) ([]page.Segment, error) {
-		segs, err := rt.expand(ctx, tab, f.Origins, vault.ActionFill, text)
+		act := vault.ActionFill
+		if f.Tool == "type" {
+			act = vault.ActionType
+		}
+		segs, err := rt.expand(ctx, tab, f.Origins, act, text)
 		if err != nil {
 			return nil, err
 		}
@@ -246,14 +255,6 @@ func (rt *Session) transform(tab string) page.TextTransform {
 			return []page.Segment{{Text: text}}, nil
 		}
 		defer WipeSecretSegments(segs)
-		for _, sg := range segs {
-			if sg.Secret {
-				if b := rt.current(); b != nil {
-					b.markSecret(ctx, tab, false)
-				}
-				break
-			}
-		}
 		out := make([]page.Segment, 0, len(segs))
 		for _, sg := range segs {
 			if !sg.Secret {
@@ -266,10 +267,28 @@ func (rt *Session) transform(tab string) page.TextTransform {
 	}
 }
 
-// resolvePrompt expands placeholders in a prompt() answer. frames are the dialog's frame
-// origins, innermost first.
+// promptAnswerTimeout bounds resolving a prompt answer that holds a secret.
+const promptAnswerTimeout = 10 * time.Second
+
+// resolvePrompt expands placeholders in a prompt() answer. The runtime, not the page engine,
+// types it, so it applies the same protection itself: the secret is authorised against the
+// dialog's own frame chain, and just before the answer is handed back it checks that the dialog
+// is still the pending one, on the same tab, from the same frames and page.
 func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text string) (string, error) {
-	segs, err := rt.expand(ctx, "", frames, vault.ActionType, text)
+	ctx, cancel := context.WithTimeout(ctx, promptAnswerTimeout)
+	defer cancel()
+	d, ok := tabs.DialogFromContext(ctx)
+	if ok && len(d.Frames) > 0 {
+		frames = d.Frames
+	}
+	if !ok || len(frames) == 0 {
+		if vault.HasPlaceholder(text) {
+			return "", action.New(vault.CodeFrameDenied, "the prompt's page could not be traced, so no secret is typed into it",
+				"Answer it without a <secret> placeholder, or dismiss it.")
+		}
+		return text, nil
+	}
+	segs, err := rt.expand(ctx, d.Tab, frames, vault.ActionType, text)
 	if err != nil {
 		return "", err
 	}
@@ -277,14 +296,17 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 		return text, nil
 	}
 	defer WipeSecretSegments(segs)
-	// The answer reaches the page's script directly: the tab with the prompt now holds it.
-	if br := rt.current(); br != nil {
-		for _, d := range br.Tabs.Dialogs() {
-			if d.Kind == "js" && d.Type == "prompt" {
-				br.markSecret(ctx, d.Tab, true)
-			}
-		}
+	br := rt.current()
+	if br == nil {
+		return "", action.New(vault.CodeTargetChanged, "the browser went away while the prompt was answered", vault.Hint(vault.CodeTargetChanged))
 	}
+	cur, still := br.Tabs.PendingDialog(d.ID)
+	if !still || ctx.Err() != nil || cur.Tab != d.Tab || cur.URL != d.URL || !slices.Equal(cur.Frames, d.Frames) {
+		return "", action.New(vault.CodeTargetChanged, "the prompt changed or closed while the secret was prepared; nothing was typed",
+			vault.Hint(vault.CodeTargetChanged))
+	}
+	// The answer reaches the page's script directly: the prompt's tab now holds it.
+	br.markPrompt(d.Tab)
 	var b strings.Builder
 	for _, sg := range segs {
 		if sg.Secret {

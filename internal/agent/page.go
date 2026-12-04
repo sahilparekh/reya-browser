@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -271,7 +270,7 @@ func (a *Agent) fillCore(ctx context.Context, b *runtime.Browser, p tools.FillPa
 				if res == nil || res.Error != nil || cm.Observe == "none" {
 					return res
 				}
-				o := pg.Wait(ctx, page.WaitOptions{Common: page.Common{Observe: cm.Observe, MaxTokens: cm.MaxTokens}, TimeMS: 1})
+				o := pg.Observe(ctx, page.ObserveOptions{Common: page.Common{Observe: cm.Observe, MaxTokens: cm.MaxTokens}})
 				if o != nil && o.Error == nil {
 					res.Snapshot, res.URL, res.Title = o.Snapshot, o.URL, o.Title
 					res.Changed = res.Changed || o.Changed
@@ -427,28 +426,12 @@ func (a *Agent) eval(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 		if err := b.EvaluateGuard(ctx, p.Tab); err != nil {
 			return nil, err
 		}
+		// With a target, the page engine binds the element as el (and this).
 		expr := p.Expression
-		if strings.TrimSpace(p.Target) != "" {
-			expr = bindEl(expr)
-		}
 		return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: "none",
 			run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 				cm.TimeoutMS = p.TimeoutMS
 				return pg.Eval(ctx, page.EvalOptions{Common: cm, Expression: expr, Locator: page.Locator{Target: p.Target}, World: p.World})
 			}})
 	})
-}
-
-var fnLiteral = regexp.MustCompile(`^\s*(async\s+)?(function\b|\(\s*\)\s*=>|\(?\s*[A-Za-z_$][\w$]*\s*(,\s*[A-Za-z_$][\w$]*\s*)*\)?\s*=>)`)
-
-// bindEl makes the element available as el to an expression run on a target. Function
-// expressions already receive it as their argument.
-func bindEl(expr string) string {
-	if fnLiteral.MatchString(expr) {
-		return expr
-	}
-	if strings.HasPrefix(strings.TrimSpace(expr), "return ") || strings.Contains(expr, ";return ") || strings.Contains(expr, "\nreturn ") {
-		return "return (function(el){" + expr + "\n}).call(this,this)"
-	}
-	return "return (function(el){return (" + expr + "\n)}).call(this,this)"
 }

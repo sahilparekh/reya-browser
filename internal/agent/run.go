@@ -144,7 +144,7 @@ func observeNow(ctx context.Context, b *runtime.Browser, tab, mode string, maxTo
 	if err != nil {
 		return action.Fail("observe", err)
 	}
-	return p.Wait(ctx, page.WaitOptions{Common: page.Common{Observe: mode, MaxTokens: maxTokens}, TimeMS: 1})
+	return p.Observe(ctx, page.ObserveOptions{Common: page.Common{Observe: mode, MaxTokens: maxTokens}})
 }
 
 // observeInto replaces r's observation with one of tab.

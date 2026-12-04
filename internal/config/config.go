@@ -94,8 +94,11 @@ type Browser struct {
 	// Headless is auto (a visible window when a display exists, none otherwise), true or false.
 	// A session may override it when it is created.
 	Headless string `toml:"headless" env:"REYA_BROWSER_HEADLESS"`
-	// RaiseWindow lets an action bring the session's browser window in front of other
-	// applications. Off by default: tabs are activated inside their window without raising it.
+	// RaiseWindow lets an action bring a headed session's browser window in front of other
+	// applications. Off by default: a background tab is made active only while its window
+	// already has the focus; otherwise the action fails with TAB_HIDDEN and says how to bring
+	// it forward (no browser call can switch tabs in a window behind another app without
+	// raising it). Headless sessions have no window to raise and always activate.
 	RaiseWindow bool `toml:"raise_window"`
 }
 
@@ -126,12 +129,14 @@ type Downloads struct {
 // Network configures network capture.
 type Network struct {
 	// BodyPolicy decides which response bodies are kept as soon as a request finishes: auto
-	// (documents, API calls and other text up to a size cap), all, or none. Bodies not kept can
-	// still be fetched on demand while the browser holds them.
+	// (documents, API calls and other text of at most 1 MiB, fetched as soon as they finish;
+	// that cap is fixed), all (up to body_max_mb), or none. Bodies not kept can still be fetched
+	// on demand while the browser holds them.
 	BodyPolicy string `toml:"body_policy"`
-	// MaxEntries caps the requests kept per session; the oldest go first.
+	// MaxEntries caps the requests kept per session (100 to 50000); the oldest go first. The
+	// memory for their metadata (URLs, headers) grows with it: 32 MiB per 5000 requests.
 	MaxEntries int `toml:"max_entries"`
-	// BodyMaxMB is the largest single body kept, in MiB.
+	// BodyMaxMB is the largest single body kept, in MiB; at most body_memory_mb.
 	BodyMaxMB int `toml:"body_max_mb"`
 	// BodyMemoryMB caps the memory used by kept bodies per session, in MiB.
 	BodyMemoryMB int `toml:"body_memory_mb"`
@@ -175,6 +180,9 @@ type Webhooks struct {
 	// userinfo and query strings.
 	URLs []string `toml:"urls" redact:"url"`
 }
+
+// MaxNetworkEntries is the largest network.max_entries.
+const MaxNetworkEntries = 50_000
 
 // MaxToolPrefix is the longest mcp.tool_prefix: MCP clients take tool names of at most 64
 // characters, and the prefix must leave room for every tool name.
@@ -262,14 +270,17 @@ func (c *Config) Validate() error {
 		bad("sessions.lease_ttl", "%s is longer than the 2h maximum", c.Sessions.LeaseTTL)
 	}
 	oneOf("network.body_policy", c.Network.BodyPolicy, "auto", "all", "none")
-	if c.Network.MaxEntries < 100 || c.Network.MaxEntries > 1_000_000 {
-		bad("network.max_entries", "%d must be between 100 and 1000000", c.Network.MaxEntries)
+	if c.Network.MaxEntries < 100 || c.Network.MaxEntries > MaxNetworkEntries {
+		bad("network.max_entries", "%d must be between 100 and %d", c.Network.MaxEntries, MaxNetworkEntries)
 	}
 	if c.Network.BodyMaxMB < 1 || c.Network.BodyMaxMB > 1024 {
 		bad("network.body_max_mb", "%d must be between 1 and 1024", c.Network.BodyMaxMB)
 	}
 	if c.Network.BodyMemoryMB < 1 || c.Network.BodyMemoryMB > 8192 {
 		bad("network.body_memory_mb", "%d must be between 1 and 8192", c.Network.BodyMemoryMB)
+	} else if c.Network.BodyMaxMB > c.Network.BodyMemoryMB {
+		bad("network.body_max_mb", "%d is more than network.body_memory_mb (%d): a body that large could never be kept",
+			c.Network.BodyMaxMB, c.Network.BodyMemoryMB)
 	}
 	for _, h := range c.Network.RedactHeaders {
 		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, " :\r\n") {

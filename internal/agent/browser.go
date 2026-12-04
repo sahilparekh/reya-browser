@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -67,6 +68,9 @@ func renderTabs(res tabs.TabsResult) string {
 
 // ---- dialog ----
 
+// dialogAnswerTimeout bounds answering a dialog.
+const dialogAnswerTimeout = 20 * time.Second
+
 func (a *Agent) dialog(ctx context.Context, c *tools.Call) (*tools.Result, error) {
 	p, bad := decode[tools.DialogParams](a, ctx, c)
 	if bad != nil {
@@ -87,7 +91,11 @@ func (a *Agent) dialogCore(ctx context.Context, b *runtime.Browser, p tools.Dial
 		t := p.Text
 		req.Text = &t
 	}
-	res, err := b.Tabs.HandleDialog(ctx, req)
+	// An answer is one browser call (after a prompt's placeholders are resolved): bound it, so
+	// a page that stopped responding cannot hold the call.
+	dctx, cancel := context.WithTimeout(ctx, dialogAnswerTimeout)
+	defer cancel()
+	res, err := b.Tabs.HandleDialog(dctx, req)
 	if err != nil {
 		return nil, err
 	}

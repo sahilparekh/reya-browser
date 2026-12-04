@@ -42,7 +42,7 @@ func (a *Agent) session(ctx context.Context, c *tools.Call) (*tools.Result, erro
 		}
 		return a.finish(ctx, c, &tools.Result{OK: true, Session: info.Name, Data: info, Text: sessionLine(info)}, sn, nil)
 	case "close":
-		res, sn, err := mgr.Close(ctx, caller, name, false)
+		res, sn, err := a.svc.CloseSession(ctx, caller, name, false)
 		if err != nil {
 			return a.finish(ctx, c, nil, sn, err)
 		}

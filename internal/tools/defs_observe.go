@@ -5,8 +5,10 @@ type NetworkFilter struct {
 	URL    string   `json:"url,omitempty" jsonschema:"URL glob or /regex/"`
 	Type   []string `json:"type,omitempty" jsonschema:"Resource types, e.g. document, fetch, xhr, script, image"`
 	Method string   `json:"method,omitempty" jsonschema:"HTTP method"`
-	Status string   `json:"status,omitempty" jsonschema:"Status such as 404, 4xx or 2xx-3xx"`
+	Status string   `json:"status,omitempty" jsonschema:"404, 4xx, 2xx-3xx, failed, aborted, download or pending"`
 	Scope  string   `json:"scope,omitempty" jsonschema:"nav: active tab since its last page load (default); session: all" enum:"nav,session"`
+	// Internal shows the browser's own traffic (internal pages, the new-tab page, extensions).
+	Internal bool `json:"internal,omitempty" jsonschema:"Include the browser's own traffic"`
 }
 
 // NetworkRoute is a rule that blocks, mocks or modifies matching requests.

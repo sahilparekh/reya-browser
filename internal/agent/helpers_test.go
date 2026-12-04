@@ -1,27 +1,12 @@
 package agent
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/tabs"
 )
-
-func TestBindEl(t *testing.T) {
-	for _, fn := range []string{"el => el.value", "(el) => el.id", "async (a, b) => 1", "function(el){ return el }", "() => 1"} {
-		if bindEl(fn) != fn {
-			t.Errorf("%q: a function expression must be passed through", fn)
-		}
-	}
-	if got := bindEl("el.value"); !strings.Contains(got, "function(el){return (el.value") || !strings.Contains(got, ".call(this,this)") {
-		t.Errorf("expression: %q", got)
-	}
-	if got := bindEl("const v = el.value;\nreturn v"); !strings.Contains(got, "function(el){const v") || strings.Contains(got, "return (const") {
-		t.Errorf("statements: %q", got)
-	}
-}
 
 func TestPatternsAndMatchers(t *testing.T) {
 	if pagePattern("a.b", "equals") != `/^a\.b$/` || pagePattern("*/x", "glob") != "*/x" ||
