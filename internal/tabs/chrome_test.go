@@ -147,6 +147,30 @@ func (env *browserEnv) click(tab, sel string) {
 	env.tr.Settle(env.ctx(20*time.Second), mk)
 }
 
+// clickToClose clicks an element whose click closes its own tab (a login
+// popup's "continue", say) and waits for the tracker to report the tab
+// closed. The page goes away right after the call that starts the click,
+// and the browser may drop the session before it forwards that call's
+// answer (the answer and the close travel on different channels inside
+// the browser). So a detached session is accepted from that call; the
+// closing itself is then asserted.
+func (env *browserEnv) clickToClose(tab, sel string) {
+	env.t.Helper()
+	mk := env.tr.BeginAction(tab)
+	tg, err := env.tr.Target(tab)
+	if err != nil {
+		env.t.Fatal(err)
+	}
+	_, err = env.reg.Call(env.ctx(20*time.Second), tg.Session(), "",
+		`function(sel){ const el = document.querySelector(sel); if (!el) throw new Error('no ' + sel); setTimeout(() => el.click(), 0) }`,
+		[]any{sel}, worlds.CallOptions{UserGesture: true})
+	if err != nil && codeOf(err) != cdp.CodeSessionDetached {
+		env.t.Fatalf("script on %s: %v", tab, err)
+	}
+	env.waitNotice(tabs.EventTabClosed, func(n tabs.Notice) bool { return n.Tab == tab })
+	env.tr.Settle(env.ctx(20*time.Second), mk)
+}
+
 // waitText waits until the element matching sel on tab contains want,
 // watching the DOM (no polling).
 func (env *browserEnv) waitText(tab, sel, want string) {

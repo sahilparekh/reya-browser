@@ -212,7 +212,7 @@ func TestChromeFedCMSignInToProviderFirst(t *testing.T) {
 		t.Errorf("login popup %+v", info)
 	}
 	env.waitText(login, "#done", "Signed in to IdP")
-	env.click(login, "#continue")
+	env.clickToClose(login, "#continue")
 	env.waitFor("the return to t1", func() bool { return env.tr.ActiveTab() == t1 })
 	n = env.waitNotice(tabs.EventFedCMShown, func(n tabs.Notice) bool { return n.Data["dialog_type"] == "AccountChooser" })
 	if _, err := env.tr.HandleDialog(ctx, tabs.DialogRequest{Action: tabs.DialogChoose, ID: dialogID(n), Account: "u1"}); err != nil {
