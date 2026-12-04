@@ -79,7 +79,11 @@ type actSpec struct {
 	maxTokens int
 	// quiet runs the action inside a batch: no observation and no follow-up snapshot.
 	quiet bool
-	run   func(ctx context.Context, p *page.Page, cm page.Common) *action.Result
+	// pureInput says the action only sends one input gesture (a click): no script of the
+	// agent's runs and no field is set by script, so an action stopped before its input went
+	// out did nothing.
+	pureInput bool
+	run       func(ctx context.Context, p *page.Page, cm page.Common) *action.Result
 }
 
 // pageAct runs an input action with the tab layer around it (stale refs, dialogs, popups). When
@@ -91,7 +95,7 @@ func (a *Agent) pageAct(ctx context.Context, b *runtime.Browser, s actSpec) (*to
 		mode, note = "none", nil
 	}
 	cm := page.Common{Observe: mode, MaxTokens: a.budget(s.maxTokens)}
-	out, err := b.Act(ctx, runtime.ActOptions{Tab: s.tab, Targets: s.targets}, func(ctx context.Context, p *page.Page) *action.Result {
+	out, err := b.Act(ctx, runtime.ActOptions{Tab: s.tab, Targets: s.targets, PureInput: s.pureInput}, func(ctx context.Context, p *page.Page) *action.Result {
 		return s.run(ctx, p, cm)
 	})
 	if err != nil {

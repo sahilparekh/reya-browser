@@ -24,7 +24,7 @@ func TestCatalogHasHints(t *testing.T) {
 		NavigationTimeout("https://a.test/", 30), RedirectLoop("https://a.test/", 3, "https://a.test/login"), NoHistory("back"),
 		WaitTimeout(`text "Done"`, 5000, "https://a.test/", "A"), DocumentChanged(), FrameDetached("@e4"), TargetClosed("t1"),
 		EvalError("ReferenceError: x is not defined", true), EvalError("boom", false), EvalTimeout(300), MainWorldDisabled(),
-		BatchAborted(2, "click", StaleRemoved("@e4")),
+		BatchAborted(2, "click", StaleRemoved("@e4")), SecretDocumentScripted(""), SecretDocumentScripted("t2"),
 	}
 	known := map[Code]bool{}
 	for _, c := range PageCodes {

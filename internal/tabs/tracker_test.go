@@ -1074,6 +1074,24 @@ func TestNoReplacementTabWhileClosing(t *testing.T) {
 	}
 }
 
+// A shutdown that was announced and then called off leaves the tracker as
+// before: the last tab closing is replaced again.
+func TestCancelClosingRestoresReplacement(t *testing.T) {
+	env := startFake(t, nil)
+	before := env.fake.Count("Target.createTarget")
+	env.tr.Closing()
+	env.tr.CancelClosing()
+	env.destroy(env.firstTarget())
+	env.waitNotice(EventTabClosed, nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for env.fake.Count("Target.createTarget") == before && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := env.fake.Count("Target.createTarget"); n == before {
+		t.Error("no replacement tab after the close was called off")
+	}
+}
+
 // With a window of its own, the session's first tab opens a new window;
 // the next joins it, and a tab already open is left alone.
 func TestOwnWindow(t *testing.T) {

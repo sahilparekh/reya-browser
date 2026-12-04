@@ -324,6 +324,13 @@ func (t *Tracker) Closing() {
 	t.locked(func() { t.closing = true })
 }
 
+// CancelClosing undoes Closing when the shutdown it announced did not
+// happen (the close was refused): tabs that close from now on are replaced
+// again. It does not reopen a tracker that was closed.
+func (t *Tracker) CancelClosing() {
+	t.locked(func() { t.closing = false })
+}
+
 func (t *Tracker) shuttingDown() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

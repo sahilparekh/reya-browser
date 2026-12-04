@@ -75,6 +75,9 @@ const (
 	CodeTabHidden Code = "TAB_HIDDEN"
 	// CodeCancelled: the caller cancelled the call.
 	CodeCancelled Code = "CANCELLED"
+	// CodeSecretDocumentScripted: a secret is not typed into a page that agent-supplied script
+	// ran on (or that such a page can reach), since that script may be waiting to copy it.
+	CodeSecretDocumentScripted Code = "SECRET_DOCUMENT_SCRIPTED"
 )
 
 // PageCodes lists the codes above, for documentation and tests.
@@ -86,4 +89,5 @@ var PageCodes = []Code{
 	CodeRedirectLoop, CodeNoHistory, CodeWaitTimeout, CodeDocumentChanged, CodeFrameDetached,
 	CodeTargetClosed, CodeEvalError, CodeEvalTimeout, CodeMainWorldDisabled, CodeBatchAborted,
 	CodeTextRefused, CodePageError, CodeEvalResult, CodeDialogOpen, CodeTabHidden, CodeCancelled,
+	CodeSecretDocumentScripted,
 }

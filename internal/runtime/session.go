@@ -343,6 +343,7 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		return nil, tab, err
 	}
 	b.pages[tab] = &pageEntry{p: p, tgt: tg}
+	_, _ = b.watch(tab) // follow its documents from now on (see guard.go)
 	return p, tab, nil
 }
 
@@ -366,6 +367,10 @@ type ActOptions struct {
 	Targets []string
 	// NoSettle skips waiting for popups the action opened.
 	NoSettle bool
+	// PureInput says the action is one input gesture and nothing else (a single click): no
+	// agent script runs and no field is set by script. Only such an action, stopped before its
+	// input went out, is reported as having done nothing.
+	PureInput bool
 }
 
 // Outcome is what an action did, across the page and the tab layer.
@@ -404,7 +409,7 @@ func (b *Browser) Act(ctx context.Context, o ActOptions, run func(ctx context.Co
 		return Outcome{Tab: tab, Active: b.Tabs.ActiveTab(), Notices: b.Tabs.TakeNotices()}, err
 	}
 	mk := b.Tabs.BeginAction(tab)
-	res := interrupted(b.stopOnDialog(ctx, tab, p, run))
+	res := interrupted(b.stopOnDialog(ctx, tab, p, o.PureInput, run))
 	if !o.NoSettle {
 		b.Tabs.Settle(ctx, mk)
 	}
@@ -447,12 +452,16 @@ func interrupted(res *action.Result) *action.Result {
 	return res
 }
 
-// stopOnDialog runs an action and ends it when a JavaScript dialog opens on its tab before the
-// action sent any input: a page script (a timer, say) opened it while the action was still
-// waiting for its element, and the page can no longer answer that wait until the dialog is
-// answered. The action did nothing, and fails with DIALOG_OPEN at once instead of at its
-// timeout. A dialog the action's own input opened is the page engine's to report (input.stopped).
-func (b *Browser) stopOnDialog(ctx context.Context, tab string, p *page.Page, run func(ctx context.Context, p *page.Page) *action.Result) *action.Result {
+// stopOnDialog runs an action and ends it when a JavaScript dialog opens on its tab while the
+// action has not sent input yet: a page script (a timer, say) opened it while the action was
+// still waiting, and the page cannot answer that wait until the dialog is answered. A dialog
+// the action's own input opened is the page engine's to report (input.stopped).
+//
+// What the stopped action did is reported as honestly as can be known. A pure input gesture
+// whose input never went out did nothing. Anything else may have done part of its work before
+// it was stopped: an agent script may have run, a field of a multi-field fill may be set. That
+// is reported as such, never as success, and is not to be retried blindly.
+func (b *Browser) stopOnDialog(ctx context.Context, tab string, p *page.Page, pure bool, run func(ctx context.Context, p *page.Page) *action.Result) *action.Result {
 	known := map[string]bool{}
 	for _, d := range b.Tabs.Dialogs() {
 		known[d.ID] = true
@@ -496,15 +505,30 @@ func (b *Browser) stopOnDialog(ctx context.Context, tab string, p *page.Page, ru
 	if what == nil || ctx.Err() != nil || res == nil || res.Error == nil || res.Error.Code != action.CodeCancelled {
 		return res
 	}
-	if p.InputsSent() != start {
-		// Input went out as the dialog was noticed: the action did act, and the dialog holds
-		// the page now.
+	// Read the counter again now that the action has ended: input may have gone out between
+	// the check above and the cancellation.
+	sent := p.InputsSent() != start
+	hint := "Answer the dialog with dialog(action=\"accept\") or dismiss it."
+	switch {
+	case pure && !sent:
+		return &action.Result{Tool: res.Tool, URL: res.URL, Title: res.Title,
+			Error: action.New(action.CodeDialogOpen, "a "+*what+" dialog opened on the tab before the action could act; nothing was done",
+				hint+" Then retry.")}
+	case pure:
+		// The one gesture went out as the dialog opened: it was done, and the dialog holds the
+		// page now.
 		out := &action.Result{OK: true, Tool: res.Tool, URL: res.URL, Title: res.Title, Changed: true}
 		out.AddNotice("dialog.opened", "a "+*what+" dialog is open", nil)
 		out.AddNotice("input.stopped", "the dialog opened during the input; the action stopped there. Answer the dialog before the next action.", nil)
 		return out
 	}
+	msg := "a " + *what + " dialog opened on the tab while the action ran, and the action was stopped; part of it may already have run"
+	if sent {
+		msg += " (some of its input went out)"
+	} else {
+		msg += " (a script may have done its work)"
+	}
 	return &action.Result{Tool: res.Tool, URL: res.URL, Title: res.Title,
-		Error: action.New(action.CodeDialogOpen, "a "+*what+" dialog opened on the tab before the action could act; nothing was done",
-			"Answer the dialog with dialog(action=\"accept\") or dismiss it, then retry.")}
+		Error: action.New(action.CodeDialogOpen, msg,
+			hint+" Then look at the page with snapshot before deciding whether to run it again; do not simply retry.")}
 }

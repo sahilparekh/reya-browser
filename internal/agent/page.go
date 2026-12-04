@@ -210,7 +210,7 @@ func (a *Agent) clickCore(ctx context.Context, b *runtime.Browser, p tools.Click
 	if p.NewTab {
 		mods = append(mods, "ControlOrMeta")
 	}
-	return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: p.Observe, quiet: quiet,
+	return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: p.Observe, quiet: quiet, pureInput: p.Count <= 1,
 		run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 			return pg.Click(ctx, page.ClickOptions{Common: cm, Locator: page.Locator{Target: p.Target},
 				Button: p.Button, Count: p.Count, Modifiers: mods})
@@ -426,6 +426,9 @@ func (a *Agent) eval(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 		if err := b.EvaluateGuard(ctx, p.Tab); err != nil {
 			return nil, err
 		}
+		// From here on the document counts as scripted: no secret is typed into it, or into a
+		// page it can reach, until it is replaced.
+		b.MarkScripted(ctx, p.Tab)
 		// With a target, the page engine binds the element as el (and this).
 		expr := p.Expression
 		return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: "none",

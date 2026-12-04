@@ -9,6 +9,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -331,23 +332,63 @@ func (s *Service) Close(ctx context.Context) {
 // CloseSession closes a session (the caller's current one when ref is empty) as
 // [session.Manager.Close] does, after telling its tab layer that the session is shutting down,
 // so that no replacement tab is opened while its tabs close. Use it instead of the manager's
-// Close.
+// Close. The tabs are marked only when Close will go ahead by its own rule, and unmarked if it
+// fails anyway.
 func (s *Service) CloseSession(ctx context.Context, c session.Caller, ref string, force bool) (session.CloseResult, []session.Notice, error) {
-	info, notices, err := s.mgr.Get(ctx, c, ref)
-	if err != nil {
-		return session.CloseResult{}, notices, err
+	var (
+		b       *Browser
+		pre     []session.Notice
+		current string
+	)
+	if ref == "" {
+		// The caller's current session: Get resolves it as Close will (it is the caller's own,
+		// so no read check gets in the way); its notices go with the answer.
+		var info session.Info
+		var err error
+		if info, pre, err = s.mgr.Get(ctx, c, ""); err == nil {
+			current = info.ID
+		}
 	}
-	// Only a close that will go ahead marks the tabs: a session another live agent holds keeps
-	// its tab layer as it is.
-	if info.Lease == nil || info.Lease.Owner == c.Owner || !info.Lease.OwnerAlive {
-		if rt := s.runtimeOf(info.ID); rt != nil {
-			if b := rt.current(); b != nil {
+	if ss := s.findSession(cmp.Or(ref, current)); ss != nil && s.closeAllowed(ss.Info(), c, force) {
+		if rt := s.runtimeOf(ss.ID()); rt != nil {
+			if b = rt.current(); b != nil {
 				b.closing()
 			}
 		}
 	}
-	res, more, err := s.mgr.Close(ctx, c, info.ID, force)
-	return res, append(notices, more...), err
+	res, notices, err := s.mgr.Close(ctx, c, ref, force)
+	if err != nil && b != nil {
+		b.Tabs.CancelClosing()
+	}
+	return res, append(pre, notices...), err
+}
+
+// findSession finds a session by id or name, without the read check the manager's Get makes.
+func (s *Service) findSession(ref string) *session.Session {
+	if ref == "" {
+		return nil
+	}
+	for _, ss := range s.mgr.Sessions() {
+		if ss.ID() == ref {
+			return ss
+		}
+	}
+	for _, ss := range s.mgr.Sessions() {
+		if strings.EqualFold(ss.Name(), ref) {
+			return ss
+		}
+	}
+	return nil
+}
+
+// closeAllowed is the manager's rule for Close: a session leased to another live owner closes
+// only by force, and only for a person or when agents may force.
+func (s *Service) closeAllowed(info session.Info, c session.Caller, force bool) bool {
+	l := info.Lease
+	if l == nil || l.Owner == c.Owner || !l.OwnerAlive {
+		return true
+	}
+	return force && (c.Human || s.cfg.Sessions.AgentForce)
 }
 
 // Config returns the effective configuration.

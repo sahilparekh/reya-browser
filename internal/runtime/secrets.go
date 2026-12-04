@@ -235,6 +235,19 @@ func (rt *Session) current() *Browser {
 	return rt.cur
 }
 
+// scriptedGuard refuses text that holds a secret placeholder for tab while a document the agent
+// ran script in can reach it (see guard.go).
+func (rt *Session) scriptedGuard(ctx context.Context, tab, text string) error {
+	if !vault.HasPlaceholder(text) {
+		return nil
+	}
+	br := rt.current()
+	if br == nil {
+		return nil // no browser: nothing is typed anyway
+	}
+	return br.scriptedGuard(ctx, tab)
+}
+
 // transform is the page engine's TextTransform for one tab: placeholders become secret
 // segments, after the source checked the field's whole frame chain against the secret's scope.
 // It runs for every field at the moment it is typed, so each field of a multi-field fill and
@@ -246,6 +259,9 @@ func (rt *Session) transform(tab string) page.TextTransform {
 		act := vault.ActionFill
 		if f.Tool == "type" {
 			act = vault.ActionType
+		}
+		if err := rt.scriptedGuard(ctx, tab, text); err != nil {
+			return nil, err
 		}
 		segs, err := rt.expand(ctx, tab, f.Origins, act, text)
 		if err != nil {
@@ -287,6 +303,9 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 				"Answer it without a <secret> placeholder, or dismiss it.")
 		}
 		return text, nil
+	}
+	if err := rt.scriptedGuard(ctx, d.Tab, text); err != nil {
+		return "", err
 	}
 	segs, err := rt.expand(ctx, d.Tab, frames, vault.ActionType, text)
 	if err != nil {
