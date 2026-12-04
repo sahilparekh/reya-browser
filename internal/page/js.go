@@ -124,7 +124,9 @@ if(changed){el.dispatchEvent(new Event('input',{bubbles:true,composed:true}));el
 return {selected:chosen.map(function(o){return norm(o.label)}),changed:changed}}`
 
 // jsSelectPlan finds the options a select should have chosen (by value,
-// then exact label, then case-insensitive label) without changing it.
+// then exact label, then case-insensitive label) without changing it, and
+// for a single option the shortest start of its label that no other
+// option's label shares (what type-ahead needs).
 const jsSelectPlan = `function(values){
 var el=this,opts=Array.prototype.slice.call(el.options),chosen=[],missing=null;
 function norm(s){return String(s).trim().replace(/\s+/g,' ')}
@@ -138,13 +140,29 @@ if(missing!==null)return {missing:missing,options:labels};
 if(chosen.length>1&&!el.multiple)return {multi:true,options:labels};
 var changed=false;
 for(var k=0;k<opts.length;k++){if(opts[k].selected!==(chosen.indexOf(opts[k])>=0))changed=true}
-return {selected:chosen.map(function(o){return norm(o.label)}),indices:chosen.map(function(o){return o.index}),changed:changed,multiple:!!el.multiple}}`
+var prefix='';if(chosen.length===1){var t=norm(chosen[0].label),lt=t.toLowerCase();
+var others=opts.filter(function(o){return o!==chosen[0]&&!o.disabled}).map(function(o){return norm(o.label).toLowerCase()});
+var k=1;while(k<lt.length&&others.some(function(o){return o.slice(0,k)===lt.slice(0,k)}))k++;prefix=t.slice(0,k)}
+return {selected:chosen.map(function(o){return norm(o.label)}),indices:chosen.map(function(o){return o.index}),changed:changed,multiple:!!el.multiple,prefix:prefix}}`
 
 // jsSelectedIndices lists the indices of a select's selected options.
 const jsSelectedIndices = `function(){return Array.prototype.map.call(this.selectedOptions,function(o){return o.index})}`
 
 // jsOptionAt returns a select's option at an index.
 const jsOptionAt = `function(i){return this.options[i]||null}`
+
+// jsMoving reports whether a finite transition or animation is running on
+// the element or an ancestor and changes position or size.
+const jsMoving = `function(){var el=this,doc=el.ownerDocument;if(!doc||!doc.getAnimations)return false;
+var chain=[];for(var e=el;e;e=e.parentElement||(e.getRootNode&&e.getRootNode().host)||null)chain.push(e);
+var re=/^(left|top|right|bottom|inset|transform|translate|rotate|scale|margin|padding|width|height|offset|zoom)/;
+function css(p){return p.replace(/[A-Z]/g,function(c){return '-'+c.toLowerCase()})}
+return doc.getAnimations().some(function(a){if(a.playState!=='running'||!a.effect)return false;
+var t=a.effect.target;if(!t||chain.indexOf(t)<0)return false;
+var tm=a.effect.getComputedTiming?a.effect.getComputedTiming():{};if(tm.endTime===Infinity)return false;
+if(typeof a.transitionProperty==='string')return re.test(a.transitionProperty);
+var kf=a.effect.getKeyframes?a.effect.getKeyframes():[];
+return kf.some(function(k){return Object.keys(k).some(function(p){return re.test(css(p))})})})}`
 
 // jsChecked reports the element's checked state: "true", "false" or "mixed".
 const jsChecked = `function(){var el=this;

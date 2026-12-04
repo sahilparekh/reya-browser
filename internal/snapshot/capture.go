@@ -16,9 +16,9 @@ import (
 )
 
 // DefaultFrameTimeout bounds the capture of one cross-site frame; a frame
-// that takes longer is reported as not captured instead of failing the
-// snapshot.
-const DefaultFrameTimeout = 500 * time.Millisecond
+// that takes longer is reported as not ready instead of failing the
+// snapshot. A busy machine needs well over half a second for a frame.
+const DefaultFrameTimeout = 2 * time.Second
 
 // CaptureOptions configures Capture.
 type CaptureOptions struct {

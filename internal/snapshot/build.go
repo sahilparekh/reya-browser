@@ -741,6 +741,9 @@ func (b *builder) attachFrame(sd *sessionDocs, dd *domDoc, ni int, n *Node, dept
 			for _, c := range r.Children {
 				c.Parent = n
 			}
+			if len(n.Children) == 0 && n.Frame.Err == "" && frameLoading(n) {
+				n.Frame.Err = "still loading"
+			}
 		} else if n.Frame.Err == "" {
 			n.Frame.Err = "empty"
 		}

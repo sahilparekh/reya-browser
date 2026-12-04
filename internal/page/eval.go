@@ -57,12 +57,11 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 		ectx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		sess := p.s
-		var val jsonv2.Value
-		var err error
 		if world == "main" {
 			ectx = cdp.WithGrant(ectx, cdp.GrantMainWorld, "eval tool, world=main")
 			r.AddNotice("main_world_used", "the script ran in the page's own world, where the page can observe it", nil)
 		}
+		var run func(context.Context) (jsonv2.Value, error)
 		if strings.TrimSpace(o.Target) != "" {
 			sp, serr := o.spec()
 			if serr != nil {
@@ -83,31 +82,30 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 				}
 				obj = res.Object.ObjectID
 			}
-			val, err = p.evalOn(ectx, h.sess, obj, expr)
+			run = func(c context.Context) (jsonv2.Value, error) { return p.evalOn(c, h.sess, obj, expr) }
 		} else if world == "main" {
-			var out jsonv2.Value
-			err = p.o.Worlds.CallMainWorld(ectx, p.s, "", evalMain, []any{expr}, &out)
-			val = out
+			run = func(c context.Context) (jsonv2.Value, error) {
+				var out jsonv2.Value
+				err := p.o.Worlds.CallMainWorld(c, p.s, "", evalMain, []any{expr}, &out)
+				return out, err
+			}
 		} else {
-			var res *runtime.RemoteObject
-			res, err = p.o.Worlds.Evaluate(ectx, p.s, "", expr, worlds.CallOptions{AwaitPromise: true, ReturnByValue: true})
-			if err == nil && res != nil {
-				val = res.Value
+			run = func(c context.Context) (jsonv2.Value, error) {
+				res, err := p.o.Worlds.Evaluate(c, p.s, "", expr, worlds.CallOptions{AwaitPromise: true, ReturnByValue: true})
+				if err != nil || res == nil {
+					return nil, err
+				}
+				return res.Value, nil
 			}
 		}
-		if err != nil {
-			if ectx.Err() != nil {
-				// Timed out or cancelled: the script may still be running and
-				// would freeze the tab for every later call. Stop it on a
-				// context that is still alive.
-				tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				_, _ = cdproto.Call(tctx, sess, runtime.TerminateExecution, cdproto.Empty{})
-				tcancel()
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return action.EvalTimeout(timeout.Milliseconds())
+		val, err, stopped := p.runScript(ectx, sess, run)
+		if stopped {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			return action.EvalTimeout(timeout.Milliseconds())
+		}
+		if err != nil {
 			return evalErr(err, world == "isolated")
 		}
 		if len(val) > maxEvalValue {
@@ -125,6 +123,73 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 		r.Set("value", v)
 		return nil
 	})
+}
+
+// Script termination: how often and for how long a script that outlived
+// its caller is told to stop.
+const (
+	terminateEvery = 100 * time.Millisecond
+	terminateFor   = 10 * time.Second
+)
+
+// runScript runs a script call. The call itself is not tied to ctx: when
+// ctx ends first (timeout or cancel) the script is told to terminate, again
+// and again until the call returns, because a terminate request that
+// arrives before the script has started stops nothing, and a script left
+// running freezes the tab for every later call. stopped reports that ctx
+// ended first.
+func (p *Page) runScript(ctx context.Context, s *cdp.Session, run func(context.Context) (jsonv2.Value, error)) (jsonv2.Value, error, bool) {
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	type result struct {
+		val jsonv2.Value
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := run(cctx)
+		done <- result{v, err}
+	}()
+	select {
+	case res := <-done:
+		return res.val, res.err, false
+	case <-ctx.Done():
+	}
+	limit := time.NewTimer(terminateFor)
+	defer limit.Stop()
+	tick := time.NewTicker(terminateEvery)
+	defer tick.Stop()
+	stop := func() (jsonv2.Value, error, bool) {
+		cancel()
+		<-done
+		return nil, ctx.Err(), true
+	}
+	for {
+		tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, _ = cdproto.Call(tctx, s, runtime.TerminateExecution, cdproto.Empty{})
+		tcancel()
+		select {
+		case <-done:
+			return nil, ctx.Err(), true
+		default:
+		}
+		// A probe that gets an answer means the page's thread is free: the
+		// script ended or only awaits a promise, and nothing is frozen.
+		pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), terminateEvery*3)
+		_, perr := p.o.Worlds.Evaluate(pctx, s, "", "0", worlds.CallOptions{ReturnByValue: true})
+		answered := perr == nil || pctx.Err() == nil
+		pcancel()
+		if answered {
+			return stop()
+		}
+		select {
+		case <-done:
+			return nil, ctx.Err(), true
+		case <-limit.C:
+			return stop()
+		case <-tick.C:
+		}
+	}
 }
 
 // evalMain evaluates its argument in the page's own world.

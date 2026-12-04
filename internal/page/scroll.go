@@ -138,7 +138,21 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 		if err := p.drv.Wheel(ctx, p.s, at, dx, dy); err != nil {
 			return err
 		}
-		after, err := p.waitScroll(ctx, read, before)
+		// Whether the page can move that way at all: a busy browser may
+		// apply the wheel late, so a scroll that should happen is waited
+		// for longer than one that cannot.
+		expect := false
+		switch dir {
+		case "down":
+			expect = before.Y < before.MaxY-1
+		case "up":
+			expect = before.Y > 0
+		case "right":
+			expect = before.X < before.MaxX-1
+		case "left":
+			expect = before.X > 0
+		}
+		after, err := p.waitScroll(ctx, read, before, expect, o.timeout(defaultActionTimeout))
 		if err != nil {
 			return err
 		}
@@ -186,10 +200,19 @@ func endWord(dir string) string {
 	return "bottom"
 }
 
+// scrollIdleWait is how long a scroll that cannot move anything is watched.
+const scrollIdleWait = 300 * time.Millisecond
+
 // waitScroll waits until the scroll position stops changing (smooth
-// scrolling animates over several frames), up to 1 s.
-func (p *Page) waitScroll(ctx context.Context, read func() (scrollState, error), before scrollState) (scrollState, error) {
-	deadline := time.Now().Add(time.Second)
+// scrolling animates over several frames). When the page was expected to
+// move it waits up to the action's timeout for the movement to start: a
+// busy machine applies wheel events late.
+func (p *Page) waitScroll(ctx context.Context, read func() (scrollState, error), before scrollState, expect bool, timeout time.Duration) (scrollState, error) {
+	wait := scrollIdleWait
+	if expect {
+		wait = timeout
+	}
+	deadline := time.Now().Add(wait)
 	last := before
 	stableReads := 0
 	for {
@@ -207,7 +230,7 @@ func (p *Page) waitScroll(ctx context.Context, read func() (scrollState, error),
 		}
 		last = cur
 		moved := cur != before
-		if (moved && stableReads >= 2) || (!moved && stableReads >= 4) || time.Now().After(deadline) {
+		if (moved && stableReads >= 4) || (!moved && !expect && stableReads >= 4) || time.Now().After(deadline) {
 			return cur, nil
 		}
 	}

@@ -75,6 +75,7 @@ func TestPageSeesOnlyTrustedInput(t *testing.T) {
 		}},
 	}
 	for _, s := range steps {
+		ctx = tctx(t) // each step has its own deadline; the steps' closures read ctx
 		if err := s.run(); err != nil {
 			t.Fatalf("%s: %v", s.name, err)
 		}

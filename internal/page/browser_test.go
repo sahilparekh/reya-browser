@@ -20,8 +20,9 @@ type browserCase struct {
 }
 
 // runCases runs cases against one real Chrome, each in its own tab. The
-// groups below run in parallel, each with its own browser, so one group's
-// tab activation never steals focus from another's.
+// groups below run in parallel (as many at once as the browser pool
+// allows), each with a browser of its own while it runs, so one group's tab
+// activation never steals focus from another's.
 func runCases(t *testing.T, cases []browserCase) {
 	t.Parallel()
 	e := newEnv(t)
@@ -381,6 +382,9 @@ func testShadowDOM(t *testing.T, e *env) {
 func testFrames(t *testing.T, e *env) {
 	p := e.open(t, site+"/snap/frames.html")
 	ctx := tctx(t)
+	for _, text := range []string{"Inner button", "Pay now", "Verify me"} {
+		waitText(t, p, text)
+	}
 	txt := snap(t, p, SnapshotOptions{})
 	for _, name := range []string{`"Inner button"`, `"Pay now"`, `"Verify me"`} {
 		mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: refFor(t, txt, name)}, Common: Common{Observe: "none"}}))
@@ -537,17 +541,17 @@ func testDrag(t *testing.T, e *env) {
 func testNavigation(t *testing.T, e *env) {
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
-	e.site.HandleFunc("app.test", "/act/hang", func(w http.ResponseWriter, r *http.Request) {
+	e.handle("app.test", "/act/hang", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-hang:
 		case <-r.Context().Done():
 		}
 	})
-	e.site.HandleFunc("app.test", "/act/bounce", func(w http.ResponseWriter, r *http.Request) {
+	e.handle("app.test", "/act/bounce", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/act/next.html", http.StatusFound)
 	})
 	// Commits, then never finishes the document (no DOMContentLoaded).
-	e.site.HandleFunc("app.test", "/act/stall", func(w http.ResponseWriter, r *http.Request) {
+	e.handle("app.test", "/act/stall", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte("<!doctype html><title>Stall</title><p>partial" + strings.Repeat(" ", 2048)))
 		if f, ok := w.(http.Flusher); ok {
@@ -592,7 +596,7 @@ func testNavigation(t *testing.T, e *env) {
 	// timeout_ms bounds the whole navigation, the wait for the document included.
 	start := time.Now()
 	mustFail(t, p.Navigate(ctx, NavigateOptions{URL: site + "/act/stall", Common: Common{TimeoutMS: 800, Observe: "none"}}), action.CodeNavigationTimeout)
-	if el := time.Since(start); el > 3*time.Second {
+	if el := time.Since(start); el > scaled(3*time.Second) {
 		t.Errorf("navigation with timeout_ms=800 took %v", el)
 	}
 	mustFail(t, p.Navigate(ctx, NavigateOptions{URL: "javascript:alert(1)"}), action.CodeInvalidArgs)

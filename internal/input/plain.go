@@ -97,8 +97,9 @@ func (d *Plain) mouse(ctx context.Context, s *cdp.Session, p cdpinput.DispatchMo
 	return err
 }
 
-// releaseTimeout bounds the clean-up of an interrupted sequence.
-const releaseTimeout = 2 * time.Second
+// releaseTimeout bounds each release of an interrupted sequence (a busy
+// machine can take seconds to answer one input event).
+const releaseTimeout = 5 * time.Second
 
 // releaseCtx outlives the caller's context: a button or key left down
 // after a cancelled sequence would stay held for every later input.
@@ -163,19 +164,13 @@ func (d *Plain) Down(ctx context.Context, s *cdp.Session, at Point, b Button, mo
 		return err
 	}
 	buttons := d.state(s).buttons | buttonBit(b)
-	if err := d.mouse(ctx, s, cdpinput.DispatchMouseEventParams{
+	// Recorded before it is sent: a press in flight when the caller gives
+	// up may still reach the page, and must be released.
+	d.setState(s, func(ps *pointerState) { ps.at, ps.buttons = at, buttons })
+	return d.mouse(ctx, s, cdpinput.DispatchMouseEventParams{
 		Type: cdpinput.DispatchMouseEventTypeMousePressed, X: at.X, Y: at.Y, Modifiers: int64(mods), Button: mouseButton(b),
 		Buttons: buttons, ClickCount: int64(count),
-	}); err != nil {
-		if ctx.Err() != nil {
-			// The press may have reached the browser; remember it so that
-			// it can be released.
-			d.setState(s, func(ps *pointerState) { ps.at, ps.buttons = at, buttons })
-		}
-		return err
-	}
-	d.setState(s, func(ps *pointerState) { ps.at, ps.buttons = at, buttons })
-	return nil
+	})
 }
 
 // Up implements Driver.
@@ -294,10 +289,12 @@ func (d *Plain) Key(ctx context.Context, s *cdp.Session, c Chord, kind KeyKind) 
 		if err := tm.Before(ctx, Step{Kind: st}); err != nil {
 			return err
 		}
-		_, err := cdproto.Call(ctx, s, cdpinput.DispatchKeyEvent, d.keyParams(ch, isDown))
-		if isDown && (err == nil || ctx.Err() != nil) {
+		if isDown {
+			// Recorded before it is sent: a press that is in flight when
+			// the caller gives up may still reach the page.
 			down = append(down, ch)
 		}
+		_, err := cdproto.Call(ctx, s, cdpinput.DispatchKeyEvent, d.keyParams(ch, isDown))
 		if !isDown && err == nil {
 			for i := len(down) - 1; i >= 0; i-- {
 				if down[i].Key.Code == ch.Key.Code {
@@ -312,11 +309,12 @@ func (d *Plain) Key(ctx context.Context, s *cdp.Session, c Chord, kind KeyKind) 
 		if err == nil || len(down) == 0 {
 			return
 		}
-		// Interrupted: release what this call pressed, last first.
-		rctx, cancel := releaseCtx(ctx)
-		defer cancel()
+		// Interrupted: release what this call pressed or was pressing,
+		// last first, each on its own live context.
 		for i := len(down) - 1; i >= 0; i-- {
+			rctx, cancel := releaseCtx(ctx)
 			_, _ = cdproto.Call(rctx, s, cdpinput.DispatchKeyEvent, d.keyParams(down[i], false))
+			cancel()
 		}
 	}()
 	isModKey := func(m Mods) bool { return c.Key.Key == modifierKeyName(m) }

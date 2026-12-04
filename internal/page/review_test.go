@@ -111,6 +111,7 @@ func TestReviewTypeOriginsIgnoreFrame(t *testing.T) {
 			return []Segment{{Text: text}}, nil
 		}
 	})
+	waitText(t, p, "Card number")
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, `"Card number"`)
 	mustOK(t, p.Type(tctx(t), TypeOptions{Locator: Locator{Target: ref}, Text: "4111"}))
@@ -121,9 +122,10 @@ func TestReviewTypeOriginsIgnoreFrame(t *testing.T) {
 
 func clickLogTarget(t *testing.T, p *Page, name, want string) {
 	t.Helper()
+	waitText(t, p, strings.Trim(name, `"`))
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, name)
-	r := p.Click(tctx(t), ClickOptions{Locator: Locator{Target: ref}, Common: Common{TimeoutMS: 3000, Observe: "none"}})
+	r := p.Click(tctx(t), ClickOptions{Locator: Locator{Target: ref}, Common: Common{TimeoutMS: scaledMS(3000), Observe: "none"}})
 	if !r.OK {
 		t.Fatalf("click %s failed: %s %s", name, r.Error.Code, r.Error.Message)
 	}
@@ -169,7 +171,7 @@ func TestReviewEvalCancelLeavesScriptRunning(t *testing.T) {
 	cctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	p.Eval(cctx, EvalOptions{Expression: "while(true){}", Common: Common{TimeoutMS: 20000}})
-	r := p.Eval(tctx(t), EvalOptions{Expression: "1+1", Common: Common{TimeoutMS: 3000}})
+	r := p.Eval(tctx(t), EvalOptions{Expression: "1+1", Common: Common{TimeoutMS: scaledMS(3000)}})
 	if !r.OK {
 		t.Fatalf("tab is still frozen after the cancelled eval: %s %s", r.Error.Code, r.Error.Message)
 	}
@@ -182,7 +184,7 @@ func TestReviewWaitHangsPastTimeoutWithDialog(t *testing.T) {
 	e := newEnv(t)
 	p := e.open(t, site+"/review/alert.html")
 	eventually(t, 5*time.Second, func() bool { open, _ := p.dialogOpen(); return open }) // the alert opens after 200 ms
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(8*time.Second))
 	defer cancel()
 	start := time.Now()
 	r := p.Wait(ctx, WaitOptions{Text: "never appears", Common: Common{TimeoutMS: 1500}})

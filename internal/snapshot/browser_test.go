@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func TestCaptureInBrowser(t *testing.T) {
 	b := chrometest.Launch(t, chrometest.Options(t, site))
 	m := targets.New(b.Conn(), targets.Options{})
 	t.Cleanup(m.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(60*time.Second))
 	defer cancel()
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -58,7 +59,7 @@ func TestCaptureInBrowser(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("page did not load")
 		}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(scaled(10 * time.Second))
 		for {
 			raw, err := Capture(ctx, s, CaptureOptions{Children: children})
 			if err != nil {
@@ -167,4 +168,13 @@ main:
 			t.Errorf("default budget: truncated=%v tokens=%d omitted=%+v", txt.Truncated, txt.Tokens, txt.Omitted)
 		}
 	})
+}
+
+// scaled stretches the test's own deadlines on CI machines, which can be
+// several times slower than a workstation.
+func scaled(d time.Duration) time.Duration {
+	if os.Getenv("CI") != "" {
+		return 3 * d
+	}
+	return d
 }

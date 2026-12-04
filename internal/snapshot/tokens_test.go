@@ -13,3 +13,13 @@ func TestEstimateTokensWeighsNonASCII(t *testing.T) {
 		t.Errorf("accented text (%d) should cost more than plain (%d)", got, EstimateTokens("Unicode"))
 	}
 }
+
+func TestFrameNotReadyPlaceholder(t *testing.T) {
+	got := frameSuffix(&FrameInfo{URL: "https://idp.test/pay", Err: "not loaded", CrossSite: true})
+	if got != "(idp.test, frame not ready: not loaded; snapshot again to see it)" {
+		t.Errorf("pending frame: %q", got)
+	}
+	if got := frameSuffix(&FrameInfo{Err: "too deep"}); got != "(not captured: too deep)" {
+		t.Errorf("frame that will not load: %q", got)
+	}
+}

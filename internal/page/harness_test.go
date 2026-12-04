@@ -3,7 +3,11 @@ package page
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,35 +21,176 @@ import (
 	"github.com/reya-ai/reya-browser/internal/worlds"
 )
 
-// env is one browser shared by the subtests of a test.
+// env is one real browser with its test site. Browsers are pooled: a test
+// takes one that no other test is using (launching it if there is none)
+// and gives it back when it ends, so the package runs at most maxBrowsers
+// at once and launches few. Each test works in its own tabs, which are
+// closed when it ends.
 type env struct {
 	site *testsite.Site
 	b    *launcher.Browser
 	m    *targets.Manager
 	w    *worlds.Registry
+	root string
+
+	hmu      sync.Mutex
+	handlers map[string]http.HandlerFunc
 }
+
+// maxBrowsers caps the browsers running at once: a three-core machine
+// running several packages' tests cannot drive more without starving them.
+const maxBrowsers = 2
+
+var pool = struct {
+	sem  chan struct{}
+	mu   sync.Mutex
+	idle []*env
+	all  []*env
+}{sem: make(chan struct{}, maxBrowsers)}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pool.mu.Lock()
+	for _, e := range pool.all {
+		e.close()
+	}
+	pool.mu.Unlock()
+	os.Exit(code)
+}
+
+// slowFactor scales the tests' own fixed deadlines on CI machines, which
+// can be several times slower than a workstation.
+func slowFactor() time.Duration {
+	if os.Getenv("CI") != "" {
+		return 3
+	}
+	return 1
+}
+
+// scaled is d scaled for the machine.
+func scaled(d time.Duration) time.Duration { return d * slowFactor() }
+
+// scaledMS is a timeout_ms scaled for the machine.
+func scaledMS(ms int) int { return ms * int(slowFactor()) }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	site := testsite.Start(t)
-	b := chrometest.Launch(t, chrometest.Options(t, site))
-	m := targets.New(b.Conn(), targets.Options{})
-	t.Cleanup(m.Close)
-	w, err := worlds.New(b.Conn(), "", worlds.Options{})
-	if err != nil {
-		t.Fatal(err)
+	chrometest.Require(t)
+	pool.sem <- struct{}{}
+	var e *env
+	pool.mu.Lock()
+	for len(pool.idle) > 0 && e == nil {
+		e = pool.idle[len(pool.idle)-1]
+		pool.idle = pool.idle[:len(pool.idle)-1]
+		select {
+		case <-e.b.Conn().Done():
+			e = nil // the browser went away; launch another
+		default:
+		}
 	}
-	t.Cleanup(w.Close)
+	pool.mu.Unlock()
+	if e == nil {
+		var err error
+		if e, err = launchEnv(t); err != nil {
+			<-pool.sem
+			t.Fatal(err)
+		}
+		pool.mu.Lock()
+		pool.all = append(pool.all, e)
+		pool.mu.Unlock()
+	}
+	t.Cleanup(func() {
+		e.closeExtraTabs()
+		pool.mu.Lock()
+		pool.idle = append(pool.idle, e)
+		pool.mu.Unlock()
+		<-pool.sem
+	})
+	return e
+}
+
+func launchEnv(t *testing.T) (*env, error) {
+	site, err := testsite.New()
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.MkdirTemp("", "page-test-")
+	if err != nil {
+		site.Close()
+		return nil, err
+	}
+	o := chrometest.Options(t, site)
+	o.EphemeralRoot, o.ManagedRoots, o.Headless = filepath.Join(root, "tmp"), []string{root}, true
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(90*time.Second))
+	defer cancel()
+	b, err := launcher.Launch(ctx, o)
+	if err != nil {
+		site.Close()
+		_ = os.RemoveAll(root)
+		return nil, err
+	}
+	e := &env{site: site, b: b, root: root, handlers: map[string]http.HandlerFunc{}}
+	e.m = targets.New(b.Conn(), targets.Options{})
+	if e.w, err = worlds.New(b.Conn(), "", worlds.Options{}); err != nil {
+		e.close()
+		return nil, err
+	}
+	if err := e.m.Start(ctx); err != nil {
+		e.close()
+		return nil, err
+	}
+	return e, nil
+}
+
+func (e *env) close() {
+	if e.w != nil {
+		e.w.Close()
+	}
+	if e.m != nil {
+		e.m.Close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := m.Start(ctx); err != nil {
-		t.Fatal(err)
+	_, _ = e.b.Close(ctx, launcher.CloseOptions{})
+	e.site.Close()
+	_ = os.RemoveAll(e.root)
+}
+
+// closeExtraTabs closes tabs a test left open (popups it caused), keeping
+// one so that the browser stays up.
+func (e *env) closeExtraTabs() {
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(10*time.Second))
+	defer cancel()
+	var pages []string
+	for _, i := range e.m.Targets() {
+		if i.Type == "page" {
+			pages = append(pages, string(i.TargetID))
+		}
 	}
-	return &env{site: site, b: b, m: m, w: w}
+	for _, id := range pages[min(1, len(pages)):] {
+		_ = e.b.Conn().Browser().Call(ctx, "Target.closeTarget", map[string]any{"targetId": id}, nil)
+	}
+}
+
+// handle serves fn for pattern on host. A pattern can be registered again
+// (a browser serves many tests); the latest handler wins.
+func (e *env) handle(host, pattern string, fn http.HandlerFunc) {
+	key := host + " " + pattern
+	e.hmu.Lock()
+	defer e.hmu.Unlock()
+	if _, ok := e.handlers[key]; !ok {
+		e.site.HandleFunc(host, pattern, func(w http.ResponseWriter, r *http.Request) {
+			e.hmu.Lock()
+			f := e.handlers[key]
+			e.hmu.Unlock()
+			f(w, r)
+		})
+	}
+	e.handlers[key] = fn
 }
 
 func tctx(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(30*time.Second))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -59,7 +204,7 @@ func (e *env) open(t *testing.T, url string, o ...func(*Options)) *Page {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cctx, cancel := context.WithTimeout(context.Background(), scaled(5*time.Second))
 		defer cancel()
 		_ = e.b.Conn().Browser().Call(cctx, "Target.closeTarget", map[string]any{"targetId": tg.ID()}, nil)
 	})
@@ -76,6 +221,13 @@ func (e *env) open(t *testing.T, url string, o ...func(*Options)) *Page {
 		mustOK(t, r)
 	}
 	return p
+}
+
+// waitText waits until the page, its frames included, shows text: frames
+// attach and load on their own schedule.
+func waitText(t *testing.T, p *Page, text string) {
+	t.Helper()
+	mustOK(t, p.Wait(tctx(t), WaitOptions{Text: text, Common: Common{TimeoutMS: scaledMS(10000)}}))
 }
 
 func mustOK(t *testing.T, r *action.Result) *action.Result {
@@ -162,6 +314,7 @@ func snap(t *testing.T, p *Page, o SnapshotOptions) string {
 // eventually polls cond until it holds or d passes.
 func eventually(t *testing.T, d time.Duration, cond func() bool) {
 	t.Helper()
+	d = scaled(d)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.After(d)

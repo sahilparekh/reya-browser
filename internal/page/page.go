@@ -429,9 +429,46 @@ func (p *Page) capture(ctx context.Context) (*snapshot.Tree, error) {
 	return t, nil
 }
 
-// render captures the page and renders it as the next snapshot.
-func (p *Page) render(ctx context.Context, mode snapshot.Mode, urls bool, scope *snapshot.Node) (*snapshot.Snapshot, *snapshot.Tree, error) {
-	t, err := p.capture(ctx)
+// Frame waits: how long a snapshot waits for frames in view that are still
+// attaching or loading before it prints them as not ready.
+const (
+	snapshotFrameWait = 3 * time.Second
+	observeFrameWait  = time.Second
+	framePoll         = 100 * time.Millisecond
+)
+
+// captureReady captures the page; while a frame in view is still
+// attaching or loading it captures again, for up to wait. Frames still not
+// ready then are printed as such.
+func (p *Page) captureReady(ctx context.Context, wait time.Duration) (*snapshot.Tree, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		t, err := p.capture(ctx)
+		if err != nil || !framesPending(t) || !time.Now().Add(framePoll).Before(deadline) {
+			return t, err
+		}
+		if !sleep(ctx, framePoll) {
+			return t, nil
+		}
+	}
+}
+
+// framesPending reports whether a visible frame in the viewport has no
+// content yet for a reason that should pass.
+func framesPending(t *snapshot.Tree) bool {
+	pending := false
+	t.Walk(func(n *snapshot.Node) {
+		if n.Frame != nil && n.Frame.Err != "" && n.Visible && n.VP == snapshot.InView && snapshot.FramePending(n.Frame.Err) {
+			pending = true
+		}
+	})
+	return pending
+}
+
+// render captures the page (waiting up to frameWait for frames that are
+// not ready) and renders it as the next snapshot.
+func (p *Page) render(ctx context.Context, mode snapshot.Mode, urls bool, scope *snapshot.Node, frameWait time.Duration) (*snapshot.Snapshot, *snapshot.Tree, error) {
+	t, err := p.captureReady(ctx, frameWait)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -473,7 +510,7 @@ func (p *Page) observe(ctx context.Context, r *action.Result, c Common, before n
 	if max <= 0 {
 		max = snapshot.DefaultMaxTokens
 	}
-	cur, _, err := p.render(ctx, snapshot.Interactive, false, nil)
+	cur, _, err := p.render(ctx, snapshot.Interactive, false, nil, observeFrameWait)
 	if err != nil {
 		r.AddNotice("snapshot_failed", "could not read the page after the action: "+action.AsError(err).Message, nil)
 		return

@@ -93,7 +93,7 @@ func (p *Page) snapshot(ctx context.Context, r *action.Result, o SnapshotOptions
 		if err != nil {
 			return err
 		}
-		if t, err = p.capture(ctx); err != nil {
+		if t, err = p.captureReady(ctx, snapshotFrameWait); err != nil {
 			return err
 		}
 		scope = t.Find(func(n *snapshot.Node) bool { return n.Key == h.key })
@@ -110,7 +110,7 @@ func (p *Page) snapshot(ctx context.Context, r *action.Result, o SnapshotOptions
 		s = snapshot.Render(t, p.reg, snapshot.RenderOptions{Mode: mode, URLs: o.URLs, Scope: scope, Seq: seq, Tab: p.o.Tab})
 	} else {
 		var err error
-		if s, _, err = p.render(ctx, mode, o.URLs, nil); err != nil {
+		if s, _, err = p.render(ctx, mode, o.URLs, nil, snapshotFrameWait); err != nil {
 			return err
 		}
 	}

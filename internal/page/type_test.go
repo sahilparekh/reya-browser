@@ -35,6 +35,7 @@ func TestTypeIntoCrossSiteFrameField(t *testing.T) {
 			return []Segment{{Text: text}}, nil
 		}
 	})
+	waitText(t, p, "Card number")
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, `"Card number"`)
 	mustOK(t, p.Type(tctx(t), TypeOptions{Locator: Locator{Target: ref}, Text: "4111 1111"}))

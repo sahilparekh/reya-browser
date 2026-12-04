@@ -60,6 +60,15 @@ func (p *Page) actionable(ctx context.Context, sp spec, o actOpts) (*ready, erro
 	var coveredSince time.Time
 	for attempt := 0; ; attempt++ {
 		rd, err, retry := p.tryActionable(ctx, sp, o, &centered)
+		if err == nil && !o.force {
+			// Check the box once more right before the caller acts: on a
+			// slow machine the checks themselves take long enough for an
+			// element to move.
+			q, why, qerr := p.visibleQuad(ctx, rd.h, false)
+			if qerr == nil && why == "" && !sameQuad(q, rd.quad) {
+				err, retry = action.NotStable(rd.h.desc(), 0), true
+			}
+		}
 		if err == nil {
 			return rd, nil
 		}
@@ -135,6 +144,13 @@ func (p *Page) tryActionable(ctx context.Context, sp spec, o actOpts, centered *
 			return nil, action.NotStable(h.desc(), 0), true
 		}
 		quad = q2
+		// A busy machine may draw no frame between the two reads; a
+		// running transition or animation that moves the element (or an
+		// ancestor) says it is not at rest whatever the reads show.
+		var moving bool
+		if err := p.callOn(ctx, h.sess, h.obj, jsMoving, nil, &moving); err == nil && moving {
+			return nil, action.NotStable(h.desc(), 0), true
+		}
 	}
 	if o.enabled {
 		var st struct {

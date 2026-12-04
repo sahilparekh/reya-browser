@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
@@ -33,11 +34,12 @@ type selectPlan struct {
 	Multi    bool     `json:"multi"`
 	Multiple bool     `json:"multiple"`
 	Options  []string `json:"options"`
+	Prefix   string   `json:"prefix"`
 }
 
-// selectOptions sets a native select's options with trusted input, falling
-// back to setting them by script.
-func (p *Page) selectOptions(ctx context.Context, r *action.Result, h *handle, f field, values []string) error {
+// selectOptions sets a native select's options with trusted input, retrying
+// until deadline, and falls back to setting them by script.
+func (p *Page) selectOptions(ctx context.Context, r *action.Result, h *handle, f field, values []string, deadline time.Time) error {
 	var plan selectPlan
 	if err := p.callOn(ctx, h.sess, h.obj, jsSelectPlan, []any{values}, &plan); err != nil {
 		return err
@@ -58,7 +60,11 @@ func (p *Page) selectOptions(ctx context.Context, r *action.Result, h *handle, f
 	if plan.Multiple {
 		ok, err = p.selectByClicks(ctx, h, plan.Indices)
 	} else {
-		ok, err = p.selectByKeys(ctx, h, plan.Indices[0], plan.Selected[0])
+		label := plan.Prefix
+		if label == "" {
+			label = plan.Selected[0]
+		}
+		ok, err = p.selectByKeys(ctx, h, plan.Indices[0], label, deadline)
 	}
 	if err != nil || ok {
 		return err
@@ -85,10 +91,23 @@ func (p *Page) selectedIndices(ctx context.Context, h *handle) ([]int, error) {
 	return idx, err
 }
 
-// selectByKeys focuses a single select and types the option's label
-// (type-ahead), then walks with the arrow keys where they do not open the
-// popup. It reports whether the option ended up selected.
-func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label string) (bool, error) {
+// typeAheadReset is how long the browser keeps a type-ahead search going
+// between keys (one second), with a margin.
+const typeAheadReset = 1100 * time.Millisecond
+
+// selectByKeys focuses a single select and chooses an option with the
+// keyboard, as a person would, and reports whether it ended up selected:
+//
+//  1. type the shortest start of the option's label that no other option
+//     shares (type-ahead matches a prefix; fewer keys, less time);
+//  2. when that missed (on a busy machine the keys of one word can arrive
+//     more than a second apart, which restarts the search), press the
+//     label's first character again and again: each press moves to the
+//     next option starting with it, whatever the timing;
+//  3. where arrow keys do not open the popup, walk with them.
+//
+// Every step is verified, and it gives up at deadline.
+func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label string, deadline time.Time) (bool, error) {
 	if _, err := cdproto.Call(ctx, h.sess, dom.Focus, dom.FocusParams{BackendNodeID: cdproto.BackendNodeID(h.key.Backend)}); err != nil {
 		return false, nil
 	}
@@ -99,14 +118,38 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 		}
 		return idx[0] == want, idx[0], nil
 	}
-	// Type-ahead matches a prefix of the label; a leading space would open
-	// the popup instead.
-	if label = strings.TrimSpace(label); label != "" {
+	// A leading space would open the popup instead.
+	label = strings.TrimSpace(label)
+	if label != "" {
 		if err := p.drv.TypeText(ctx, p.s, label); err != nil {
 			return false, err
 		}
 		if ok, _, err := is(); ok || err != nil {
 			return ok, err
+		}
+		first := []rune(label)[0]
+		if _, _, typeable := input.CharKey(first); typeable && time.Now().Add(typeAheadReset).Before(deadline) {
+			if !sleep(ctx, typeAheadReset) { // start a fresh search
+				return false, ctx.Err()
+			}
+			_, start, err := is()
+			if err != nil {
+				return false, err
+			}
+			seen := map[int]bool{start: true}
+			for time.Now().Before(deadline) {
+				if err := p.drv.TypeText(ctx, p.s, string(first)); err != nil {
+					return false, err
+				}
+				ok, now, err := is()
+				if ok || err != nil {
+					return ok, err
+				}
+				if seen[now] {
+					break // went round every option starting with it
+				}
+				seen[now] = true
+			}
 		}
 	}
 	if runtime.GOOS == "darwin" {
@@ -116,7 +159,7 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 	if err != nil {
 		return false, err
 	}
-	for range 500 {
+	for time.Now().Before(deadline) {
 		key := "ArrowDown"
 		if cur > want {
 			key = "ArrowUp"

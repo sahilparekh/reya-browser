@@ -115,7 +115,7 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 				return err
 			}
 			if f.Kind == "select" {
-				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text})
+				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text}, time.Now().Add(timeout))
 			}
 			return p.fillDirect(ctx, r, rd.h, f, o.Text)
 		}
@@ -527,7 +527,7 @@ func (p *Page) Select(ctx context.Context, o SelectOptions) *action.Result {
 		if f.Kind != "select" {
 			return action.NotASelect(rd.h.desc(), rd.h.label(), rd.h.role)
 		}
-		return p.selectOptions(ctx, r, rd.h, f, o.Values)
+		return p.selectOptions(ctx, r, rd.h, f, o.Values, time.Now().Add(o.timeout(defaultActionTimeout)))
 	})
 }
 

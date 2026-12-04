@@ -323,6 +323,16 @@ func subtreeOrName(n *Node, max int) string {
 	return subtreeText(n, max)
 }
 
+// FramePending reports whether a frame's missing content is likely to
+// arrive: the frame is still attaching or loading, or was too slow to read.
+func FramePending(err string) bool {
+	switch err {
+	case "not loaded", "still loading", "timeout", "empty", "not captured":
+		return true
+	}
+	return false
+}
+
 func frameSuffix(f *FrameInfo) string {
 	if f == nil {
 		return ""
@@ -330,6 +340,13 @@ func frameSuffix(f *FrameInfo) string {
 	host := ""
 	if u, err := url.Parse(f.URL); err == nil {
 		host = u.Host
+	}
+	if f.Err != "" && FramePending(f.Err) {
+		// Say plainly that the content is missing for now, not for good.
+		if host != "" {
+			return "(" + host + ", frame not ready: " + f.Err + "; snapshot again to see it)"
+		}
+		return "(frame not ready: " + f.Err + "; snapshot again to see it)"
 	}
 	switch {
 	case f.Err != "" && host != "":
