@@ -228,3 +228,59 @@ func TestBusy(t *testing.T) {
 		t.Error("busy after the last client ended")
 	}
 }
+
+// An event published right after the stream opened is delivered: the stream subscribes before
+// it answers.
+func TestStreamGetsTheFirstEvent(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		bus := events.New(events.Config{})
+		fs := &fakeSessions{list: []session.Info{{ID: "s_aaa", Name: "work"}}}
+		f := newFixture(t, func(o *Options) {
+			o.Events = bus
+			o.Sessions = fs
+			o.PingInterval = time.Hour
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s := openStream(t, f, ctx, "/v1/sessions/work/events", f.client(""), nil)
+		publish(bus, "s_aaa", "nav", `{"to":"https://first.test/"}`)
+		if e, ok := s.next(); !ok || !strings.Contains(e.data, "first.test") {
+			t.Fatalf("the first event after the stream opened was lost: %+v", e)
+		}
+		cancel()
+		bus.Close()
+	}
+}
+
+// With private reads, a lease change ends the stream at once, even when the client filtered
+// lease events out and even within the time a passed check is trusted: the new holder's next
+// event is never delivered.
+func TestStreamEndsAtTheLeaseChange(t *testing.T) {
+	bus := events.New(events.Config{})
+	t.Cleanup(bus.Close)
+	fs := &fakeSessions{list: []session.Info{{ID: "s_aaa", Name: "work"}}}
+	f := newFixture(t, func(o *Options) {
+		o.Events = bus
+		o.Sessions = fs
+		o.PrivateReads = true
+		o.PingInterval = time.Hour
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s := openStream(t, f, ctx, "/v1/sessions/work/events?types=nav", f.client(""), nil)
+	publish(bus, "s_aaa", "nav", `{"to":"https://mine.test/"}`)
+	if e, ok := s.next(); !ok || !strings.Contains(e.data, "mine.test") {
+		t.Fatalf("own event: %+v", e)
+	}
+	// Another agent takes the lease (the manager publishes the lease event after the change),
+	// then navigates at once, well within readRecheck of the last check.
+	fs.set(session.Info{ID: "s_aaa", Name: "work", Lease: &session.LeaseInfo{Owner: "another agent", OwnerAlive: true}})
+	publish(bus, "s_aaa", session.EventLeaseAcquire, `{"owner":"another agent"}`)
+	publish(bus, "s_aaa", "nav", `{"to":"https://private.test/"}`)
+	e, ok := s.next()
+	if ok && strings.Contains(e.data, "private.test") {
+		t.Fatalf("an event of the new lease holder reached the stream: %s", e.data)
+	}
+	if !ok || e.name != "end" || !strings.Contains(e.data, "leased to another agent") {
+		t.Errorf("the stream did not end at the lease change: %+v", e)
+	}
+}

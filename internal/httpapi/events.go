@@ -82,15 +82,22 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("X-Accel-Buffering", "no")
 	st := &sseStream{s: s, r: r, c: c, info: info, w: w, rc: rc,
-		f: events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types}}
+		f:   events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types},
+		all: events.Filter{Session: info.ID}}
+	// The first subscription is taken before the stream opens: a client that has seen the
+	// stream open gets every event published after that, from the first.
+	sub := s.o.Events.Subscribe(st.all, 0)
 	w.WriteHeader(http.StatusOK)
 	if !st.send(": events of session " + info.ID + "\n\n") {
+		sub.Close()
 		return
 	}
 	ping := time.NewTicker(s.o.PingInterval)
 	defer ping.Stop()
 	for {
-		sub := s.o.Events.Subscribe(st.f, 0)
+		if sub == nil {
+			sub = s.o.Events.Subscribe(st.all, 0)
+		}
 		if live {
 			cursor, live = sub.Start(), false
 		}
@@ -101,6 +108,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 		cursor = max(cursor, sub.Start())
 		resume := st.follow(sub, &cursor, ping)
 		sub.Close()
+		sub = nil
 		if !resume {
 			return
 		}
@@ -134,21 +142,30 @@ func (s *Server) unreadable(c *apiClient, id string) string {
 }
 
 // sseStream is one open event stream.
+//
+// It reads every event of the session (all), in order, and delivers those the client asked
+// for (f). Seeing them all is what makes the private-reads rule hold: the session manager
+// publishes a lease event after every lease change and before anything the new holder does, so
+// a stream that checks again at each lease event, whatever the client's filter, never delivers
+// an event produced after another agent took the lease, and ends as soon as it did.
 type sseStream struct {
 	s    *Server
 	r    *http.Request
 	c    *apiClient
 	info session.Info
-	f    events.Filter
+	f    events.Filter // what the client asked for
+	all  events.Filter // every event of the session
 	w    http.ResponseWriter
 	rc   *http.ResponseController
-	// readable is when a check before an event last found the session readable.
+	// readable is when a check last found the session readable; zero means check at the next
+	// event.
 	readable time.Time
 }
 
 // readRecheck is how long a passed private-reads check holds for the events that follow: the
 // check looks up the lease owner's liveness (the process table, for a pid), too much to do for
-// every event of a busy stream. Lease events and pings always check again.
+// every event of a busy stream. A lease change cannot hide in that time: lease events, gaps
+// (which may have lost one) and pings always check again.
 const readRecheck = 250 * time.Millisecond
 
 func (st *sseStream) send(chunk string) bool {
@@ -168,15 +185,20 @@ func (st *sseStream) end(reason string) {
 	st.sendNamed("end", map[string]string{"reason": reason})
 }
 
-// sendEvent delivers one event, after checking the client may still read the session; it
-// reports false when the stream must stop (the end event is already sent when that is why).
+// sendEvent handles one event of the session: it checks the client may still read the session,
+// then delivers the event if the client asked for it. It reports false when the stream must
+// stop (the end event is already sent when that is why).
 func (st *sseStream) sendEvent(e events.Event) bool {
-	if st.s.o.PrivateReads && (strings.HasPrefix(e.Type, "lease.") || time.Since(st.readable) > readRecheck) {
+	lease := strings.HasPrefix(e.Type, "lease.")
+	if st.s.o.PrivateReads && (lease || time.Since(st.readable) > readRecheck) {
 		if reason := st.s.unreadable(st.c, st.info.ID); reason == endLeased {
 			st.end(reason)
 			return false
 		}
 		st.readable = time.Now()
+	}
+	if (st.f.Tab != "" || len(st.f.Types) > 0) && !st.f.Match(e) {
+		return true
 	}
 	return st.send(fmt.Sprintf("id: %d\ndata: %s\n\n", e.Seq, maskedEvent(e, st.s.o.Mask)))
 }
@@ -188,12 +210,15 @@ func (st *sseStream) sendEvent(e events.Event) bool {
 func (st *sseStream) catchUp(sub events.Subscription, cursor *uint64) bool {
 	reset := *cursor > sub.Start()
 	for reset || *cursor < sub.Start() {
-		evs, next, gap := st.s.o.Events.ReadSince(st.f, *cursor, replayPage)
+		evs, next, gap := st.s.o.Events.ReadSince(st.all, *cursor, replayPage)
 		if reset && gap == nil {
 			gap = &events.Gap{Oldest: 1}
 		}
-		if gap != nil && !st.sendNamed("gap", gap) {
-			return false
+		if gap != nil {
+			st.readable = time.Time{} // the lost events may have held a lease change
+			if !st.sendNamed("gap", gap) {
+				return false
+			}
 		}
 		for _, e := range evs {
 			if e.Seq > sub.Start() {
@@ -223,6 +248,7 @@ func (st *sseStream) follow(sub events.Subscription, cursor *uint64, ping *time.
 				var lag *events.LaggedError
 				if errors.As(sub.Err(), &lag) {
 					*cursor = lag.Next
+					st.readable = time.Time{} // events were skipped: check again
 					return true
 				}
 				st.end(endBus)
