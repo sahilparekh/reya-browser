@@ -140,6 +140,7 @@ type Tracker struct {
 	mu        sync.Mutex
 	changed   chan struct{}
 	closed    bool
+	closing   bool // the owner is shutting down: no replacement tabs
 	started   bool
 	tabs      map[string]*tabRec
 	byTarget  map[target.ID]*tabRec
@@ -252,8 +253,9 @@ func (t *Tracker) Start(ctx context.Context) error {
 		known := t.watched[tg.ID()]
 		t.mu.Unlock()
 		if !known {
-			// Attached before our hooks existed: set it up now (it already
-			// runs, so its earliest events are gone).
+			// Attached before the tracker existed: watch and set it up now
+			// (it already runs, so its earliest events are gone).
+			t.watch(tg)
 			if err := t.setup(ctx, tg); err != nil {
 				t.log.Warn("tabs: preparing an existing tab failed", "target", tg.ID(), "err", err)
 			}
@@ -261,17 +263,60 @@ func (t *Tracker) Start(ctx context.Context) error {
 	}
 	t.mu.Lock()
 	t.started = true
-	none := t.liveCountLocked() == 0
-	if t.active == "" && !none {
+	// With a window of its own the session opens its first tab there and
+	// leaves the tabs already open to their owner.
+	open := t.liveCountLocked() == 0 || t.o.OwnWindow
+	if t.active == "" && !open {
 		t.active = t.mruLocked("")
 	}
+	var ntp *tabRec
+	if r := t.tabs[t.active]; r != nil && !open && isNewTabPage(t.rawURLLocked(r)) {
+		ntp = r
+	}
 	t.mu.Unlock()
-	if none {
+	if open {
 		if _, err := t.Open(ctx, "", false); err != nil {
 			return err
 		}
 	}
+	if ntp != nil {
+		// The browser's new-tab page loads content of its own (suggestions,
+		// images): the session starts from a blank page instead.
+		if _, err := cdproto.Call(ctx, ntp.tg.Session(), page.Navigate, page.NavigateParams{URL: "about:blank"}); err != nil {
+			t.log.Warn("tabs: leaving the new-tab page failed", "err", err)
+		}
+	}
 	return nil
+}
+
+// Closing tells the tracker that its owner is shutting the session down:
+// tabs that close from now on are not replaced (the tracker otherwise keeps
+// one tab open). Call it before closing the session's tabs; Close implies
+// it.
+func (t *Tracker) Closing() {
+	t.mu.Lock()
+	t.closing = true
+	t.mu.Unlock()
+}
+
+func (t *Tracker) shuttingDown() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.shuttingDownLocked()
+}
+
+// shuttingDownLocked reports whether the tracker or its browser is going
+// away.
+func (t *Tracker) shuttingDownLocked() bool {
+	if t.closing || t.closed || t.ctx.Err() != nil {
+		return true
+	}
+	select {
+	case <-t.conn.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // closeTimeout bounds each clean-up call Close makes.
@@ -581,8 +626,18 @@ func (t *Tracker) liveLocked(id string) *tabRec {
 	return nil
 }
 
-// urlLocked returns a tab's current URL.
+// urlLocked returns a tab's current URL; the browser's own new-tab page
+// counts as about:blank.
 func (t *Tracker) urlLocked(r *tabRec) string {
+	u := t.rawURLLocked(r)
+	if isNewTabPage(u) {
+		return "about:blank"
+	}
+	return u
+}
+
+// rawURLLocked returns a tab's current URL as the browser reports it.
+func (t *Tracker) rawURLLocked(r *tabRec) string {
 	if r.url != "" {
 		return r.url
 	}
@@ -590,6 +645,71 @@ func (t *Tracker) urlLocked(r *tabRec) string {
 		return info.URL
 	}
 	return ""
+}
+
+// titleLocked returns a tab's title ("" for a blank or new-tab page).
+func (t *Tracker) titleLocked(r *tabRec) string {
+	if t.urlLocked(r) == "about:blank" {
+		return ""
+	}
+	if r.title != "" {
+		return r.title
+	}
+	if info, ok := t.m.Get(r.target); ok {
+		return info.Title
+	}
+	return ""
+}
+
+// isNewTabPage reports whether u is a browser's own new-tab page, which
+// the session treats as blank.
+func isNewTabPage(u string) bool {
+	u = strings.ToLower(strings.TrimSuffix(u, "/"))
+	switch u {
+	case "chrome://newtab", "chrome://new-tab-page", "chrome-search://local-ntp/local-ntp.html",
+		"chrome://new-tab-page-third-party", "edge://newtab", "about:newtab", "brave://newtab":
+		return true
+	}
+	return strings.HasPrefix(u, "chrome-search://local-ntp")
+}
+
+// refreshTitle reads a tab's title from the browser, which does not always
+// report title changes by itself.
+func (t *Tracker) refreshTitle(ctx context.Context, r *tabRec) {
+	res, err := cdproto.Call(ctx, t.conn.Browser(), target.GetTargetInfo, target.GetTargetInfoParams{TargetID: r.target})
+	if err != nil || res.TargetInfo == nil {
+		return
+	}
+	t.mu.Lock()
+	if !r.closed && r.title != res.TargetInfo.Title {
+		r.title = res.TargetInfo.Title
+		t.notifyLocked()
+	}
+	t.mu.Unlock()
+}
+
+// RefreshTitles reads the titles of every open tab from the browser (a page
+// may set its title by script at any time, and the browser does not always
+// say so). HandleTabs calls it before listing.
+func (t *Tracker) RefreshTitles(ctx context.Context) {
+	t.mu.Lock()
+	var recs []*tabRec
+	for _, r := range t.tabs {
+		if !r.closed {
+			recs = append(recs, r)
+		}
+	}
+	t.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, r := range recs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer t.recoverPanic("reading a title")
+			t.refreshTitle(ctx, r)
+		}()
+	}
+	wg.Wait()
 }
 
 // ownerTabLocked returns the tab a frame belongs to: a page's main frame
@@ -671,7 +791,7 @@ func (t *Tracker) register(tg *targets.Target) {
 	t.byTarget[rec.target] = rec
 
 	switch {
-	case !t.started && t.liveCountLocked() == 1 && t.agentOpening == 0:
+	case !t.started && t.liveCountLocked() == 1 && t.agentOpening == 0 && !t.o.OwnWindow:
 		// The browser's first tab.
 		rec.origin = OriginAgent
 	default:
@@ -1016,14 +1136,17 @@ func (t *Tracker) closeLocked(rec *tabRec, by string) []Notice {
 	}
 	t.active = ret
 	if ret == "" {
-		// The last tab closed: the session always keeps one.
-		t.goLocked(func() {
-			ctx, cancel := t.callCtx()
-			defer cancel()
-			if _, err := t.Open(ctx, "", false); err != nil && t.ctx.Err() == nil {
-				t.log.Warn("tabs: could not open a blank tab after the last one closed", "err", err)
-			}
-		})
+		// The last tab closed: the session always keeps one, unless it is
+		// shutting down.
+		if !t.shuttingDownLocked() {
+			t.goLocked(func() {
+				ctx, cancel := t.callCtx()
+				defer cancel()
+				if _, err := t.Open(ctx, "", false); err != nil && !t.shuttingDown() {
+					t.log.Warn("tabs: could not open a blank tab after the last one closed", "err", err)
+				}
+			})
+		}
 		return append(out, Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, "", ""), Data: data})
 	}
 	r := t.tabs[ret]

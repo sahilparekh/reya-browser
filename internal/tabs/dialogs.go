@@ -40,6 +40,9 @@ type Dialog struct {
 	Message       string `json:"message,omitempty"`
 	DefaultPrompt string `json:"default_prompt,omitempty"`
 	URL           string `json:"url,omitempty"`
+	// Frames are the origins of the dialog's frame and of every frame
+	// above it, innermost first (the last is the tab's page).
+	Frames []string `json:"frames,omitempty"`
 
 	// Sign-in dialogs.
 	DialogType string         `json:"dialog_type,omitempty"`
@@ -61,7 +64,6 @@ type pendingDialog struct {
 	dialogID string                // FedCM
 	node     cdproto.BackendNodeID // chooser
 	frame    cdproto.FrameID
-	frames   []string // JavaScript: origins of the frame and its ancestors
 	timer    *time.Timer
 }
 
@@ -76,8 +78,8 @@ func (t *Tracker) newDialogIDLocked(kind string) string {
 // agent. Answers are sent from the worker, never from the dispatcher.
 func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.EventJavascriptDialogOpening) {
 	typ := string(p.Type)
-	policy := t.o.Dialogs.forType(typ)
 	t.mu.Lock()
+	policy := t.o.Dialogs.forType(typ)
 	if t.closed {
 		t.mu.Unlock()
 		return
@@ -93,8 +95,9 @@ func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.E
 	d := &pendingDialog{
 		Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.Mask(p.Message),
 			DefaultPrompt: t.o.Mask(p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
-		opened: time.Now(), session: s, frame: frame, frames: t.frameChainLocked(frame, p.URL, tab),
+		opened: time.Now(), session: s, frame: frame,
 	}
+	d.Frames = t.frameChainLocked(frame, p.URL, tab)
 	if policy == PolicyAsk {
 		out := t.holdDialogLocked(d, "")
 		t.recordLocked(out)
@@ -223,6 +226,42 @@ func (t *Tracker) onDialogClosed(s *cdp.Session, p page.EventJavascriptDialogClo
 	t.emit(Notice{Type: EventDialogClosed, Tab: d.Tab,
 		Text: fmt.Sprintf("%s %s on %s was closed by the page", d.ID, d.Type, d.Tab),
 		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.Mask(p.UserInput)}})
+}
+
+// SetDialogPolicy changes the JavaScript dialog policy for dialogs that
+// open from now on (pending ones keep waiting, each with its own timeout).
+func (t *Tracker) SetDialogPolicy(p DialogPolicy) {
+	t.mu.Lock()
+	t.o.Dialogs = p
+	t.mu.Unlock()
+}
+
+// DialogPolicy returns the JavaScript dialog policy in force.
+func (t *Tracker) DialogPolicy() DialogPolicy {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.o.Dialogs
+}
+
+// PendingDialog returns the pending dialog with id: its Tab is the tab it
+// belongs to, and for a JavaScript dialog Frames lists the frames it came
+// from.
+func (t *Tracker) PendingDialog(id string) (Dialog, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if d := t.pending[id]; d != nil {
+		return d.Dialog, true
+	}
+	return Dialog{}, false
+}
+
+type dialogKey struct{}
+
+// DialogFromContext returns the dialog an Options.ResolveText call answers
+// (its id, tab, URL and frames), from the call's context.
+func DialogFromContext(ctx context.Context) (Dialog, bool) {
+	d, ok := ctx.Value(dialogKey{}).(Dialog)
+	return d, ok
 }
 
 // Dialogs returns the pending dialogs, oldest first.
@@ -424,7 +463,7 @@ func (t *Tracker) answerJS(ctx context.Context, d *pendingDialog, req DialogRequ
 				return DialogResult{}, action.New(CodeSecretRefused, "secrets cannot be used in this session's dialogs",
 					"Type the text without a <secret> placeholder, or ask the user to set up the vault.")
 			}
-			resolved, err := t.o.ResolveText(ctx, slices.Clone(d.frames), text)
+			resolved, err := t.o.ResolveText(context.WithValue(ctx, dialogKey{}, d.Dialog), slices.Clone(d.Frames), text)
 			if err != nil {
 				if action.CodeOf(err) == "" {
 					return DialogResult{}, action.Wrap(err, CodeSecretRefused, "the secret cannot be used on this page", "Check the secret's allowed domains.")

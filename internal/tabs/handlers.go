@@ -265,8 +265,10 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 		on(page.FrameStoppedLoading.Method, func(ev cdp.Event) {
 			if p, ok := decode[page.EventFrameStoppedLoading](ev.Params); ok && p.FrameID == main {
 				update(func(r *tabRec) { r.loading = false })
+				t.titleSoon(id)
 			}
 		}),
+		on(page.DomContentEventFired.Method, func(cdp.Event) { t.titleSoon(id) }),
 		on(page.FrameNavigated.Method, func(ev cdp.Event) {
 			if p, ok := decode[page.EventFrameNavigated](ev.Params); ok && p.Frame != nil && p.Frame.ParentID == "" {
 				u := p.Frame.URL + p.Frame.URLFragment
@@ -287,6 +289,7 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 		on(page.NavigatedWithinDocument.Method, func(ev cdp.Event) {
 			if p, ok := decode[page.EventNavigatedWithinDocument](ev.Params); ok && p.FrameID == main {
 				update(func(r *tabRec) { r.url = p.URL })
+				t.titleSoon(id)
 			}
 		}),
 		on(fedcm.DialogShown.Method, func(ev cdp.Event) {
@@ -324,6 +327,21 @@ func (t *Tracker) watchBrowser(b *cdp.Session) []func() {
 		on(browser.DownloadWillBegin.Method, func(ev cdp.Event) { t.onDownloadWillBegin(ev.Params) }),
 		on(browser.DownloadProgress.Method, func(ev cdp.Event) { t.onDownloadProgress(ev.Params) }),
 	}
+}
+
+// titleSoon reads the title of the tab of page target id from the worker.
+func (t *Tracker) titleSoon(id target.ID) {
+	t.mu.Lock()
+	r := t.byTarget[id]
+	t.mu.Unlock()
+	if r == nil {
+		return
+	}
+	t.do(func() {
+		ctx, cancel := t.callCtx()
+		defer cancel()
+		t.refreshTitle(ctx, r)
+	})
 }
 
 func (t *Tracker) onInfoChanged(info *target.Info) {

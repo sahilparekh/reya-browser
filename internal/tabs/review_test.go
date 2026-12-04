@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
+	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
 	"github.com/reya-ai/reya-browser/internal/launcher"
@@ -487,6 +488,7 @@ type reviewBrowser struct {
 func startReviewBrowser(t *testing.T, setup func(*testsite.Site), tune func(*Options)) *reviewBrowser {
 	t.Helper()
 	chrometest.Require(t)
+	browserslot.Acquire(t)
 	site := testsite.Start(t)
 	if setup != nil {
 		setup(site)

@@ -71,8 +71,14 @@ func (t *Tracker) HandleTabs(ctx context.Context, req TabsRequest) (TabsResult, 
 	if err != nil {
 		return TabsResult{}, err
 	}
+	rctx, cancel := context.WithTimeout(ctx, titleWait)
+	t.RefreshTitles(rctx)
+	cancel()
 	return t.List(), nil
 }
+
+// titleWait bounds reading titles before a tab list.
+const titleWait = 2 * time.Second
 
 // List returns the open tabs, oldest first.
 func (t *Tracker) List() TabsResult {
@@ -96,13 +102,10 @@ func (t *Tracker) List() TabsResult {
 }
 
 func (t *Tracker) infoLocked(r *tabRec) TabInfo {
-	i := TabInfo{ID: r.id, Kind: r.kind, URL: t.urlLocked(r), Title: r.title, Origin: r.origin, Active: r.id == t.active, TargetID: r.target}
+	i := TabInfo{ID: r.id, Kind: r.kind, URL: t.urlLocked(r), Title: t.titleLocked(r), Origin: r.origin, Active: r.id == t.active, TargetID: r.target}
 	if r.opener != "" {
 		o := r.opener
 		i.Opener = &o
-	}
-	if info, ok := t.m.Get(r.target); ok && info.Title != "" {
-		i.Title = info.Title
 	}
 	var newest *pendingDialog
 	for _, d := range t.pending {
@@ -195,9 +198,23 @@ func (t *Tracker) listHintLocked() string {
 func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInfo, error) {
 	t.mu.Lock()
 	t.agentOpening++
-	t.mu.Unlock()
 	no := false
-	tg, err := t.m.Open(ctx, url, targets.OpenOptions{Focus: &no, Inactive: background})
+	oo := targets.OpenOptions{Focus: &no, Inactive: background}
+	if t.o.OwnWindow {
+		// The session's first tab (or the first after all of its own
+		// closed) makes the session's window; later ones join it.
+		mine := false
+		for _, r := range t.tabs {
+			if !r.closed && r.origin == OriginAgent {
+				mine = true
+				break
+			}
+		}
+		oo.NewWindow = !mine
+		oo.Inactive = oo.Inactive && mine
+	}
+	t.mu.Unlock()
+	tg, err := t.m.Open(ctx, url, oo)
 	t.mu.Lock()
 	t.agentOpening--
 	var out []Notice

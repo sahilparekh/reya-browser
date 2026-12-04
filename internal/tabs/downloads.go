@@ -52,18 +52,44 @@ type dlRec struct {
 	Download
 	guid      string
 	suggested string
+	// reserved is the name promised at the start: downloads get names in
+	// the order they started, whatever order they finish in.
+	reserved  string
 	finishing bool
 	claimed   bool
 }
 
 type downloadState struct {
-	dir    string // resolved download directory; "" = off
-	recs   []*dlRec
-	byGUID map[string]*dlRec
-	seq    int
+	dir      string // resolved download directory; "" = off
+	recs     []*dlRec
+	byGUID   map[string]*dlRec
+	reserved map[string]*dlRec // names promised to running downloads
+	seq      int
 }
 
-func (d *downloadState) init() { d.byGUID = map[string]*dlRec{} }
+func (d *downloadState) init() {
+	d.byGUID = map[string]*dlRec{}
+	d.reserved = map[string]*dlRec{}
+}
+
+// release gives up r's promised name.
+func (d *downloadState) release(r *dlRec) {
+	if r.reserved != "" && d.reserved[r.reserved] == r {
+		delete(d.reserved, r.reserved)
+	}
+}
+
+// othersSkip returns a test for names promised to downloads other than r,
+// fixed at the time of the call.
+func (d *downloadState) othersSkip(r *dlRec) func(string) bool {
+	taken := map[string]bool{}
+	for n, o := range d.reserved {
+		if o != r {
+			taken[n] = true
+		}
+	}
+	return func(n string) bool { return taken[n] }
+}
 
 // startDownloads creates the session's download folder and tells the
 // browser to save every download there under its guid, with events.
@@ -152,8 +178,11 @@ func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
 	t.dl.seq++
 	tab := t.ownerTabLocked(p.FrameID)
 	name := SafeName(suggestedName(p.SuggestedFilename, p.URL))
-	r := &dlRec{Download: Download{ID: fmt.Sprintf("dl%d", t.dl.seq), Tab: tab, URL: p.URL, Name: name,
-		State: DownloadInProgress, Source: "download", StartedAt: time.Now()}, guid: p.GUID, suggested: name}
+	// Promise the first free name now, in start order.
+	reserved := freeName(t.dl.dir, name, func(n string) bool { return t.dl.reserved[n] != nil })
+	r := &dlRec{Download: Download{ID: fmt.Sprintf("dl%d", t.dl.seq), Tab: tab, URL: p.URL, Name: reserved,
+		State: DownloadInProgress, Source: "download", StartedAt: time.Now()}, guid: p.GUID, suggested: name, reserved: reserved}
+	t.dl.reserved[reserved] = r
 	t.dl.recs = append(t.dl.recs, r)
 	t.dl.byGUID[p.GUID] = r
 	if rec := t.tabs[tab]; rec != nil {
@@ -202,7 +231,8 @@ func (t *Tracker) onDownloadProgress(raw jsonv2.Value) {
 	dir := t.dl.dir
 	switch p.State {
 	case browser.DownloadProgressStateCompleted:
-		r.finishing = t.goLocked(func() { t.finishDownload(r, dir, p.FilePath) })
+		skip := t.dl.othersSkip(r)
+		r.finishing = t.goLocked(func() { t.finishDownload(r, dir, p.FilePath, skip) })
 	case browser.DownloadProgressStateCanceled:
 		r.finishing = t.goLocked(func() { t.cancelDownload(r, dir) })
 	}
@@ -226,7 +256,7 @@ func guidPath(dir, guid, reported string) (string, bool) {
 
 // finishDownload gives a completed download its final, safe name. Any
 // failure, a panic included, makes it a failed download.
-func (t *Tracker) finishDownload(r *dlRec, dir, reported string) {
+func (t *Tracker) finishDownload(r *dlRec, dir, reported string, skip func(string) bool) {
 	var final string
 	var err error
 	defer func() {
@@ -239,7 +269,11 @@ func (t *Tracker) finishDownload(r *dlRec, dir, reported string) {
 	if !ok {
 		err = errors.New("the browser reported an unusable download id")
 	} else {
-		final, err = ClaimName(dir, r.suggested, src)
+		// The promised name, unless something else took it meanwhile.
+		final, err = claimName(dir, r.reserved, src, func(n string) bool { return n != r.reserved })
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			final, err = claimName(dir, r.suggested, src, skip)
+		}
 	}
 	if err == nil {
 		// Downloads are data: never executable.
@@ -257,6 +291,7 @@ func (t *Tracker) endDownload(r *dlRec, final string, err error) {
 		return // already ended
 	}
 	r.finishing = false
+	t.dl.release(r)
 	r.DoneAt = &now
 	if err != nil {
 		r.State, r.Error = DownloadFailed, err.Error()
@@ -290,6 +325,7 @@ func (t *Tracker) cancelDownload(r *dlRec, dir string) {
 	now := time.Now()
 	t.mu.Lock()
 	r.finishing = false
+	t.dl.release(r)
 	r.State, r.DoneAt = DownloadCanceled, &now
 	d := r.Download
 	t.notifyLocked()

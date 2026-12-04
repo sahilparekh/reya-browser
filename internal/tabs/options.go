@@ -108,6 +108,15 @@ type Options struct {
 	Worlds *worlds.Registry
 	// NoFollow starts with popup follow mode off.
 	NoFollow bool
+	// OwnWindow gives the session a browser window of its own: Start opens
+	// the session's first tab in a new window (tabs that were already open
+	// stay listed but are not used), and an agent tab opened when none of
+	// the session's own tabs is left opens a new window too. Other agent
+	// tabs open where the browser puts new tabs (its last active window,
+	// normally the session's). Set it for a browser the session shares,
+	// such as one it attached to; a browser launched for the session
+	// already gives it a window of its own.
+	OwnWindow bool
 	// SettleWindow is how long Settle waits for a popup after an action.
 	SettleWindow time.Duration
 	// PopupLoadWait bounds how long Settle waits for a popup's first page.

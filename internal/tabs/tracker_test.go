@@ -1024,3 +1024,156 @@ func TestCloseTurnsOffInterception(t *testing.T) {
 		t.Errorf("after Close: %d interceptions off, %d FedCm.disable", off, env.fake.Count("FedCm.disable"))
 	}
 }
+
+// Downloads get names in the order they started, whatever order they
+// finish in.
+func TestDownloadNamesFollowStartOrder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "downloads")
+	env := startFake(t, func(o *Options) { o.DownloadDir = dir })
+	env.request("Browser.setDownloadBehavior", "")
+	real, _ := filepath.EvalSymlinks(dir)
+	top := env.firstTarget()
+	guids := []string{"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"}
+	for _, g := range guids {
+		_ = env.fake.Emit("", "Browser.downloadWillBegin", map[string]any{"frameId": top, "guid": g, "url": "https://app.test/f", "suggestedFilename": "report.csv"})
+	}
+	env.waitFor("two downloads", func() bool { return len(env.tr.Downloads()) == 2 })
+	if ds := env.tr.Downloads(); ds[0].Name != "report.csv" || ds[1].Name != "report (1).csv" {
+		t.Errorf("names promised at the start: %q %q", ds[0].Name, ds[1].Name)
+	}
+	// The second finishes first.
+	for _, i := range []int{1, 0} {
+		os.WriteFile(filepath.Join(real, guids[i]), []byte(fmt.Sprint(i)), 0o600)
+		_ = env.fake.Emit("", "Browser.downloadProgress", map[string]any{"guid": guids[i], "totalBytes": 1, "receivedBytes": 1, "state": "completed"})
+		id := fmt.Sprintf("dl%d", i+1)
+		if _, err := env.tr.WaitDownloads(ctxT(t, 5*time.Second), id, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []string{"report.csv", "report (1).csv"} {
+		d, _ := env.tr.GetDownload(fmt.Sprintf("dl%d", i+1))
+		b, _ := os.ReadFile(d.Path)
+		if d.Path != filepath.Join(real, want) || string(b) != fmt.Sprint(i) {
+			t.Errorf("dl%d: %s holds %q", i+1, d.Path, b)
+		}
+	}
+}
+
+// While the owner shuts the session down, the last tab closing is not
+// replaced.
+func TestNoReplacementTabWhileClosing(t *testing.T) {
+	env := startFake(t, nil)
+	before := env.fake.Count("Target.createTarget")
+	env.tr.Closing()
+	env.destroy(env.firstTarget())
+	env.waitNotice(EventTabClosed, nil)
+	env.tr.Close()
+	if n := env.fake.Count("Target.createTarget"); n != before {
+		t.Errorf("a tab was opened while closing (%d → %d)", before, n)
+	}
+}
+
+// With a window of its own, the session's first tab opens a new window;
+// the next joins it, and a tab already open is left alone.
+func TestOwnWindow(t *testing.T) {
+	conn, fake := cdptest.Start(t, cdp.Options{})
+	env := &fakeEnv{t: t, fake: fake, conn: conn}
+	fake.Handle("Target.createTarget", func(r cdptest.Request) (any, error) {
+		id := target.ID(fmt.Sprintf("NEW%d", env.n.Add(1)))
+		env.emitPage(id, nil)
+		return map[string]any{"targetId": id}, nil
+	})
+	env.m = targets.New(conn, targets.Options{})
+	t.Cleanup(env.m.Close)
+	env.tr = New(conn, env.m, Options{OwnWindow: true, SettleWindow: 30 * time.Millisecond})
+	t.Cleanup(env.tr.Close)
+	ctx := ctxT(t, 10*time.Second)
+	if err := env.m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.page("USER", map[string]any{"url": "https://mail.test/"}) // the person's tab
+	if err := env.tr.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.tr.Open(ctx, "", false); err != nil {
+		t.Fatal(err)
+	}
+	var created []string
+	for _, r := range fake.Requests() {
+		if r.Method == "Target.createTarget" {
+			created = append(created, string(r.Params))
+		}
+	}
+	if len(created) != 2 || !strings.Contains(created[0], `"newWindow":true`) || strings.Contains(created[1], "newWindow") {
+		t.Errorf("createTarget calls %v", created)
+	}
+	user, _ := env.tr.Tab("t1")
+	if user.Origin == OriginAgent || env.tr.ActiveTab() != "t3" {
+		t.Errorf("person's tab %+v; active %s", user, env.tr.ActiveTab())
+	}
+}
+
+// The browser's new-tab page counts as blank, and the first tab leaves it.
+func TestNewTabPageIsBlank(t *testing.T) {
+	conn, fake := cdptest.Start(t, cdp.Options{})
+	env := &fakeEnv{t: t, fake: fake, conn: conn}
+	env.m = targets.New(conn, targets.Options{})
+	t.Cleanup(env.m.Close)
+	env.tr = New(conn, env.m, Options{})
+	t.Cleanup(env.tr.Close)
+	ctx := ctxT(t, 10*time.Second)
+	if err := env.m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.page("NTP", map[string]any{"url": "chrome://newtab/", "title": "New Tab"})
+	if err := env.tr.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := env.request("Page.navigate", "NTP")
+	if !strings.Contains(string(r.Params), `"url":"about:blank"`) {
+		t.Errorf("navigate %s", r.Params)
+	}
+	info, _ := env.tr.Tab("t1")
+	if info.URL != "about:blank" || info.Title != "" || env.tr.ActiveTab() != "t1" {
+		t.Errorf("tab %+v", info)
+	}
+}
+
+// The dialog policy can change while the session runs, and the resolver
+// learns which dialog (and tab) it answers.
+func TestDialogPolicyChangesAndDialogLookup(t *testing.T) {
+	var seen Dialog
+	env := startFake(t, func(o *Options) {
+		o.ResolveText = func(ctx context.Context, frames []string, text string) (string, error) {
+			seen, _ = DialogFromContext(ctx)
+			return "1234", nil
+		}
+	})
+	top := env.firstTarget()
+	open := func(typ string) {
+		env.emitOn(top, "Page.javascriptDialogOpening", map[string]any{"url": "https://app.test/", "frameId": top, "message": "?", "type": typ, "hasBrowserHandler": true, "defaultPrompt": ""})
+	}
+	env.tr.SetDialogPolicy(DialogPolicy{Confirm: PolicyAccept})
+	if p := env.tr.DialogPolicy(); p.Confirm != PolicyAccept {
+		t.Errorf("policy %+v", p)
+	}
+	open("confirm")
+	env.waitNotice(EventDialogAuto, nil)
+	open("prompt")
+	n := env.waitNotice(EventDialogOpened, nil)
+	id := n.Data["id"].(string)
+	d, ok := env.tr.PendingDialog(id)
+	if !ok || d.Tab != "t1" || !slices.Equal(d.Frames, []string{"https://app.test"}) {
+		t.Errorf("pending %+v %v", d, ok)
+	}
+	text := "<secret>PIN</secret>"
+	if _, err := env.tr.HandleDialog(ctxT(t, 5*time.Second), DialogRequest{Action: DialogAccept, ID: id, Text: &text}); err != nil {
+		t.Fatal(err)
+	}
+	if seen.ID != id || seen.Tab != "t1" {
+		t.Errorf("resolver saw %+v", seen)
+	}
+	if _, ok := env.tr.PendingDialog(id); ok {
+		t.Error("answered dialog still pending")
+	}
+}

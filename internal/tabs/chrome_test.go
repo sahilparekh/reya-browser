@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
@@ -36,6 +37,7 @@ type browserEnv struct {
 func startBrowser(t *testing.T, setup func(*testsite.Site), tune func(*tabs.Options), chromeArgs ...string) *browserEnv {
 	t.Helper()
 	chrometest.Require(t)
+	browserslot.Acquire(t) // at most a few browsers at once across packages
 	site := testsite.Start(t)
 	if setup != nil {
 		setup(site)
@@ -821,6 +823,9 @@ func TestChromeDownloadsStayInTheirSession(t *testing.T) {
 			fmt.Fprint(w, r.URL.Query().Get("who"))
 		})
 	}
+	if browserslot.Slots() < 2 {
+		t.Skip("needs two browsers at once; fewer test browser slots are configured")
+	}
 	a := startBrowser(t, setup, nil)
 	b := startBrowser(t, setup, nil)
 	for _, e := range []struct {
@@ -922,4 +927,24 @@ func listDir(t *testing.T, dir string) []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+// Tab titles follow the page: a long title from the document, and a
+// title the page sets later.
+func TestChromeTabTitles(t *testing.T) {
+	env := startBrowser(t, nil, nil)
+	t1 := env.goTo("https://app.test/tabs/title.html")
+	want := "Quarterly report for the north-east region"
+	env.waitFor("the long title", func() bool { i, _ := env.tr.Tab(t1); return strings.HasPrefix(i.Title, want) })
+	env.run(t1, `function(){ document.getElementById('rename').click() }`)
+	// No page event says the title changed: the tab list asks the browser.
+	res, err := env.tr.HandleTabs(env.ctx(10*time.Second), tabs.TabsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Tabs[0].Title != "Renamed by the page" {
+		t.Errorf("after the page renamed itself: %+v", res.Tabs)
+	}
+	t2 := env.newTab("https://app.test/tabs/title.html")
+	env.waitFor("the second tab's title", func() bool { i, _ := env.tr.Tab(t2); return strings.HasPrefix(i.Title, want) })
 }

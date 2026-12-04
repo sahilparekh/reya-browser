@@ -144,7 +144,13 @@ func candidate(name string, i int) string {
 // are not supported), so two downloads never overwrite each other or an
 // existing file. It returns the final path. src must be inside dir. It never
 // panics: a failure of any kind is an error.
-func ClaimName(dir, name, src string) (dst string, err error) {
+func ClaimName(dir, name, src string) (string, error) {
+	return claimName(dir, name, src, nil)
+}
+
+// claimName is ClaimName that also passes over names skip reports (names
+// promised to other files).
+func claimName(dir, name, src string, skip func(string) bool) (dst string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			dst, err = "", fmt.Errorf("naming %q failed: %v", name, r)
@@ -152,7 +158,11 @@ func ClaimName(dir, name, src string) (dst string, err error) {
 	}()
 	name = SafeName(name)
 	for i := range maxCollisions {
-		dst := filepath.Join(dir, candidate(name, i))
+		c := candidate(name, i)
+		if skip != nil && skip(c) {
+			continue
+		}
+		dst := filepath.Join(dir, c)
 		if dst == src {
 			return dst, nil
 		}
@@ -186,6 +196,27 @@ func ClaimName(dir, name, src string) (dst string, err error) {
 		return dst, nil
 	}
 	return "", fmt.Errorf("no free file name for %q in %s", name, dir)
+}
+
+// freeName returns the first name ClaimName would try for name in dir that
+// no file has and skip does not report. It only looks: nothing is created.
+func freeName(dir, name string, skip func(string) bool) (free string) {
+	defer func() {
+		if r := recover(); r != nil {
+			free = fallbackName
+		}
+	}()
+	name = SafeName(name)
+	for i := range maxCollisions {
+		c := candidate(name, i)
+		if skip != nil && skip(c) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, c)); errors.Is(err, fs.ErrNotExist) {
+			return c
+		}
+	}
+	return name
 }
 
 // CreateNamed creates a new file in dir under SafeName(name), with the
