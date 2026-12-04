@@ -63,6 +63,7 @@ type ev struct {
 	DeltaX      float64  `json:"deltaX"`
 	DeltaY      float64  `json:"deltaY"`
 	PointerType string   `json:"pointerType"`
+	Force       float64  `json:"force"`
 	Key         string   `json:"key"`
 	Code        string   `json:"code"`
 	Text        string   `json:"text"`
@@ -1327,5 +1328,74 @@ func TestViewportRefresh(t *testing.T) {
 	tb := h.tab(ctx, rg.s)
 	if b := h.bounds(ctx, rg.s, tb); b.maxX != 1599 || b.maxY != 1199 {
 		t.Fatalf("bounds %+v", b)
+	}
+}
+
+// Every mouse event carries a real mouse's pressure: 0.5 while a button is
+// down after it (presses, moves while dragging, the release of one of two
+// buttons), 0 otherwise (plain moves, the last release, wheel turns), in
+// every mode.
+func TestMousePressure(t *testing.T) {
+	drivers := []struct {
+		name string
+		drv  func(rg *rig) Driver
+	}{
+		{"plain", func(*rig) Driver { return &Plain{Platform: "linux"} }},
+		{"off", func(rg *rig) Driver { return rg.human(ModeOff, 1, "linux") }},
+		{"fast", func(rg *rig) Driver { return rg.human(ModeFast, 1, "linux") }},
+		{"careful", func(rg *rig) Driver { return rg.human(ModeCareful, 1, "linux") }},
+	}
+	for _, dc := range drivers {
+		t.Run(dc.name, func(t *testing.T) {
+			rg := newRig(t)
+			d := dc.drv(rg)
+			ctx := tctx(t)
+			steps := []func() error{
+				func() error { return d.Click(ctx, rg.s, box(100, 100, 60, 30), ClickOpts{Count: 2}) },
+				func() error {
+					_, err := d.Drag(ctx, rg.s, box(200, 200, 40, 40), box(500, 300, 40, 40), 6)
+					return err
+				},
+				func() error { return d.Down(ctx, rg.s, Point{300, 300}, Left, 0, 1) },
+				func() error { return d.Move(ctx, rg.s, Point{350, 320}, 0) },
+				func() error { return d.Down(ctx, rg.s, Point{350, 320}, Right, 0, 1) },
+				func() error { return d.Up(ctx, rg.s, Point{350, 320}, Right, 0, 1) },
+				func() error { return d.Move(ctx, rg.s, Point{380, 330}, 0) },
+				func() error { return d.Up(ctx, rg.s, Point{380, 330}, Left, 0, 1) },
+				func() error { return d.Move(ctx, rg.s, Point{50, 60}, 0) },
+				func() error { return d.Wheel(ctx, rg.s, Point{50, 60}, 0, 300) },
+			}
+			for _, f := range steps {
+				if err := f(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seen := map[string]int{}
+			for _, e := range rg.events() {
+				if e.Method != "Input.dispatchMouseEvent" {
+					continue
+				}
+				want := 0.0
+				if e.Buttons != 0 && e.Type != "mouseWheel" {
+					want = 0.5
+				}
+				if e.Force != want {
+					t.Fatalf("%v: force %v, want %v", e, e.Force, want)
+				}
+				if e.Type == "mousePressed" && e.Force != 0.5 {
+					t.Fatalf("press without pressure: %v", e)
+				}
+				key := e.Type
+				if e.Force != 0 {
+					key += "/held"
+				}
+				seen[key]++
+			}
+			for _, k := range []string{"mousePressed/held", "mouseMoved/held", "mouseMoved", "mouseReleased", "mouseReleased/held", "mouseWheel"} {
+				if seen[k] == 0 {
+					t.Errorf("no %s event: %v", k, seen)
+				}
+			}
+		})
 	}
 }

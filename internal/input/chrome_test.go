@@ -29,6 +29,7 @@ body{margin:0;height:4000px;font:14px sans-serif}
 <input id="field" autocomplete="off">
 <input id="secret" type="password" autocomplete="off">
 <pre id="log">[]</pre>
+<pre id="plog" style="display:none">[]</pre>
 <script>
 var log = [];
 function rec(e) {
@@ -39,6 +40,17 @@ function rec(e) {
 }
 ['mousemove','mousedown','mouseup','click','dblclick','keydown','keyup','wheel'].forEach(function(t){
   addEventListener(t, rec, true);
+});
+var plog = [];
+function prec(e) {
+  plog.push({type: e.type, trusted: e.isTrusted, pointerType: e.pointerType, pressure: e.pressure,
+    buttons: e.buttons, button: e.button, width: e.width, height: e.height, tiltX: e.tiltX, tiltY: e.tiltY,
+    twist: e.twist, tangentialPressure: e.tangentialPressure, altitudeAngle: e.altitudeAngle,
+    azimuthAngle: e.azimuthAngle, isPrimary: e.isPrimary, pointerId: e.pointerId});
+  document.getElementById('plog').textContent = JSON.stringify(plog);
+}
+['pointerdown','pointermove','pointerup','pointerover','pointerenter'].forEach(function(t){
+  addEventListener(t, prec, true);
 });
 </script></body></html>`
 
@@ -58,6 +70,36 @@ type pageEvent struct {
 	Code    string  `json:"code"`
 	DY      float64 `json:"dy"`
 	Target  string  `json:"target"`
+}
+
+// pointerEvent is what a page reads from a pointer event to tell a real
+// mouse from a synthetic one.
+type pointerEvent struct {
+	Type               string   `json:"type"`
+	Trusted            bool     `json:"trusted"`
+	PointerType        string   `json:"pointerType"`
+	Pressure           float64  `json:"pressure"`
+	Buttons            int      `json:"buttons"`
+	Button             int      `json:"button"`
+	Width              float64  `json:"width"`
+	Height             float64  `json:"height"`
+	TiltX              float64  `json:"tiltX"`
+	TiltY              float64  `json:"tiltY"`
+	Twist              float64  `json:"twist"`
+	TangentialPressure float64  `json:"tangentialPressure"`
+	AltitudeAngle      *float64 `json:"altitudeAngle"`
+	AzimuthAngle       *float64 `json:"azimuthAngle"`
+	IsPrimary          bool     `json:"isPrimary"`
+	PointerID          int      `json:"pointerId"`
+}
+
+func (p *chromePage) pointerEvents(t *testing.T, ctx context.Context) []pointerEvent {
+	t.Helper()
+	var out []pointerEvent
+	if err := p.w.CallValue(ctx, p.s, "", `function(){return JSON.parse(document.getElementById('plog').textContent)}`, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 type chromePage struct {
@@ -236,6 +278,66 @@ func TestChromeHumanInput(t *testing.T) {
 		evs := p.waitFor(t, ctx, func(evs []pageEvent) bool { return count(evs, "dblclick") > 0 })
 		if count(evs, "dblclick") != 1 {
 			t.Fatalf("no dblclick: %+v", evs)
+		}
+	})
+
+	// Pointer events carry what a real mouse reports: pressure 0.5 while a
+	// button is down and 0 otherwise, a 1x1 contact, no tilt or twist.
+	t.Run("pointer properties", func(t *testing.T) {
+		for _, d := range []struct {
+			name string
+			drv  Driver
+		}{{"plain", &Plain{Platform: HostPlatform}}, {"human", h}} {
+			before := len(p.pointerEvents(t, ctx))
+			if _, err := d.drv.Drag(ctx, p.s, p.target(t, ctx, "btn"), box(600, 100, 20, 20), 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.drv.Move(ctx, p.s, Point{700, 200}, 0); err != nil {
+				t.Fatal(err)
+			}
+			var evs []pointerEvent
+			deadline := time.Now().Add(slow(15 * time.Second))
+			for {
+				evs = p.pointerEvents(t, ctx)[before:]
+				ups, lateMoves := 0, 0
+				for _, e := range evs {
+					if e.Type == "pointerup" {
+						ups++
+					} else if ups > 0 && e.Type == "pointermove" {
+						lateMoves++
+					}
+				}
+				if ups > 0 && lateMoves > 0 || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			seen := map[string]bool{}
+			for _, e := range evs {
+				key := e.Type
+				if e.Type == "pointermove" && e.Buttons != 0 {
+					key = "pointermove-down"
+				}
+				seen[key] = true
+				want := 0.0
+				if e.Buttons != 0 {
+					want = 0.5
+				}
+				if !e.Trusted || e.PointerType != "mouse" || e.Pressure != want || e.Width != 1 || e.Height != 1 ||
+					e.TiltX != 0 || e.TiltY != 0 || e.Twist != 0 || e.TangentialPressure != 0 || !e.IsPrimary ||
+					e.PointerID != 1 || e.AltitudeAngle != nil && math.Abs(*e.AltitudeAngle-math.Pi/2) > 1e-9 ||
+					e.AzimuthAngle != nil && *e.AzimuthAngle != 0 {
+					t.Errorf("%s: %s not like a real mouse: %+v", d.name, key, e)
+				}
+				if e.Type == "pointerdown" && e.Buttons != 1 || e.Type == "pointerup" && e.Buttons != 0 {
+					t.Errorf("%s: %s buttons %d", d.name, e.Type, e.Buttons)
+				}
+			}
+			for _, k := range []string{"pointerdown", "pointermove-down", "pointerup", "pointermove"} {
+				if !seen[k] {
+					t.Errorf("%s: no %s seen: %+v", d.name, k, evs)
+				}
+			}
 		}
 	})
 

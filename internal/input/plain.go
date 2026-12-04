@@ -103,7 +103,19 @@ func mouseButton(b Button) cdpinput.MouseButton {
 	}
 }
 
+// mousePressure is the pressure a mouse reports while a button is down
+// (Pointer Events: 0.5 for hardware without pressure sensing).
+const mousePressure = 0.5
+
+// mouse sends a mouse event. Every press, release and move goes through
+// here, so each carries the pressure a real mouse reports: 0.5 while any
+// button is down after the event, 0 otherwise (the protocol's default
+// would make every pointerdown report 0, which no mouse does).
 func (d *Plain) mouse(ctx context.Context, s *cdp.Session, p cdpinput.DispatchMouseEventParams) error {
+	p.Force = 0
+	if p.Buttons != 0 && p.Type != cdpinput.DispatchMouseEventTypeMouseWheel {
+		p.Force = mousePressure
+	}
 	_, err := cdproto.Call(ctx, s, cdpinput.DispatchMouseEvent, p)
 	return err
 }
