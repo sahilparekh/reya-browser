@@ -1,0 +1,110 @@
+package events
+
+import "strings"
+
+// Session selectors with special meaning in Filter.Session.
+const (
+	// DaemonSession selects events that belong to no session (daemon-wide events).
+	DaemonSession = ""
+	// AllSessions selects events from every session and from the daemon.
+	AllSessions = "*"
+)
+
+// Filter selects events.
+//
+// Session picks one session ring: DaemonSession ("") for daemon-wide events, AllSessions ("*") for
+// everything, otherwise an exact session id. Tab, when set, must equal the event's tab. Types are
+// globs over the dotted type name where '*' matches any run of characters (dots included), so
+// "network.*" matches "network.request" and "*" matches everything. An empty Types list matches all types.
+type Filter struct {
+	Session string
+	Tab     string
+	Types   []string
+}
+
+// Match reports whether e passes the filter. For repeated matching the bus compiles the filter once.
+func (f Filter) Match(e Event) bool {
+	m := f.compile()
+	return m.match(&e)
+}
+
+// matcher is a compiled Filter.
+type matcher struct {
+	session string
+	all     bool
+	tab     string
+	types   []glob
+}
+
+func (f Filter) compile() matcher {
+	m := matcher{session: f.Session, all: f.Session == AllSessions, tab: f.Tab}
+	for _, t := range f.Types {
+		g := compileGlob(t)
+		if g.any {
+			// One "*" makes the whole list match everything.
+			m.types = nil
+			break
+		}
+		m.types = append(m.types, g)
+	}
+	return m
+}
+
+// match checks every field, including the session.
+func (m *matcher) match(e *Event) bool {
+	if !m.all && e.Session != m.session {
+		return false
+	}
+	return m.matchInRing(e)
+}
+
+// matchInRing checks tab and type only; the caller has already picked the right session ring.
+func (m *matcher) matchInRing(e *Event) bool {
+	if m.tab != "" && e.Tab != m.tab {
+		return false
+	}
+	if len(m.types) == 0 {
+		return true
+	}
+	for i := range m.types {
+		if m.types[i].match(e.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+// glob is a pattern where '*' matches any run of characters.
+type glob struct {
+	any   bool     // pattern is only stars
+	parts []string // literal pieces between stars; len 1 means no star
+}
+
+func compileGlob(p string) glob {
+	if p != "" && strings.Trim(p, "*") == "" {
+		return glob{any: true}
+	}
+	return glob{parts: strings.Split(p, "*")}
+}
+
+func (g *glob) match(s string) bool {
+	if g.any {
+		return true
+	}
+	if len(g.parts) == 1 {
+		return s == g.parts[0]
+	}
+	first, last := g.parts[0], g.parts[len(g.parts)-1]
+	if len(s) < len(first)+len(last) || !strings.HasPrefix(s, first) || !strings.HasSuffix(s, last) {
+		return false
+	}
+	mid := s[len(first) : len(s)-len(last)]
+	for _, p := range g.parts[1 : len(g.parts)-1] {
+		i := strings.Index(mid, p)
+		if i < 0 {
+			return false
+		}
+		mid = mid[i+len(p):]
+	}
+	return true
+}
