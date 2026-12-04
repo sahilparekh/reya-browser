@@ -1,0 +1,515 @@
+package stealth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/targets"
+)
+
+// Runtime is the real environment a persona is applied in.
+type Runtime struct {
+	// Host is the machine (DetectHost).
+	Host Host
+	// Browser is the binary being launched.
+	Browser BrowserInfo
+	// Headless is true for --headless=new.
+	Headless bool
+	// Attached means the browser was not started by us, so its environment
+	// and switches cannot be set: the time zone and locale are then set per
+	// target instead (pages only; workers keep the browser's own values).
+	Attached bool
+}
+
+// Identity applies one persona to one browser.
+type Identity struct {
+	p  Persona
+	rt Runtime
+	ua *UserAgent // headless only
+	// screen is the virtual screen of a headless browser.
+	screen Screen
+
+	// What the per-target calls do, decided once.
+	localeOverride   string // ICU locale for Emulation.setLocaleOverride, or ""
+	timezoneOverride string // IANA zone for Emulation.setTimezoneOverride, or ""
+
+	// The virtual screen belongs to the whole browser: one page checks it.
+	screenMu   sync.Mutex
+	screenDone atomic.Bool
+
+	// Outcome of the worker overrides, whose replies may come after the
+	// hook returned.
+	workerCalls  atomic.Uint64
+	workerFailed atomic.Uint64
+	workerErrMu  sync.Mutex
+	workerErr    string
+}
+
+// WorkerStats counts the user agent overrides sent to workers. A worker's
+// reply can come after its init hook has finished (a paused service worker
+// answers only once it runs), so a failure there reaches no init event; it is
+// counted here instead. Calls on a worker that went away are not failures.
+type WorkerStats struct {
+	Calls     uint64 // overrides sent
+	Failed    uint64 // answered with an error, or not answered in time
+	LastError string // the most recent failure, or ""
+}
+
+// WorkerStats returns the worker override counts so far.
+func (id *Identity) WorkerStats() WorkerStats {
+	id.workerErrMu.Lock()
+	defer id.workerErrMu.Unlock()
+	return WorkerStats{Calls: id.workerCalls.Load(), Failed: id.workerFailed.Load(), LastError: id.workerErr}
+}
+
+func (id *Identity) workerResult(method string, err error) {
+	if err == nil || errors.Is(err, cdp.ErrSessionDetached) || errors.Is(err, cdp.ErrDisconnected) {
+		return
+	}
+	id.workerFailed.Add(1)
+	id.workerErrMu.Lock()
+	id.workerErr = method + ": " + err.Error()
+	id.workerErrMu.Unlock()
+}
+
+// NewIdentity checks p against the runtime and prepares its application. It
+// refuses a persona made on another operating system.
+func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if err := p.CheckHost(rt.Host); err != nil {
+		return nil, err
+	}
+	id := &Identity{p: *p, rt: rt}
+	if rt.Headless {
+		ua, err := BuildUserAgent(rt.Host, rt.Browser)
+		if err != nil {
+			return nil, err
+		}
+		id.ua = &ua
+		id.screen = headlessScreen(p.Screen)
+	}
+	if p.Locale != "" && (rt.Attached || (rt.Headless && rt.Host.OS == OSMacOS)) {
+		// Chrome on macOS takes its locale only from the system language
+		// list. The per-process way to set it (-AppleLanguages) is an extra
+		// command-line word that Chrome also opens as a start-up URL, which a
+		// headless browser cannot suppress; headful launches pass
+		// --no-startup-window and use it safely. Elsewhere the override is
+		// the only way.
+		id.localeOverride = icuLocale(ChromeUILocale(p.Locale))
+	}
+	if p.Timezone != "" && rt.Attached {
+		id.timezoneOverride = p.Timezone
+	}
+	return id, nil
+}
+
+// Persona returns a copy of the persona being applied.
+func (id *Identity) Persona() Persona { return id.p }
+
+// UserAgent returns the user agent given to a headless browser; ok is false
+// in headful mode, where the browser's own is never touched.
+func (id *Identity) UserAgent() (ua UserAgent, ok bool) {
+	if id.ua == nil {
+		return UserAgent{}, false
+	}
+	return *id.ua, true
+}
+
+// Launch is what a launch needs to carry the persona.
+type Launch struct {
+	// Env entries (KEY=value) for the browser process only.
+	Env []string
+	// Args are switches (and, on macOS, the language list argument) to pass
+	// as trusted engine arguments, after the base flags.
+	Args []string
+	// Window is the window size for the launcher; Position its place
+	// (headful; headless gets it in Args).
+	Window   browser.Size
+	Position *browser.Point
+	// Prefs are profile preference keys (dotted paths) to merge into
+	// Default/Preferences before launch (WritePrefs).
+	Prefs map[string]any
+}
+
+// Launch returns the launch-level settings. They reach every frame and every
+// worker, including service workers that start before anything can attach:
+//
+//   - time zone: TZ in the environment (honoured on macOS and Linux for
+//     pages and all workers);
+//   - language list: the intl.accept_languages preference (navigator.languages
+//     and Accept-Language everywhere);
+//   - interface and Intl locale: --lang plus LANG/LANGUAGE on Linux and
+//     Windows; on headful macOS the per-process system language list
+//     (-AppleLanguages); on headless macOS see NewIdentity;
+//   - window: size and position from the persona;
+//   - headless only: the user agent without the headless marker
+//     (--user-agent, which also covers service workers and requests no
+//     session sees), and the persona's screen (--screen-info, in device
+//     pixels; see HeadlessScreen for screens with a fractional ratio).
+//
+// The request for a service worker's main script carries the user agent but
+// no Sec-CH-UA headers; Chrome sends none there even with no override at all.
+//
+// Attached browsers cannot take launch settings; Launch is then empty apart
+// from the preferences, which only apply after a restart.
+func (id *Identity) Launch() Launch {
+	p, rt := id.p, id.rt
+	l := Launch{
+		Window:   browser.Size{Width: p.Window.Width, Height: p.Window.Height},
+		Position: &browser.Point{X: p.Window.X, Y: p.Window.Y},
+		Prefs:    map[string]any{},
+	}
+	if p.AcceptLanguage != "" {
+		l.Prefs["intl.accept_languages"] = p.AcceptLanguage
+	}
+	if rt.Attached {
+		return l
+	}
+	if p.Timezone != "" {
+		l.Env = append(l.Env, "TZ="+p.Timezone)
+	}
+	if p.Locale != "" {
+		switch rt.Host.OS {
+		case OSMacOS:
+			if !rt.Headless {
+				l.Args = append(l.Args, "-AppleLanguages", "("+p.Locale+")")
+			}
+		default:
+			// An inherited LC_ALL or LC_MESSAGES would take precedence over
+			// LANG; empty values count as unset.
+			l.Env = append(l.Env, "LANG="+posixLocale(p.Locale), "LANGUAGE="+languageEnv(p.Locale),
+				"LC_ALL=", "LC_MESSAGES=")
+			l.Args = append(l.Args, "--lang="+p.Locale)
+		}
+	}
+	if rt.Headless {
+		l.Args = append(l.Args,
+			"--user-agent="+id.ua.String,
+			"--screen-info="+screenInfoSwitch(id.screen),
+			fmt.Sprintf("--window-position=%d,%d", p.Window.X, p.Window.Y))
+		l.Position = nil
+	}
+	return l
+}
+
+// HeadlessScreen returns the screen a headless browser shows for a
+// persona. Headless Chrome only has whole device pixel ratios: the
+// --screen-info switch ignores a fractional one and Emulation.updateScreen
+// refuses it. A screen observed on a display scaled to 125% or 150% keeps
+// its CSS size and gets the nearest whole ratio (at least 1).
+func (id *Identity) HeadlessScreen() Screen { return id.screen }
+
+func headlessScreen(s Screen) Screen {
+	s.DPR = math.Max(1, math.Round(s.DPR))
+	return s
+}
+
+// devicePx converts CSS pixels to device pixels.
+func devicePx(css int, dpr float64) int64 { return int64(math.Round(float64(css) * dpr)) }
+
+// screenInfoSwitch renders the headless screen description, in device pixels
+// as headless Chrome expects: "{2880x1800 devicePixelRatio=2 colorDepth=30
+// workAreaTop=50}".
+func screenInfoSwitch(s Screen) string {
+	parts := []string{fmt.Sprintf("%dx%d", devicePx(s.Width, s.DPR), devicePx(s.Height, s.DPR)),
+		"devicePixelRatio=" + strconv.FormatFloat(s.DPR, 'f', -1, 64),
+		"colorDepth=" + strconv.Itoa(s.ColorDepth)}
+	in := insets(s)
+	for _, x := range []struct {
+		name string
+		v    int64
+	}{{"workAreaLeft", in.Left}, {"workAreaTop", in.Top}, {"workAreaRight", in.Right}, {"workAreaBottom", in.Bottom}} {
+		if x.v > 0 {
+			parts = append(parts, x.name+"="+strconv.FormatInt(x.v, 10))
+		}
+	}
+	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// insets returns the parts of the screen outside the available area, in
+// device pixels.
+func insets(s Screen) emulation.WorkAreaInsets {
+	return emulation.WorkAreaInsets{
+		Left:   devicePx(s.AvailLeft, s.DPR),
+		Top:    devicePx(s.AvailTop, s.DPR),
+		Right:  devicePx(s.Width-s.AvailLeft-s.AvailWidth, s.DPR),
+		Bottom: devicePx(s.Height-s.AvailTop-s.AvailHeight, s.DPR),
+	}
+}
+
+// HookTypes are the target types the identity hook prepares.
+var HookTypes = []string{"page", "iframe", "worker", "shared_worker", "service_worker"}
+
+// HookName names the identity hook in target events.
+const HookName = "stealth-identity"
+
+// Hook returns the init hook for package targets. It runs at
+// targets.PriorityStealth on every page, frame and worker while the target is
+// still paused, so its calls take effect before the target runs a script. In
+// headful mode with a launched browser it sends nothing.
+func (id *Identity) Hook() targets.Hook {
+	return targets.Hook{Name: HookName, Priority: targets.PriorityStealth, Types: HookTypes,
+		Run: func(ctx context.Context, t *targets.Target) error { return id.Apply(ctx, t.Session(), t.Type()) }}
+}
+
+// Call is one protocol call the identity makes on a target.
+type Call struct {
+	Method string
+	Params any
+}
+
+// grantReason is recorded in the audit log for every identity call.
+const grantReason = "stealth persona"
+
+// Calls returns the calls Apply sends on a target of type typ, apart from the
+// once-per-browser screen check. Nothing for a launched headful browser.
+func (id *Identity) Calls(typ string) []Call {
+	var calls []Call
+	switch typ {
+	case "page", "iframe":
+		if id.ua != nil {
+			// No acceptLanguage: the preference already sets the language
+			// list, and the override keeps it.
+			calls = append(calls, Call{"Emulation.setUserAgentOverride", uaOverride{UserAgent: id.ua.String, Metadata: &id.ua.Metadata}})
+		}
+		if id.localeOverride != "" {
+			calls = append(calls, Call{emulation.CommandSetLocaleOverride, emulation.SetLocaleOverrideParams{Locale: id.localeOverride}})
+		}
+		if id.timezoneOverride != "" {
+			calls = append(calls, Call{emulation.CommandSetTimezoneOverride, emulation.SetTimezoneOverrideParams{TimezoneID: id.timezoneOverride}})
+		}
+	case "worker", "shared_worker", "service_worker":
+		if id.ua != nil {
+			// Workers have no Emulation domain; the network override sets
+			// their navigator.userAgentData and request headers. A dedicated
+			// worker would inherit its page's override anyway; setting the
+			// same values on it keeps it right if it starts on its own.
+			calls = append(calls, Call{"Network.setUserAgentOverride", uaOverride{UserAgent: id.ua.String, Metadata: &id.ua.Metadata}})
+		}
+	}
+	return calls
+}
+
+// uaOverride is the parameter shape of both user agent overrides. It is
+// written out here because the generated types lack fullVersion.
+type uaOverride struct {
+	UserAgent string      `json:"userAgent"`
+	Metadata  *UAMetadata `json:"userAgentMetadata,omitempty"`
+}
+
+// Apply sends the identity calls for a target of type typ on s. Independent
+// calls are sent together, so that on a target whose replies the browser holds
+// until it runs they are all on their way before it is resumed. In headless
+// mode the first page also checks the virtual screen (Emulation.getScreenInfos)
+// and corrects it with Emulation.updateScreen if the --screen-info switch was
+// not honoured; the screen belongs to the whole browser, so later pages skip
+// this.
+func (id *Identity) Apply(ctx context.Context, s *cdp.Session, typ string) error {
+	ctx = cdp.WithGrant(ctx, cdp.GrantFingerprint, grantReason)
+	calls := id.Calls(typ)
+	n := len(calls)
+	screen := id.ua != nil && typ == "page" && !id.screenDone.Load()
+	if screen {
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	worker := typ != "page" && typ != "iframe"
+	for i, c := range calls {
+		wg.Go(func() {
+			var err error
+			if worker {
+				err = id.callUntilSent(ctx, s, c.Method, c.Params)
+			} else {
+				err = s.Call(ctx, c.Method, c.Params, nil)
+			}
+			if err != nil && !harmless(c.Method, err) {
+				errs[i] = fmt.Errorf("%s: %w", c.Method, err)
+			}
+		})
+	}
+	if screen {
+		wg.Go(func() { errs[n-1] = id.ensureScreen(ctx, s) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// sentPoll is how often callUntilSent looks for its call in the audit log.
+const sentPoll = 2 * time.Millisecond
+
+// workerReplyTimeout bounds the wait for a worker's reply after the hook
+// has returned.
+const workerReplyTimeout = 10 * time.Second
+
+// callUntilSent makes a call and returns once the connection has taken it
+// for writing, or when its reply comes first. A paused service worker answers
+// only after it is resumed, so waiting for the reply would hold the target
+// until the init deadline; the call only has to be written before the resume,
+// which the connection's single writer then sends after it. The reply is
+// still awaited in the background, past the hook's deadline, and counted in
+// WorkerStats.
+func (id *Identity) callUntilSent(ctx context.Context, s *cdp.Session, method string, params any) error {
+	audit := s.Conn().Audit()
+	head := lastSeq(audit)
+	id.workerCalls.Add(1)
+	done := make(chan error, 1)
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerReplyTimeout)
+	go func() {
+		defer cancel()
+		err := s.Call(callCtx, method, params, nil)
+		id.workerResult(method, err)
+		done <- err
+	}()
+	tick := time.NewTicker(sentPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			if sentSince(audit, string(s.ID()), method, head) {
+				return nil
+			}
+		}
+	}
+}
+
+func lastSeq(a *cdp.AuditLog) uint64 {
+	e := a.Entries()
+	if len(e) == 0 {
+		return 0
+	}
+	return e[len(e)-1].Seq
+}
+
+// sentSince reports whether a call of method on session sid was written
+// after audit sequence number after.
+func sentSince(a *cdp.AuditLog, sid, method string, after uint64) bool {
+	e := a.Entries()
+	for i := len(e) - 1; i >= 0 && e[i].Seq > after; i-- {
+		if e[i].SessionID == sid && e[i].Method == method && e[i].Verdict != cdp.VerdictDenied {
+			return true
+		}
+	}
+	return false
+}
+
+// harmless reports errors that leave the wanted state in place: the locale
+// override is per renderer process, and a second page in the same process
+// that sets the same value is told one is already in effect.
+func harmless(method string, err error) bool {
+	return method == emulation.CommandSetLocaleOverride && strings.Contains(err.Error(), "already in effect")
+}
+
+// ensureScreen makes the headless virtual screen match the persona. While
+// another page is checking, it returns at once rather than wait: that page's
+// replies may be held until it runs. The check is made once per browser: a
+// browser that cannot report or set its screen (an error other than the page
+// going away) gives the error once, on the first page, and is not asked
+// again; the --screen-info switch then stands alone.
+func (id *Identity) ensureScreen(ctx context.Context, s *cdp.Session) error {
+	if !id.screenMu.TryLock() {
+		return nil
+	}
+	defer id.screenMu.Unlock()
+	if id.screenDone.Load() {
+		return nil
+	}
+	err := id.checkScreen(ctx, s)
+	if err == nil || !retryable(ctx, err) {
+		id.screenDone.Store(true)
+	}
+	return err
+}
+
+// retryable reports errors that say nothing about the browser: the page or
+// connection went away, or the hook ran out of time.
+func retryable(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, cdp.ErrSessionDetached) || errors.Is(err, cdp.ErrDisconnected)
+}
+
+func (id *Identity) checkScreen(ctx context.Context, s *cdp.Session) error {
+	var infos emulation.GetScreenInfosResult
+	if err := s.Call(ctx, emulation.CommandGetScreenInfos, nil, &infos); err != nil {
+		return fmt.Errorf("%s: %w", emulation.CommandGetScreenInfos, err)
+	}
+	cur := primaryScreen(infos.ScreenInfos)
+	if cur == nil {
+		return errors.New("the browser reported no screen")
+	}
+	if screenMatches(cur, id.screen) {
+		return nil
+	}
+	sc := id.screen
+	in := insets(sc)
+	err := s.Call(ctx, emulation.CommandUpdateScreen, emulation.UpdateScreenParams{
+		ScreenID: cur.ID, Width: devicePx(sc.Width, sc.DPR), Height: devicePx(sc.Height, sc.DPR),
+		DevicePixelRatio: sc.DPR, ColorDepth: int64(sc.ColorDepth), WorkAreaInsets: &in,
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", emulation.CommandUpdateScreen, err)
+	}
+	return nil
+}
+
+func primaryScreen(infos []*emulation.ScreenInfo) *emulation.ScreenInfo {
+	for _, s := range infos {
+		if s != nil && s.IsPrimary {
+			return s
+		}
+	}
+	for _, s := range infos {
+		if s != nil {
+			return s
+		}
+	}
+	return nil
+}
+
+// screenMatches compares a reported screen (CSS pixels) with the one
+// wanted. Both the switch and the check use the headless screen, whose ratio
+// is whole, so the sizes are exact.
+func screenMatches(cur *emulation.ScreenInfo, want Screen) bool {
+	return cur.Width == int64(want.Width) && cur.Height == int64(want.Height) &&
+		cur.AvailWidth == int64(want.AvailWidth) && cur.AvailHeight == int64(want.AvailHeight) &&
+		cur.AvailLeft-cur.Left == int64(want.AvailLeft) && cur.AvailTop-cur.Top == int64(want.AvailTop) &&
+		math.Abs(cur.DevicePixelRatio-want.DPR) < 0.01 && cur.ColorDepth == int64(want.ColorDepth)
+}
+
+// ObservedScreen reads the primary display a headful browser runs on, for
+// Persona.SetObservedScreen. s is any page session.
+func ObservedScreen(ctx context.Context, s *cdp.Session) (Screen, error) {
+	var infos emulation.GetScreenInfosResult
+	if err := s.Call(ctx, emulation.CommandGetScreenInfos, nil, &infos); err != nil {
+		return Screen{}, err
+	}
+	cur := primaryScreen(infos.ScreenInfos)
+	if cur == nil {
+		return Screen{}, errors.New("the browser reported no screen")
+	}
+	return Screen{
+		Width: int(cur.Width), Height: int(cur.Height),
+		AvailWidth: int(cur.AvailWidth), AvailHeight: int(cur.AvailHeight),
+		AvailLeft: int(cur.AvailLeft - cur.Left), AvailTop: int(cur.AvailTop - cur.Top),
+		DPR: cur.DevicePixelRatio, ColorDepth: int(cur.ColorDepth), Observed: true,
+	}, nil
+}
