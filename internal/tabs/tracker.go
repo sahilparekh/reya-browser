@@ -36,6 +36,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -179,6 +180,33 @@ type Tracker struct {
 	dl downloadState
 
 	resetOnce sync.Once
+
+	// fault, set only by tests, is called inside locked sections and may
+	// panic there, to prove a panic never leaves t.mu held.
+	fault atomic.Pointer[func(where string)]
+}
+
+// locked runs fn with t.mu held and releases it however fn ends: a panic
+// in fn (recovered further up) never leaves the tracker locked. Every
+// section that holds t.mu goes through it or through a deferred unlock.
+func (t *Tracker) locked(fn func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fn()
+}
+
+// lockedGet is locked for a section that computes a value.
+func lockedGet[T any](t *Tracker, fn func() T) T {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return fn()
+}
+
+// faultPoint calls the test fault hook, if any; where names the section.
+func (t *Tracker) faultPoint(where string) {
+	if f := t.fault.Load(); f != nil {
+		(*f)(where)
+	}
 }
 
 // New returns a tracker for the browser behind m. It adds its init hook to
@@ -212,6 +240,7 @@ func New(conn *cdp.Conn, m *targets.Manager, o Options) *Tracker {
 	// Handlers go in as a target attaches, before its first event; the
 	// hook sets the target up while it is paused.
 	t.attachRm = m.AddOnAttach(func(tg *targets.Target) {
+		defer t.recoverPanic("watching a tab")
 		if typ := tg.Type(); typ == "page" || typ == "iframe" {
 			t.watch(tg)
 		}
@@ -249,10 +278,7 @@ func (t *Tracker) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		t.mu.Lock()
-		known := t.watched[tg.ID()]
-		t.mu.Unlock()
-		if !known {
+		if !lockedGet(t, func() bool { return t.watched[tg.ID()] }) {
 			// Attached before the tracker existed: watch and set it up now
 			// (it already runs, so its earliest events are gone).
 			t.watch(tg)
@@ -261,19 +287,20 @@ func (t *Tracker) Start(ctx context.Context) error {
 			}
 		}
 	}
-	t.mu.Lock()
-	t.started = true
-	// With a window of its own the session opens its first tab there and
-	// leaves the tabs already open to their owner.
-	open := t.liveCountLocked() == 0 || t.o.OwnWindow
-	if t.active == "" && !open {
-		t.active = t.mruLocked("")
-	}
+	var open bool
 	var ntp *tabRec
-	if r := t.tabs[t.active]; r != nil && !open && isNewTabPage(t.rawURLLocked(r)) {
-		ntp = r
-	}
-	t.mu.Unlock()
+	t.locked(func() {
+		t.started = true
+		// With a window of its own the session opens its first tab there
+		// and leaves the tabs already open to their owner.
+		open = t.liveCountLocked() == 0 || t.o.OwnWindow
+		if t.active == "" && !open {
+			t.active = t.mruLocked("")
+		}
+		if r := t.tabs[t.active]; r != nil && !open && isNewTabPage(t.rawURLLocked(r)) {
+			ntp = r
+		}
+	})
 	if open {
 		if _, err := t.Open(ctx, "", false); err != nil {
 			return err
@@ -294,9 +321,7 @@ func (t *Tracker) Start(ctx context.Context) error {
 // one tab open). Call it before closing the session's tabs; Close implies
 // it.
 func (t *Tracker) Closing() {
-	t.mu.Lock()
-	t.closing = true
-	t.mu.Unlock()
+	t.locked(func() { t.closing = true })
 }
 
 func (t *Tracker) shuttingDown() bool {
@@ -327,13 +352,57 @@ const closeTimeout = 2 * time.Second
 // off again, upload copies are removed, handlers are removed and timers
 // stop. Tabs stay open, and the state stays readable.
 func (t *Tracker) Close() {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
+	var rms []func()
+	var cleanup []func(context.Context)
+	var dirs []string
+	first := func() (first bool) {
+		// A panic here still leaves the tracker closed, and what was
+		// collected is still undone.
+		defer func() {
+			if r := recover(); r != nil {
+				t.recoverInto(r, "closing")
+				first = true
+			}
+		}()
+		return lockedGet(t, func() bool { return t.closeStateLocked(&rms, &cleanup, &dirs) })
+	}()
+	if !first {
 		return
 	}
+
+	// Best effort, all at once, each bounded.
+	var cw sync.WaitGroup
+	for _, fn := range cleanup {
+		cw.Add(1)
+		go func() {
+			defer cw.Done()
+			defer t.recoverPanic("closing")
+			ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+			defer cancel()
+			fn(ctx)
+		}()
+	}
+	cw.Wait()
+	removeAll(dirs)
+	t.cancel()
+	for _, rm := range rms {
+		t.run("closing", rm)
+	}
+	t.wg.Wait()
+}
+
+// closeStateLocked marks the tracker closed and collects what Close
+// undoes; it reports false when Close already ran.
+func (t *Tracker) closeStateLocked(rmsOut *[]func(), cleanupOut *[]func(context.Context), dirsOut *[]string) bool {
+	if t.closed {
+		return false
+	}
 	t.closed = true
+	// Whatever happens below, the collected clean-up still runs.
 	var rms []func()
+	var cleanup []func(context.Context)
+	var dirs []string
+	defer func() { *rmsOut, *cleanupOut, *dirsOut = rms, cleanup, dirs }()
 	rms = append(rms, t.browserRm...)
 	if t.attachRm != nil {
 		rms = append(rms, t.attachRm)
@@ -342,7 +411,6 @@ func (t *Tracker) Close() {
 		rms = append(rms, r...)
 	}
 	t.removers = map[target.ID][]func(){}
-	var cleanup []func(context.Context)
 	for _, p := range t.pending {
 		if p.timer != nil {
 			p.timer.Stop()
@@ -369,32 +437,11 @@ func (t *Tracker) Close() {
 			cleanup = append(cleanup, func(ctx context.Context) { _, _ = cdproto.Call(ctx, s, fedcm.Disable, cdproto.Empty{}) })
 		}
 	}
-	var dirs []string
 	for tab := range t.snaps {
 		dirs = append(dirs, t.dropSnapshotsLocked(tab)...)
 	}
 	t.notifyLocked()
-	t.mu.Unlock()
-
-	// Best effort, all at once, each bounded.
-	var cw sync.WaitGroup
-	for _, fn := range cleanup {
-		cw.Add(1)
-		go func() {
-			defer cw.Done()
-			defer t.recoverPanic("closing")
-			ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-			defer cancel()
-			fn(ctx)
-		}()
-	}
-	cw.Wait()
-	removeAll(dirs)
-	t.cancel()
-	for _, rm := range rms {
-		rm()
-	}
-	t.wg.Wait()
+	return true
 }
 
 // worker runs CDP calls that event handlers must not make on a dispatcher
@@ -495,34 +542,26 @@ func (t *Tracker) waitUntil(ctx context.Context, deadline time.Time, cond func()
 	if !deadline.IsZero() {
 		d := time.Until(deadline)
 		if d <= 0 {
-			t.mu.Lock()
-			ok := cond()
-			t.mu.Unlock()
-			return ok
+			return lockedGet(t, cond)
 		}
 		tm := time.NewTimer(d)
 		defer tm.Stop()
 		timer = tm.C
 	}
 	for {
-		t.mu.Lock()
-		if cond() {
-			t.mu.Unlock()
+		var ok, closed bool
+		var ch chan struct{}
+		t.locked(func() { ok, ch, closed = cond(), t.changed, t.closed })
+		if ok {
 			return true
 		}
-		ch := t.changed
-		closed := t.closed
-		t.mu.Unlock()
 		if closed {
 			return false
 		}
 		select {
 		case <-ch:
 		case <-timer:
-			t.mu.Lock()
-			ok := cond()
-			t.mu.Unlock()
-			return ok
+			return lockedGet(t, cond)
 		case <-ctx.Done():
 			return false
 		case <-t.ctx.Done():
@@ -536,9 +575,7 @@ func (t *Tracker) emit(ns ...Notice) {
 	if len(ns) == 0 {
 		return
 	}
-	t.mu.Lock()
-	t.recordLocked(ns)
-	t.mu.Unlock()
+	t.locked(func() { t.recordLocked(ns) })
 	t.publishAll(ns)
 }
 
@@ -680,26 +717,26 @@ func (t *Tracker) refreshTitle(ctx context.Context, r *tabRec) {
 	if err != nil || res.TargetInfo == nil {
 		return
 	}
-	t.mu.Lock()
-	if !r.closed && r.title != res.TargetInfo.Title {
-		r.title = res.TargetInfo.Title
-		t.notifyLocked()
-	}
-	t.mu.Unlock()
+	t.locked(func() {
+		if !r.closed && r.title != res.TargetInfo.Title {
+			r.title = res.TargetInfo.Title
+			t.notifyLocked()
+		}
+	})
 }
 
 // RefreshTitles reads the titles of every open tab from the browser (a page
 // may set its title by script at any time, and the browser does not always
 // say so). HandleTabs calls it before listing.
 func (t *Tracker) RefreshTitles(ctx context.Context) {
-	t.mu.Lock()
 	var recs []*tabRec
-	for _, r := range t.tabs {
-		if !r.closed {
-			recs = append(recs, r)
+	t.locked(func() {
+		for _, r := range t.tabs {
+			if !r.closed {
+				recs = append(recs, r)
+			}
 		}
-	}
-	t.mu.Unlock()
+	})
 	var wg sync.WaitGroup
 	for _, r := range recs {
 		wg.Add(1)
@@ -764,21 +801,26 @@ func isPopupFeatures(features []string) bool {
 // register makes a tab of a page target as it attaches, and decides
 // whether to follow it.
 func (t *Tracker) register(tg *targets.Target) {
+	var out []Notice
+	t.locked(func() { out = t.registerLocked(tg) })
+	t.publishAll(out)
+}
+
+// registerLocked is register's locked part; it returns the notices to
+// publish.
+func (t *Tracker) registerLocked(tg *targets.Target) []Notice {
 	info := tg.Info()
-	t.mu.Lock()
 	if t.closed || t.byTarget[tg.ID()] != nil {
-		t.mu.Unlock()
-		return
+		return nil
 	}
+	t.faultPoint("register")
 	if info.Subtype == "prerender" {
 		t.prerender[tg.ID()] = tg
-		t.mu.Unlock()
-		return
+		return nil
 	}
 	delete(t.prerender, tg.ID())
 	if skipPage(info.URL) {
-		t.mu.Unlock()
-		return
+		return nil
 	}
 	now := time.Now()
 	t.nextTab++
@@ -835,18 +877,18 @@ func (t *Tracker) register(tg *targets.Target) {
 		out = append(out, t.closeLocked(rec, "page")...)
 	}
 	t.recordLocked(out)
-	t.mu.Unlock()
-	t.publishAll(out)
+	return out
 }
 
 // releaseWhenOpened releases rec's held notice once a window.open matched
 // it, it closed, or the hold ran out.
 func (t *Tracker) releaseWhenOpened(rec *tabRec) {
 	t.waitUntil(t.ctx, rec.holdUntil, func() bool { return !rec.held || rec.matched || rec.closed })
-	t.mu.Lock()
-	out := t.releaseLocked(rec, false)
-	t.recordLocked(out)
-	t.mu.Unlock()
+	var out []Notice
+	t.locked(func() {
+		out = t.releaseLocked(rec, false)
+		t.recordLocked(out)
+	})
 	t.publishAll(out)
 }
 
@@ -1154,16 +1196,12 @@ func (t *Tracker) closeLocked(rec *tabRec, by string) []Notice {
 	nav0 := r.navSeq
 	closedAt := time.Now()
 	started := t.goLocked(func() {
-		defer func() {
-			t.mu.Lock()
+		defer t.locked(func() {
 			t.returning--
 			t.notifyLocked()
-			t.mu.Unlock()
-		}()
+		})
 		t.awaitSettled(ret, nav0, closedAt)
-		t.mu.Lock()
-		u := t.urlLocked(r)
-		t.mu.Unlock()
+		u := lockedGet(t, func() string { return t.urlLocked(r) })
 		data["returned_to"] = ret
 		data["opener_url"] = u
 		data["reason"] = reason
@@ -1209,10 +1247,21 @@ func (t *Tracker) dropDialogsLocked(tab string) {
 
 // onDestroyed handles the end of a page target.
 func (t *Tracker) onDestroyed(id target.ID, by string) {
-	t.mu.Lock()
+	var rms []func()
+	var out []Notice
+	t.locked(func() { rms, out = t.destroyedLocked(id, by) })
+	for _, rm := range rms {
+		rm() // the session is gone; this only drops our references
+	}
+	t.publishAll(out)
+}
+
+// destroyedLocked is onDestroyed's locked part: it returns the target's
+// handler removers and the notices to publish.
+func (t *Tracker) destroyedLocked(id target.ID, by string) (rms []func(), out []Notice) {
 	delete(t.prerender, id)
 	delete(t.frameParent, cdproto.FrameID(id))
-	rms := t.removers[id]
+	rms = t.removers[id]
 	delete(t.removers, id)
 	delete(t.watched, id)
 	delete(t.setUp, id)
@@ -1229,19 +1278,12 @@ func (t *Tracker) onDestroyed(id target.ID, by string) {
 				clear(t.destroyed)
 			}
 		}
-		t.mu.Unlock()
-		for _, rm := range rms {
-			rm()
-		}
-		return
+		return rms, nil
 	}
-	out := t.closeLocked(rec, by)
+	t.faultPoint("destroyed")
+	out = t.closeLocked(rec, by)
 	t.recordLocked(out)
-	t.mu.Unlock()
-	for _, rm := range rms {
-		rm() // the session is gone; this only drops our references
-	}
-	t.publishAll(out)
+	return rms, out
 }
 
 // TakeNotices returns the notices since the last call, compacted: a tab
@@ -1249,17 +1291,17 @@ func (t *Tracker) onDestroyed(id target.ID, by string) {
 // later burst notice lists are not reported one by one. The full record
 // stays available through NoticesSince and the event bus.
 func (t *Tracker) TakeNotices() []Notice {
-	t.mu.Lock()
 	var batch []Notice
-	for _, n := range t.notices {
-		if n.Seq > t.taken {
-			batch = append(batch, n)
+	t.locked(func() {
+		for _, n := range t.notices {
+			if n.Seq > t.taken {
+				batch = append(batch, n)
+			}
 		}
-	}
-	if len(batch) > 0 {
-		t.taken = batch[len(batch)-1].Seq
-	}
-	t.mu.Unlock()
+		if len(batch) > 0 {
+			t.taken = batch[len(batch)-1].Seq
+		}
+	})
 	return compact(batch)
 }
 

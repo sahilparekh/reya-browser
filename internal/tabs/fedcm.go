@@ -39,37 +39,37 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 			idp = hostOf(a.IdpConfigURL)
 		}
 	}
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return
-	}
-	tab, site := "", ""
-	if r := t.byTarget[id]; r != nil {
-		tab, site = r.id, originOf(t.urlLocked(r))
-	}
-	d := &pendingDialog{
-		Dialog: Dialog{ID: t.newDialogIDLocked(DialogFedCM), Kind: DialogFedCM, Tab: tab, DialogType: string(p.DialogType),
-			Title: p.Title, Subtitle: p.Subtitle, Accounts: accounts, OpenedAt: time.Now()},
-		opened: time.Now(), session: s, dialogID: p.DialogID,
-	}
-	t.pending[d.ID] = d
-	t.notifyLocked()
+	var tab, site string
+	var d *pendingDialog
 	auto := -1
-	if p.DialogType == fedcm.DialogTypeAccountChooser {
-		auto = autoAccount(t.o.FedCM.AutoSelect, site, accounts)
+	t.locked(func() {
+		if t.closed {
+			return
+		}
+		if r := t.byTarget[id]; r != nil {
+			tab, site = r.id, originOf(t.urlLocked(r))
+		}
+		d = &pendingDialog{
+			Dialog: Dialog{ID: t.newDialogIDLocked(DialogFedCM), Kind: DialogFedCM, Tab: tab, DialogType: string(p.DialogType),
+				Title: p.Title, Subtitle: p.Subtitle, Accounts: accounts, OpenedAt: time.Now()},
+			opened: time.Now(), session: s, dialogID: p.DialogID,
+		}
+		t.pending[d.ID] = d
+		t.notifyLocked()
+		if p.DialogType == fedcm.DialogTypeAccountChooser {
+			auto = autoAccount(t.o.FedCM.AutoSelect, site, accounts)
+		}
+	})
+	if d == nil {
+		return // closed
 	}
-	t.mu.Unlock()
 	data := map[string]any{"id": d.ID, "dialog_type": d.DialogType, "title": d.Title, "accounts": accounts, "idp": idp}
 	if auto >= 0 {
 		acc := accounts[auto]
 		t.do(func() {
 			ctx, cancel := t.callCtx()
 			defer cancel()
-			t.mu.Lock()
-			taken := t.takeLocked(d)
-			t.mu.Unlock()
-			if !taken {
+			if !lockedGet(t, func() bool { return t.takeLocked(d) }) {
 				return
 			}
 			if _, err := cdproto.Call(ctx, s, fedcm.SelectAccount, fedcm.SelectAccountParams{DialogID: p.DialogID, AccountIndex: int64(acc.Index)}); err != nil {
@@ -78,9 +78,7 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 					return
 				}
 				// The agent has to answer it.
-				t.mu.Lock()
-				t.restoreLocked(d)
-				t.mu.Unlock()
+				t.locked(func() { t.restoreLocked(d) })
 				data["auto_failed"] = acc.Email
 				t.emit(Notice{Type: EventFedCMShown, Tab: tab, Text: "choosing an account automatically failed; " +
 					textFedCMShown(d.ID, tab, d.DialogType, idp, accounts), Data: data})
@@ -146,18 +144,19 @@ func autoAccount(rules map[string]string, site string, accounts []FedCMAccount) 
 }
 
 func (t *Tracker) onFedCMClosed(dialogID string) {
-	t.mu.Lock()
-	var d *pendingDialog
-	for _, x := range t.pending {
-		if x.Kind == DialogFedCM && x.dialogID == dialogID {
-			d = x
+	d := lockedGet(t, func() *pendingDialog {
+		var d *pendingDialog
+		for _, x := range t.pending {
+			if x.Kind == DialogFedCM && x.dialogID == dialogID {
+				d = x
+			}
 		}
-	}
-	if d != nil {
-		delete(t.pending, d.ID)
-		t.notifyLocked()
-	}
-	t.mu.Unlock()
+		if d != nil {
+			delete(t.pending, d.ID)
+			t.notifyLocked()
+		}
+		return d
+	})
 	if d == nil {
 		return
 	}
@@ -236,9 +235,7 @@ func (t *Tracker) answerFedCM(ctx context.Context, d *pendingDialog, req DialogR
 					fmt.Sprintf("dialog(action=accept, id=%s) opens the provider's login window.", d.ID))
 			}
 			call = func() error {
-				t.mu.Lock()
-				t.fedcmLogin[d.Tab] = time.Now()
-				t.mu.Unlock()
+				t.locked(func() { t.fedcmLogin[d.Tab] = time.Now() })
 				_, err := cdproto.Call(ctx, d.session, fedcm.ClickDialogButton, fedcm.ClickDialogButtonParams{DialogID: d.dialogID, DialogButton: fedcm.DialogButtonConfirmIdpLoginContinue})
 				return err
 			}
@@ -255,17 +252,12 @@ func (t *Tracker) answerFedCM(ctx context.Context, d *pendingDialog, req DialogR
 			return DialogResult{Action: "none"}, nil
 		}
 	}
-	t.mu.Lock()
-	if !t.takeLocked(d) {
-		t.mu.Unlock()
+	if !lockedGet(t, func() bool { return t.takeLocked(d) }) {
 		return DialogResult{}, action.New(CodeNoDialog, d.ID+" was already answered or closed", "dialog(action=list) shows what is pending.")
 	}
-	t.mu.Unlock()
 	if err := call(); err != nil {
 		if d.session.Err() == nil {
-			t.mu.Lock()
-			t.restoreLocked(d)
-			t.mu.Unlock()
+			t.locked(func() { t.restoreLocked(d) })
 		}
 		return DialogResult{}, agentErr(err, CodeNoDialog, "answering "+d.ID+" failed", "dialog(action=list) shows whether it is still pending.")
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
+	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/targets"
 )
 
@@ -1176,4 +1177,100 @@ func TestDialogPolicyChangesAndDialogLookup(t *testing.T) {
 	if _, ok := env.tr.PendingDialog(id); ok {
 		t.Error("answered dialog still pending")
 	}
+}
+
+// busRecorder is an events.Bus that keeps what is published.
+type busRecorder struct {
+	events.Bus
+	ch chan events.Event
+}
+
+func (b *busRecorder) Publish(e events.Event) uint64 {
+	select {
+	case b.ch <- e:
+	default:
+	}
+	return 1
+}
+
+// A panic inside a locked section (here: a handler, made to panic by the
+// test fault point) is reported, and leaves the tracker working: the lock
+// is released, the next events are handled, and the API still answers.
+func TestPanicWhileLockedDoesNotWedgeTheTracker(t *testing.T) {
+	bus := &busRecorder{ch: make(chan events.Event, 256)}
+	env := startFake(t, func(o *Options) { o.Bus = bus })
+	var fired atomic.Int32
+	hook := func(where string) {
+		if where == "frameNavigated" && fired.Add(1) == 1 {
+			panic("injected fault")
+		}
+	}
+	env.tr.fault.Store(&hook)
+	top := env.firstTarget()
+	navigate := func(u string) {
+		env.emitOn(top, "Page.frameNavigated", map[string]any{"type": "Navigation", "frame": map[string]any{
+			"id": top, "loaderId": "L", "url": u, "domainAndRegistry": "", "securityOrigin": "https://app.test",
+			"mimeType": "text/html", "secureContextType": "Secure", "crossOriginIsolatedContextType": "NotIsolated", "gatedAPIFeatures": []string{}}})
+	}
+	navigate("https://app.test/first")
+	deadline := time.After(5 * time.Second)
+	for got := false; !got; {
+		select {
+		case e := <-bus.ch:
+			got = e.Type == EventInternalError && strings.Contains(string(e.Data), "injected fault")
+		case <-deadline:
+			t.Fatal("no internal-error event for the panic")
+		}
+	}
+	// The lock is free: the next event is handled, and the API answers.
+	navigate("https://app.test/second")
+	env.waitFor("the second navigation", func() bool { i, _ := env.tr.Tab("t1"); return i.URL == "https://app.test/second" })
+	if l := env.tr.List(); len(l.Tabs) != 1 {
+		t.Errorf("list %+v", l)
+	}
+	res, err := env.tr.HandleTabs(ctxT(t, 5*time.Second), TabsRequest{})
+	if err != nil || len(res.Tabs) != 1 {
+		t.Errorf("tabs %+v %v", res, err)
+	}
+	done := make(chan struct{})
+	go func() { env.tr.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close hung")
+	}
+	if fired.Load() < 2 {
+		t.Errorf("the fault point ran %d times", fired.Load())
+	}
+}
+
+// The same holds for a panic in the section that ends a tab.
+func TestPanicWhileClosingATabDoesNotWedgeTheTracker(t *testing.T) {
+	env := startFake(t, nil)
+	hit := make(chan struct{}, 1)
+	hook := func(where string) {
+		if where == "destroyed" {
+			hit <- struct{}{}
+			panic("injected fault")
+		}
+	}
+	env.tr.fault.Store(&hook)
+	info, err := env.tr.Open(ctxT(t, 5*time.Second), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.destroy(string(info.TargetID))
+	select {
+	case <-hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fault point did not run")
+	}
+	env.tr.fault.Store(nil)
+	if _, err := env.tr.Open(ctxT(t, 5*time.Second), "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.tr.HandleTabs(ctxT(t, 5*time.Second), TabsRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	env.tr.Close()
 }

@@ -101,9 +101,7 @@ func (t *Tracker) startDownloads(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	t.mu.Lock()
-	t.dl.dir = dir
-	t.mu.Unlock()
+	t.locked(func() { t.dl.dir = dir })
 	return t.ApplyDownloadBehavior(ctx)
 }
 
@@ -152,9 +150,7 @@ func prepareDownloadDir(path string) (string, error) {
 // session. The browser forgets them when the connection that set them
 // closes, so call it again after a reconnect.
 func (t *Tracker) ApplyDownloadBehavior(ctx context.Context) error {
-	t.mu.Lock()
-	dir := t.dl.dir
-	t.mu.Unlock()
+	dir := lockedGet(t, func() string { return t.dl.dir })
 	if dir == "" {
 		return nil
 	}
@@ -170,10 +166,30 @@ func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
 	if !ok || p.GUID == "" {
 		return
 	}
-	t.mu.Lock()
-	if t.closed || t.dl.dir == "" || t.dl.byGUID[p.GUID] != nil {
-		t.mu.Unlock()
+	r := lockedGet(t, func() *dlRec { return t.downloadBeganLocked(p) })
+	if r == nil {
 		return
+	}
+	// Report a start only for downloads that take a while.
+	t.after(t.o.SettleWindow, "a download notice", func() {
+		var running bool
+		var id, nm, tb string
+		t.locked(func() {
+			running = r.State == DownloadInProgress && !r.finishing && !t.closed
+			id, nm, tb = r.ID, r.Name, r.Tab
+		})
+		if running {
+			t.emit(Notice{Type: EventDownloadStarted, Tab: tb, Text: textDownloadStarted(id, nm, tb),
+				Data: map[string]any{"id": id, "name": nm, "url": p.URL}})
+		}
+	})
+}
+
+// downloadBeganLocked records a download that began, or returns nil when
+// it is not one to track.
+func (t *Tracker) downloadBeganLocked(p browser.EventDownloadWillBegin) *dlRec {
+	if t.closed || t.dl.dir == "" || t.dl.byGUID[p.GUID] != nil {
+		return nil
 	}
 	t.dl.seq++
 	tab := t.ownerTabLocked(p.FrameID)
@@ -189,18 +205,7 @@ func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
 		rec.downloads = append(rec.downloads, r.ID)
 	}
 	t.notifyLocked()
-	t.mu.Unlock()
-	// Report a start only for downloads that take a while.
-	t.after(t.o.SettleWindow, "a download notice", func() {
-		t.mu.Lock()
-		running := r.State == DownloadInProgress && !r.finishing && !t.closed
-		id, nm, tb := r.ID, r.Name, r.Tab
-		t.mu.Unlock()
-		if running {
-			t.emit(Notice{Type: EventDownloadStarted, Tab: tb, Text: textDownloadStarted(id, nm, tb),
-				Data: map[string]any{"id": id, "name": nm, "url": p.URL}})
-		}
-	})
+	return r
 }
 
 // suggestedName picks a name from the browser's suggestion or the URL.
@@ -222,9 +227,9 @@ func (t *Tracker) onDownloadProgress(raw jsonv2.Value) {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	r := t.dl.byGUID[p.GUID]
 	if r == nil || t.closed || r.finishing || r.State != DownloadInProgress {
-		t.mu.Unlock()
 		return
 	}
 	r.Bytes, r.Total = int64(p.ReceivedBytes), int64(p.TotalBytes)
@@ -237,7 +242,6 @@ func (t *Tracker) onDownloadProgress(raw jsonv2.Value) {
 		r.finishing = t.goLocked(func() { t.cancelDownload(r, dir) })
 	}
 	t.notifyLocked()
-	t.mu.Unlock()
 }
 
 // guidPath returns where the browser saved a download: its reported path
@@ -285,11 +289,29 @@ func (t *Tracker) finishDownload(r *dlRec, dir, reported string, skip func(strin
 // endDownload records how a download ended and reports it.
 func (t *Tracker) endDownload(r *dlRec, final string, err error) {
 	now := time.Now()
-	t.mu.Lock()
-	if !r.finishing {
-		t.mu.Unlock()
-		return // already ended
+	var d Download
+	ended := lockedGet(t, func() bool {
+		if !r.finishing {
+			return false // already ended
+		}
+		t.endDownloadLocked(r, now, final, err)
+		d = r.Download
+		return true
+	})
+	if !ended {
+		return
 	}
+	if err != nil {
+		t.log.Warn("tabs: saving a download failed", "id", d.ID, "err", err)
+		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+err.Error()),
+			Data: downloadData(d)})
+		return
+	}
+	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d)})
+}
+
+// endDownloadLocked records how a download ended.
+func (t *Tracker) endDownloadLocked(r *dlRec, now time.Time, final string, err error) {
 	r.finishing = false
 	t.dl.release(r)
 	r.DoneAt = &now
@@ -301,16 +323,7 @@ func (t *Tracker) endDownload(r *dlRec, final string, err error) {
 			r.Bytes = fi.Size()
 		}
 	}
-	d := r.Download
 	t.notifyLocked()
-	t.mu.Unlock()
-	if err != nil {
-		t.log.Warn("tabs: saving a download failed", "id", d.ID, "err", err)
-		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+err.Error()),
-			Data: downloadData(d)})
-		return
-	}
-	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d)})
 }
 
 // cancelDownload removes what a canceled download left behind.
@@ -323,13 +336,13 @@ func (t *Tracker) cancelDownload(r *dlRec, dir string) {
 		}
 	}
 	now := time.Now()
-	t.mu.Lock()
-	r.finishing = false
-	t.dl.release(r)
-	r.State, r.DoneAt = DownloadCanceled, &now
-	d := r.Download
-	t.notifyLocked()
-	t.mu.Unlock()
+	d := lockedGet(t, func() Download {
+		r.finishing = false
+		t.dl.release(r)
+		r.State, r.DoneAt = DownloadCanceled, &now
+		t.notifyLocked()
+		return r.Download
+	})
 	t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "was canceled"), Data: downloadData(d)})
 }
 
@@ -392,17 +405,14 @@ func (t *Tracker) WaitDownloads(ctx context.Context, id string, timeout time.Dur
 	if timeout <= 0 {
 		timeout = DefaultDownloadWait
 	}
-	t.mu.Lock()
-	if t.dl.dir == "" {
-		t.mu.Unlock()
-		return nil, t.noDownload(id)
-	}
-	if id != "" && t.dlLocked(id) == nil {
-		err := t.noDownload(id)
-		t.mu.Unlock()
+	if err := lockedGet(t, func() error {
+		if t.dl.dir == "" || (id != "" && t.dlLocked(id) == nil) {
+			return t.noDownload(id)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	t.mu.Unlock()
 	var out []Download
 	ok := t.waitUntil(ctx, time.Now().Add(timeout), func() bool {
 		if t.closed {
@@ -436,15 +446,18 @@ func (t *Tracker) WaitDownloads(ctx context.Context, id string, timeout time.Dur
 
 // CancelDownload stops a running download; its partial file is removed.
 func (t *Tracker) CancelDownload(ctx context.Context, id string) error {
-	t.mu.Lock()
-	r := t.dlLocked(id)
-	if r == nil {
-		err := t.noDownload(id)
-		t.mu.Unlock()
+	var guid string
+	var running bool
+	if err := lockedGet(t, func() error {
+		r := t.dlLocked(id)
+		if r == nil {
+			return t.noDownload(id)
+		}
+		guid, running = r.guid, r.State == DownloadInProgress && !r.finishing
+		return nil
+	}); err != nil {
 		return err
 	}
-	guid, running := r.guid, r.State == DownloadInProgress && !r.finishing
-	t.mu.Unlock()
 	if !running {
 		return nil
 	}
@@ -468,9 +481,7 @@ type DownloadsResult struct {
 
 // HandleDownloads runs a `downloads` tool call.
 func (t *Tracker) HandleDownloads(ctx context.Context, req DownloadsRequest) (DownloadsResult, error) {
-	t.mu.Lock()
-	dir := t.dl.dir
-	t.mu.Unlock()
+	dir := lockedGet(t, func() string { return t.dl.dir })
 	switch req.Action {
 	case "", "list":
 		return DownloadsResult{Downloads: t.Downloads(), Dir: dir}, nil

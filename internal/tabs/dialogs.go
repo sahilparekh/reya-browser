@@ -78,34 +78,40 @@ func (t *Tracker) newDialogIDLocked(kind string) string {
 // agent. Answers are sent from the worker, never from the dispatcher.
 func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.EventJavascriptDialogOpening) {
 	typ := string(p.Type)
-	t.mu.Lock()
-	policy := t.o.Dialogs.forType(typ)
-	if t.closed {
-		t.mu.Unlock()
-		return
+	var policy, tab string
+	var d *pendingDialog
+	var out []Notice
+	t.locked(func() {
+		policy = t.o.Dialogs.forType(typ)
+		if t.closed {
+			return
+		}
+		tab = t.ownerTabLocked(p.FrameID)
+		if tab == "" {
+			tab = t.ownerTabLocked(main)
+		}
+		frame := p.FrameID
+		if frame == "" {
+			frame = main
+		}
+		d = &pendingDialog{
+			Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.Mask(p.Message),
+				DefaultPrompt: t.o.Mask(p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
+			opened: time.Now(), session: s, frame: frame,
+		}
+		d.Frames = t.frameChainLocked(frame, p.URL, tab)
+		if policy == PolicyAsk {
+			out = t.holdDialogLocked(d, "")
+			t.recordLocked(out)
+		}
+	})
+	if d == nil {
+		return // closed
 	}
-	tab := t.ownerTabLocked(p.FrameID)
-	if tab == "" {
-		tab = t.ownerTabLocked(main)
-	}
-	frame := p.FrameID
-	if frame == "" {
-		frame = main
-	}
-	d := &pendingDialog{
-		Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.Mask(p.Message),
-			DefaultPrompt: t.o.Mask(p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
-		opened: time.Now(), session: s, frame: frame,
-	}
-	d.Frames = t.frameChainLocked(frame, p.URL, tab)
 	if policy == PolicyAsk {
-		out := t.holdDialogLocked(d, "")
-		t.recordLocked(out)
-		t.mu.Unlock()
 		t.publishAll(out)
 		return
 	}
-	t.mu.Unlock()
 	t.do(func() {
 		prm := page.HandleJavaScriptDialogParams{Accept: policy == PolicyAccept}
 		if prm.Accept && typ == "prompt" {
@@ -130,14 +136,13 @@ func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.E
 		}
 		// Not answered: the agent has to.
 		t.log.Warn("tabs: answering a dialog by policy failed", "type", typ, "err", err)
-		t.mu.Lock()
-		if t.closed {
-			t.mu.Unlock()
-			return
-		}
-		out := t.holdDialogLocked(d, policy)
-		t.recordLocked(out)
-		t.mu.Unlock()
+		var out []Notice
+		t.locked(func() {
+			if !t.closed {
+				out = t.holdDialogLocked(d, policy)
+				t.recordLocked(out)
+			}
+		})
 		t.publishAll(out)
 	})
 }
@@ -184,15 +189,18 @@ func closeAnswer(d *pendingDialog) func(context.Context) {
 
 // dialogTimedOut dismisses a dialog nobody answered.
 func (t *Tracker) dialogTimedOut(id string) {
-	t.mu.Lock()
-	d := t.pending[id]
-	if d == nil || t.closed {
-		t.mu.Unlock()
+	d := lockedGet(t, func() *pendingDialog {
+		d := t.pending[id]
+		if d == nil || t.closed {
+			return nil
+		}
+		delete(t.pending, id)
+		t.notifyLocked()
+		return d
+	})
+	if d == nil {
 		return
 	}
-	delete(t.pending, id)
-	t.notifyLocked()
-	t.mu.Unlock()
 	t.do(func() {
 		ctx, cancel := t.callCtx()
 		defer cancel()
@@ -205,24 +213,22 @@ func (t *Tracker) dialogTimedOut(id string) {
 }
 
 func (t *Tracker) onDialogClosed(s *cdp.Session, p page.EventJavascriptDialogClosed) {
-	t.mu.Lock()
-	var d *pendingDialog
-	for _, x := range t.pending {
-		if x.Kind == DialogJS && x.session == s {
-			d = x
-			break
+	d := lockedGet(t, func() *pendingDialog {
+		for _, d := range t.pending {
+			if d.Kind == DialogJS && d.session == s {
+				if d.timer != nil {
+					d.timer.Stop()
+				}
+				delete(t.pending, d.ID)
+				t.notifyLocked()
+				return d
+			}
 		}
-	}
+		return nil
+	})
 	if d == nil {
-		t.mu.Unlock()
 		return
 	}
-	if d.timer != nil {
-		d.timer.Stop()
-	}
-	delete(t.pending, d.ID)
-	t.notifyLocked()
-	t.mu.Unlock()
 	t.emit(Notice{Type: EventDialogClosed, Tab: d.Tab,
 		Text: fmt.Sprintf("%s %s on %s was closed by the page", d.ID, d.Type, d.Tab),
 		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.Mask(p.UserInput)}})
@@ -231,9 +237,7 @@ func (t *Tracker) onDialogClosed(s *cdp.Session, p page.EventJavascriptDialogClo
 // SetDialogPolicy changes the JavaScript dialog policy for dialogs that
 // open from now on (pending ones keep waiting, each with its own timeout).
 func (t *Tracker) SetDialogPolicy(p DialogPolicy) {
-	t.mu.Lock()
-	t.o.Dialogs = p
-	t.mu.Unlock()
+	t.locked(func() { t.o.Dialogs = p })
 }
 
 // DialogPolicy returns the JavaScript dialog policy in force.
@@ -365,9 +369,7 @@ func (t *Tracker) HandleDialog(ctx context.Context, req DialogRequest) (DialogRe
 	}
 	answered := d.Dialog
 	res.Answered = &answered
-	t.mu.Lock()
-	res.Tab = t.active
-	t.mu.Unlock()
+	res.Tab = lockedGet(t, func() string { return t.active })
 	return res, nil
 }
 
@@ -476,17 +478,12 @@ func (t *Tracker) answerJS(ctx context.Context, d *pendingDialog, req DialogRequ
 	} else if accept && d.Type == "prompt" {
 		p.PromptText = d.DefaultPrompt
 	}
-	t.mu.Lock()
-	if !t.takeLocked(d) {
-		t.mu.Unlock()
+	if !lockedGet(t, func() bool { return t.takeLocked(d) }) {
 		return DialogResult{}, action.New(CodeNoDialog, d.ID+" was already answered or closed", "dialog(action=list) shows what is pending.")
 	}
-	t.mu.Unlock()
 	if _, err := cdproto.Call(ctx, d.session, page.HandleJavaScriptDialog, p); err != nil {
 		if d.session.Err() == nil {
-			t.mu.Lock()
-			t.restoreLocked(d)
-			t.mu.Unlock()
+			t.locked(func() { t.restoreLocked(d) })
 		}
 		return DialogResult{}, agentErr(err, CodeNoDialog, "answering "+d.ID+" failed", "dialog(action=list) shows whether it is still pending.")
 	}

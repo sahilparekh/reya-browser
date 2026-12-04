@@ -23,13 +23,40 @@ import (
 func (t *Tracker) watch(tg *targets.Target) {
 	isPage := tg.Type() == "page"
 	rms := t.watchTarget(tg, isPage)
-	t.mu.Lock()
-	if t.closed || t.watched[tg.ID()] {
-		t.mu.Unlock()
+	if !lockedGet(t, func() bool { return t.watchLocked(tg, isPage, rms) }) {
 		for _, rm := range rms {
 			rm()
 		}
 		return
+	}
+	if isPage {
+		t.register(tg)
+	}
+	// If the init pipeline gives up before setup ran (the shared deadline
+	// passed), set the target up once it runs.
+	t.spawn(func() {
+		select {
+		case <-tg.Ready():
+		case <-t.ctx.Done():
+			return
+		}
+		done := lockedGet(t, func() bool { return t.setUp[tg.ID()] })
+		if done || tg.Session().Err() != nil {
+			return
+		}
+		ctx, cancel := t.callCtx()
+		defer cancel()
+		if err := t.setup(ctx, tg); err != nil && tg.Session().Err() == nil && t.ctx.Err() == nil {
+			t.log.Warn("tabs: late setup of a target failed", "target", tg.ID(), "err", err)
+		}
+	})
+}
+
+// watchLocked records tg's handler removers and frame; it reports false
+// when tg is already watched or the tracker closed.
+func (t *Tracker) watchLocked(tg *targets.Target, isPage bool, rms []func()) bool {
+	if t.closed || t.watched[tg.ID()] {
+		return false
 	}
 	t.watched[tg.ID()] = true
 	t.removers[tg.ID()] = append(t.removers[tg.ID()], rms...)
@@ -42,30 +69,7 @@ func (t *Tracker) watch(tg *targets.Target) {
 		}
 	}
 	t.frameLocked(cdproto.FrameID(tg.ID()), info.ParentFrameID, info.URL, tg.ID())
-	t.mu.Unlock()
-	if isPage {
-		t.register(tg)
-	}
-	// If the init pipeline gives up before setup ran (the shared deadline
-	// passed), set the target up once it runs.
-	t.spawn(func() {
-		select {
-		case <-tg.Ready():
-		case <-t.ctx.Done():
-			return
-		}
-		t.mu.Lock()
-		done := t.setUp[tg.ID()]
-		t.mu.Unlock()
-		if done || tg.Session().Err() != nil {
-			return
-		}
-		ctx, cancel := t.callCtx()
-		defer cancel()
-		if err := t.setup(ctx, tg); err != nil && tg.Session().Err() == nil && t.ctx.Err() == nil {
-			t.log.Warn("tabs: late setup of a target failed", "target", tg.ID(), "err", err)
-		}
-	})
+	return true
 }
 
 // frameLocked records what is known of a frame.
@@ -181,9 +185,7 @@ func (t *Tracker) setup(ctx context.Context, tg *targets.Target) error {
 	wg.Wait()
 	err := errors.Join(errs...)
 	if err == nil {
-		t.mu.Lock()
-		t.setUp[tg.ID()] = true
-		t.mu.Unlock()
+		t.locked(func() { t.setUp[tg.ID()] = true })
 	}
 	return err
 }
@@ -197,23 +199,23 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 	rms := []func(){
 		on(page.FrameAttached.Method, func(ev cdp.Event) {
 			if p, ok := decode[page.EventFrameAttached](ev.Params); ok && p.FrameID != "" {
-				t.mu.Lock()
-				t.frameParent[p.FrameID] = id
-				t.frameLocked(p.FrameID, p.ParentFrameID, "", id)
-				t.notifyLocked()
-				t.mu.Unlock()
+				t.locked(func() {
+					t.frameParent[p.FrameID] = id
+					t.frameLocked(p.FrameID, p.ParentFrameID, "", id)
+					t.notifyLocked()
+				})
 			}
 		}),
 		on(page.FrameDetached.Method, func(ev cdp.Event) {
 			if p, ok := decode[page.EventFrameDetached](ev.Params); ok && p.Reason == page.FrameDetachedReasonRemove {
-				t.mu.Lock()
-				if t.frameParent[p.FrameID] == id {
-					delete(t.frameParent, p.FrameID)
-				}
-				if n := t.frames[p.FrameID]; n != nil && n.owner == id {
-					delete(t.frames, p.FrameID)
-				}
-				t.mu.Unlock()
+				t.locked(func() {
+					if t.frameParent[p.FrameID] == id {
+						delete(t.frameParent, p.FrameID)
+					}
+					if n := t.frames[p.FrameID]; n != nil && n.owner == id {
+						delete(t.frames, p.FrameID)
+					}
+				})
 			}
 		}),
 		on(page.WindowOpen.Method, func(ev cdp.Event) {
@@ -239,22 +241,23 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 	}
 	rms = append(rms, on(page.FrameNavigated.Method, func(ev cdp.Event) {
 		if p, ok := decode[page.EventFrameNavigated](ev.Params); ok && p.Frame != nil {
-			t.mu.Lock()
-			t.frameLocked(p.Frame.ID, p.Frame.ParentID, p.Frame.URL+p.Frame.URLFragment, id)
-			t.notifyLocked()
-			t.mu.Unlock()
+			t.locked(func() {
+				t.faultPoint("frameNavigated")
+				t.frameLocked(p.Frame.ID, p.Frame.ParentID, p.Frame.URL+p.Frame.URLFragment, id)
+				t.notifyLocked()
+			})
 		}
 	}))
 	if !isPage {
 		return rms
 	}
 	update := func(fn func(r *tabRec)) {
-		t.mu.Lock()
-		if r := t.byTarget[id]; r != nil {
-			fn(r)
-			t.notifyLocked()
-		}
-		t.mu.Unlock()
+		t.locked(func() {
+			if r := t.byTarget[id]; r != nil {
+				fn(r)
+				t.notifyLocked()
+			}
+		})
 	}
 	return append(rms,
 		on(page.FrameStartedLoading.Method, func(ev cdp.Event) {
@@ -280,9 +283,7 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 				})
 				if len(dirs) > 0 {
 					removeAll(dirs)
-					t.mu.Lock()
-					t.notifyLocked()
-					t.mu.Unlock()
+					t.locked(t.notifyLocked)
 				}
 			}
 		}),
@@ -331,9 +332,7 @@ func (t *Tracker) watchBrowser(b *cdp.Session) []func() {
 
 // titleSoon reads the title of the tab of page target id from the worker.
 func (t *Tracker) titleSoon(id target.ID) {
-	t.mu.Lock()
-	r := t.byTarget[id]
-	t.mu.Unlock()
+	r := lockedGet(t, func() *tabRec { return t.byTarget[id] })
 	if r == nil {
 		return
 	}
@@ -345,18 +344,17 @@ func (t *Tracker) titleSoon(id target.ID) {
 }
 
 func (t *Tracker) onInfoChanged(info *target.Info) {
-	t.mu.Lock()
-	if r := t.byTarget[info.TargetID]; r != nil {
-		r.title = info.Title
-		if r.url == "" || r.url == "about:blank" {
-			r.url = info.URL
+	tg := lockedGet(t, func() *targets.Target {
+		if r := t.byTarget[info.TargetID]; r != nil {
+			r.title = info.Title
+			if r.url == "" || r.url == "about:blank" {
+				r.url = info.URL
+			}
+			t.notifyLocked()
+			return nil
 		}
-		t.notifyLocked()
-		t.mu.Unlock()
-		return
-	}
-	tg := t.prerender[info.TargetID]
-	t.mu.Unlock()
+		return t.prerender[info.TargetID]
+	})
 	if tg != nil && info.Type == "page" && info.Subtype == "" {
 		// A prerendered page was activated: it is a tab now.
 		t.spawn(func() {
@@ -370,9 +368,7 @@ func (t *Tracker) onInfoChanged(info *target.Info) {
 }
 
 func (t *Tracker) onCrashed(p target.EventTargetCrashed) {
-	t.mu.Lock()
-	r := t.byTarget[p.TargetID]
-	t.mu.Unlock()
+	r := lockedGet(t, func() *tabRec { return t.byTarget[p.TargetID] })
 	if r == nil {
 		return
 	}
@@ -387,9 +383,9 @@ func (t *Tracker) onCrashed(p target.EventTargetCrashed) {
 // and its opener corrected if it was only guessed.
 func (t *Tracker) onWindowOpen(frame cdproto.FrameID, p page.EventWindowOpen) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	owner := t.ownerTabLocked(frame)
 	if owner == "" || t.closed {
-		t.mu.Unlock()
 		return
 	}
 	wo := &windowOpen{tab: owner, url: p.URL, features: p.WindowFeatures, gesture: p.UserGesture, at: time.Now()}
@@ -426,18 +422,16 @@ func (t *Tracker) onWindowOpen(frame cdproto.FrameID, p page.EventWindowOpen) {
 		t.after(t.o.BlockedAfter, "checking a window.open", func() { t.checkBlocked(wo) })
 	}
 	t.notifyLocked()
-	t.mu.Unlock()
 }
 
 func (t *Tracker) checkBlocked(wo *windowOpen) {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return
-	}
-	t.opens = deleteFirst(t.opens, wo)
-	blocked := !wo.matched && t.liveLocked(wo.tab) != nil
-	t.mu.Unlock()
+	blocked := lockedGet(t, func() bool {
+		if t.closed {
+			return false
+		}
+		t.opens = deleteFirst(t.opens, wo)
+		return !wo.matched && t.liveLocked(wo.tab) != nil
+	})
 	if blocked {
 		t.emit(Notice{Type: EventPopupBlocked, Tab: wo.tab, Text: textPopupBlocked(wo.tab, wo.url, wo.gesture),
 			Data: map[string]any{"tab": wo.tab, "url": wo.url, "user_gesture": wo.gesture}})

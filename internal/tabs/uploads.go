@@ -33,40 +33,53 @@ type chooserEvent struct {
 // holds it as pending for the agent.
 func (t *Tracker) onFileChooser(s *cdp.Session, main cdproto.FrameID, p page.EventFileChooserOpened) {
 	ev := chooserEvent{session: s, node: p.BackendNodeID, mode: string(p.Mode), frame: p.FrameID}
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
+	var tab, id string
+	var waiter chan chooserEvent
+	t.locked(func() {
+		if t.closed {
+			return
+		}
+		tab = t.ownerTabLocked(p.FrameID)
+		if tab == "" {
+			tab = t.ownerTabLocked(main)
+		}
+		if ws := t.chooserWaiters[tab]; len(ws) > 0 {
+			waiter = ws[0]
+			t.chooserWaiters[tab] = ws[1:]
+			return
+		}
+		id = t.holdChooserLocked(s, p, ev, tab)
+	})
+	if waiter != nil {
+		waiter <- ev // buffered
 		return
 	}
-	tab := t.ownerTabLocked(p.FrameID)
-	if tab == "" {
-		tab = t.ownerTabLocked(main)
+	if id == "" {
+		return // closed
 	}
-	if ws := t.chooserWaiters[tab]; len(ws) > 0 {
-		w := ws[0]
-		t.chooserWaiters[tab] = ws[1:]
-		t.mu.Unlock()
-		w <- ev // buffered
-		return
-	}
+	t.emit(Notice{Type: EventChooserOpened, Tab: tab, Text: textChooser(id, tab, ev.mode),
+		Data: map[string]any{"id": id, "mode": ev.mode}})
+}
+
+// holdChooserLocked makes a file chooser pending for the agent and returns
+// its id.
+func (t *Tracker) holdChooserLocked(s *cdp.Session, p page.EventFileChooserOpened, ev chooserEvent, tab string) string {
 	d := &pendingDialog{
 		Dialog: Dialog{ID: t.newDialogIDLocked(DialogChooser), Kind: DialogChooser, Tab: tab, Mode: ev.mode, OpenedAt: time.Now()},
 		opened: time.Now(), session: s, node: p.BackendNodeID, frame: p.FrameID,
 	}
 	id := d.ID
 	d.timer = t.after(DefaultChooserTTL, "a file chooser timeout", func() {
-		t.mu.Lock()
-		if x := t.pending[id]; x == d {
-			delete(t.pending, id)
-			t.notifyLocked()
-		}
-		t.mu.Unlock()
+		t.locked(func() {
+			if x := t.pending[id]; x == d {
+				delete(t.pending, id)
+				t.notifyLocked()
+			}
+		})
 	})
 	t.pending[id] = d
 	t.notifyLocked()
-	t.mu.Unlock()
-	t.emit(Notice{Type: EventChooserOpened, Tab: tab, Text: textChooser(id, tab, ev.mode),
-		Data: map[string]any{"id": id, "mode": ev.mode}})
+	return id
 }
 
 // InlineFile is a file given by content (for agents on another machine).
@@ -142,13 +155,13 @@ func (s *snapshot) remove() {
 // copies. They are removed when the tab navigates or closes, or the
 // tracker closes.
 func (t *Tracker) Upload(ctx context.Context, req UploadRequest) (UploadResult, error) {
-	t.mu.Lock()
 	tab := req.Tab
-	if tab == "" {
-		tab = t.active
-	}
-	rec := t.liveLocked(tab)
-	t.mu.Unlock()
+	rec := lockedGet(t, func() *tabRec {
+		if tab == "" {
+			tab = t.active
+		}
+		return t.liveLocked(tab)
+	})
 	if rec == nil {
 		return UploadResult{}, t.tabErr(tab)
 	}
@@ -198,14 +211,10 @@ func (t *Tracker) Upload(ctx context.Context, req UploadRequest) (UploadResult, 
 
 	// A styled control: click it and catch the chooser it opens.
 	wait := make(chan chooserEvent, 1)
-	t.mu.Lock()
-	t.chooserWaiters[tab] = append(t.chooserWaiters[tab], wait)
-	t.mu.Unlock()
-	defer func() {
-		t.mu.Lock()
+	t.locked(func() { t.chooserWaiters[tab] = append(t.chooserWaiters[tab], wait) })
+	defer t.locked(func() {
 		t.chooserWaiters[tab] = slices.DeleteFunc(t.chooserWaiters[tab], func(c chan chooserEvent) bool { return c == wait })
-		t.mu.Unlock()
-	}()
+	})
 	click := req.Click
 	if click == nil {
 		click = func(ctx context.Context) error { return t.trustedClick(ctx, s, node.BackendNodeID) }
@@ -389,12 +398,9 @@ func (t *Tracker) fillChooser(ctx context.Context, d *pendingDialog, paths []str
 	if len(paths) > 1 && d.Mode != string(page.FileChooserOpenedModeSelectMultiple) {
 		return action.New(CodeUploadTooMany, "the file chooser takes one file", "Upload one file.")
 	}
-	t.mu.Lock()
-	if !t.takeLocked(d) {
-		t.mu.Unlock()
+	if !lockedGet(t, func() bool { return t.takeLocked(d) }) {
 		return action.New(CodeUploadNoChooser, d.ID+" was already answered or expired", "Click the upload control again.")
 	}
-	t.mu.Unlock()
 	_, err := cdproto.Call(ctx, d.session, dom.SetFileInputFiles, dom.SetFileInputFilesParams{Files: paths, BackendNodeID: d.node})
 	return agentErr(err, CodeUploadNoChooser, "setting the files failed", "Click the upload control again.")
 }
@@ -402,9 +408,7 @@ func (t *Tracker) fillChooser(ctx context.Context, d *pendingDialog, paths []str
 func (t *Tracker) answerChooser(ctx context.Context, d *pendingDialog, req DialogRequest) (DialogResult, error) {
 	if req.Action != DialogAccept {
 		if req.Action == DialogDismiss {
-			t.mu.Lock()
-			t.takeLocked(d)
-			t.mu.Unlock()
+			t.locked(func() { t.takeLocked(d) })
 			return DialogResult{Action: DialogDismiss}, nil
 		}
 		return DialogResult{}, action.New(CodeDialogKindMismatch, d.ID+" is a file chooser",

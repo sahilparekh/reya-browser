@@ -196,28 +196,49 @@ func (t *Tracker) listHintLocked() string {
 // Open opens a tab, prepared before it loads url. Unless background, it
 // becomes the active tab. The browser window is not brought to the front.
 func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInfo, error) {
-	t.mu.Lock()
-	t.agentOpening++
-	no := false
-	oo := targets.OpenOptions{Focus: &no, Inactive: background}
-	if t.o.OwnWindow {
-		// The session's first tab (or the first after all of its own
-		// closed) makes the session's window; later ones join it.
-		mine := false
-		for _, r := range t.tabs {
-			if !r.closed && r.origin == OriginAgent {
-				mine = true
-				break
+	oo := lockedGet(t, func() targets.OpenOptions {
+		t.agentOpening++
+		no := false
+		oo := targets.OpenOptions{Focus: &no, Inactive: background}
+		if t.o.OwnWindow {
+			// The session's first tab (or the first after all of its own
+			// closed) makes the session's window; later ones join it.
+			mine := false
+			for _, r := range t.tabs {
+				if !r.closed && r.origin == OriginAgent {
+					mine = true
+					break
+				}
 			}
+			oo.NewWindow = !mine
+			oo.Inactive = oo.Inactive && mine
 		}
-		oo.NewWindow = !mine
-		oo.Inactive = oo.Inactive && mine
-	}
-	t.mu.Unlock()
-	tg, err := t.m.Open(ctx, url, oo)
-	t.mu.Lock()
-	t.agentOpening--
+		return oo
+	})
+	var tg *targets.Target
+	var err error
 	var out []Notice
+	var info TabInfo
+	var found bool
+	func() {
+		// Runs even if opening panics, so agentOpening is never left up.
+		defer t.locked(func() { out, info, found = t.openedLocked(tg, background) })
+		tg, err = t.m.Open(ctx, url, oo)
+	}()
+	t.publishAll(out)
+	if !found {
+		if err == nil {
+			err = action.New(targets.CodeTabClosed, "the new tab closed while it was being prepared", "Open it again.")
+		}
+		return TabInfo{}, agentErr(err, CodeTabCloseFailed, "opening a tab failed", "Retry; tabs(action=list) shows the open tabs.")
+	}
+	return info, agentErr(err, targets.CodeNavigationFailed, "loading "+url+" failed", "Check the URL and retry.")
+}
+
+// openedLocked ends an Open: tg (nil if none opened) becomes the agent's
+// tab. It returns the notices to publish and the tab's info.
+func (t *Tracker) openedLocked(tg *targets.Target, background bool) (out []Notice, info TabInfo, found bool) {
+	t.agentOpening--
 	var r *tabRec
 	if tg != nil {
 		r = t.byTarget[tg.ID()]
@@ -250,32 +271,24 @@ func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInf
 	}
 	t.recordLocked(out)
 	t.notifyLocked()
-	var info TabInfo
 	if r != nil {
-		info = t.infoLocked(r)
+		info, found = t.infoLocked(r), true
 	}
-	t.mu.Unlock()
-	t.publishAll(out)
-	if r == nil {
-		if err == nil {
-			err = action.New(targets.CodeTabClosed, "the new tab closed while it was being prepared", "Open it again.")
-		}
-		return TabInfo{}, agentErr(err, CodeTabCloseFailed, "opening a tab failed", "Retry; tabs(action=list) shows the open tabs.")
-	}
-	return info, agentErr(err, targets.CodeNavigationFailed, "loading "+url+" failed", "Check the URL and retry.")
+	return out, info, found
 }
 
 // Switch makes a tab the agent's active tab and the visible tab of its
 // window.
 func (t *Tracker) Switch(ctx context.Context, id string) error {
-	t.mu.Lock()
-	r := t.liveLocked(id)
-	if r == nil {
-		err := t.tabErrLocked(id)
-		t.mu.Unlock()
+	var r *tabRec
+	if err := lockedGet(t, func() error {
+		if r = t.liveLocked(id); r == nil {
+			return t.tabErrLocked(id)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	t.mu.Unlock()
 	if _, err := cdproto.Call(ctx, t.conn.Browser(), target.ActivateTarget, target.ActivateTargetParams{TargetID: r.target}); err != nil {
 		return agentErr(err, CodeTabNotFound, "switching to "+id+" failed", "tabs(action=list) shows the open tabs.")
 	}
@@ -296,18 +309,19 @@ func (t *Tracker) Switch(ctx context.Context, id string) error {
 // skipped. If the active tab closes, the agent moves to the tab it came
 // from.
 func (t *Tracker) CloseTab(ctx context.Context, id string, runBeforeUnload bool) error {
-	t.mu.Lock()
-	if id == "" {
-		id = t.active
-	}
-	r := t.liveLocked(id)
-	if r == nil {
-		err := t.tabErrLocked(id)
-		t.mu.Unlock()
+	var r *tabRec
+	if err := lockedGet(t, func() error {
+		if id == "" {
+			id = t.active
+		}
+		if r = t.liveLocked(id); r == nil {
+			return t.tabErrLocked(id)
+		}
+		t.agentClosing[r.target] = true
+		return nil
+	}); err != nil {
 		return err
 	}
-	t.agentClosing[r.target] = true
-	t.mu.Unlock()
 	var err error
 	if runBeforeUnload {
 		_, err = cdproto.Call(ctx, r.tg.Session(), page.Close, cdproto.Empty{})
@@ -315,9 +329,7 @@ func (t *Tracker) CloseTab(ctx context.Context, id string, runBeforeUnload bool)
 		_, err = cdproto.Call(ctx, t.conn.Browser(), target.CloseTarget, target.CloseTargetParams{TargetID: r.target})
 	}
 	if err != nil {
-		t.mu.Lock()
-		delete(t.agentClosing, r.target)
-		t.mu.Unlock()
+		t.locked(func() { delete(t.agentClosing, r.target) })
 		return agentErr(err, CodeTabCloseFailed, "closing "+id+" failed", "tabs(action=list) shows whether it is still open.")
 	}
 	var blocked bool
@@ -355,10 +367,10 @@ func (t *Tracker) SetFollow(mode string) error {
 	default:
 		return action.New(CodeInvalidArgs, fmt.Sprintf("follow must be on or off, not %q", mode), "tabs(action=follow, follow=on|off)")
 	}
-	t.mu.Lock()
-	t.follow = on
-	t.notifyLocked()
-	t.mu.Unlock()
+	t.locked(func() {
+		t.follow = on
+		t.notifyLocked()
+	})
 	return nil
 }
 
