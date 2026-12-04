@@ -33,6 +33,11 @@ type SweepOptions struct {
 	// TermGrace and KillGrace tune the kill (proc defaults if 0).
 	TermGrace, KillGrace time.Duration
 	Logger               *slog.Logger
+	// Spare lists --user-data-dir directories in use by a live process
+	// (for example one whose profile lock is held) that has no record in
+	// RunDir. Browsers on them are never signalled, and a record naming one
+	// is kept for a later sweep.
+	Spare []string
 }
 
 // Reaped describes one browser SweepOrphans dealt with.
@@ -100,9 +105,17 @@ func SweepOrphans(ctx context.Context, o SweepOptions) (SweepResult, error) {
 	}
 	// Profiles a live daemon still owns: never touched by the stray pass.
 	var busy []proc.DirMatcher
+	spare := make([]proc.DirMatcher, 0, len(o.Spare))
+	for _, d := range o.Spare {
+		spare = append(spare, proc.NewDirMatcher(d))
+	}
+	busy = append(busy, spare...)
 	for _, r := range recs {
 		if r.DaemonPID == self || daemonAlive(r.DaemonPID) {
 			busy = append(busy, proc.NewDirMatcher(r.UserDataDir))
+			continue
+		}
+		if slices.ContainsFunc(spare, func(m proc.DirMatcher) bool { return m.MatchArg("--user-data-dir=" + r.UserDataDir) }) {
 			continue
 		}
 		if !r.Owned {

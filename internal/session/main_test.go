@@ -1,0 +1,187 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/reya-ai/reya-browser/internal/launcher"
+	"github.com/reya-ai/reya-browser/internal/launcher/fakebrowser"
+	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/reya-ai/reya-browser/internal/supervisor"
+)
+
+func TestMain(m *testing.M) {
+	fakebrowser.RunIfRequested()
+	os.Exit(m.Run())
+}
+
+// clock is a settable clock.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newClock() *clock { return &clock{t: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)} }
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+type harness struct {
+	m     *Manager
+	store *profile.Store
+	bus   *events.Broker
+	sub   events.Subscription
+	clock *clock
+	root  string
+	o     Options
+}
+
+// newHarness returns a manager on fake browsers under a fresh temp root. mod adjusts the
+// options before the manager is created.
+func newHarness(t *testing.T, mod func(*Options)) *harness {
+	t.Helper()
+	root := t.TempDir()
+	bus := events.New(events.Config{})
+	t.Cleanup(bus.Close)
+	store, err := profile.Open(profile.Options{Root: filepath.Join(root, "profiles"), Bus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck := newClock()
+	headless := true
+	path := fakebrowser.Path(t)
+	o := Options{
+		Profiles:      store,
+		EphemeralRoot: filepath.Join(root, "ephemeral"),
+		DownloadsRoot: filepath.Join(root, "downloads"),
+		RunDir:        filepath.Join(root, "run"),
+		Bus:           bus,
+		Resolve: func(_ context.Context, engine string) (browser.Binary, error) {
+			return browser.Binary{Engine: engine, Path: path, Version: "140.0.7339.80", Major: 140}, nil
+		},
+		Launch: launcher.Options{
+			Env:          fakebrowser.Env(fakebrowser.Config{}),
+			StartTimeout: 15 * time.Second,
+		},
+		Supervise:    func(so *supervisor.Options) { so.HealthInterval = -1 },
+		Defaults:     Config{Headless: &headless},
+		ReapInterval: -1,
+		Now:          ck.Now,
+	}
+	if mod != nil {
+		mod(&o)
+	}
+	m, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{m: m, store: store, bus: bus, clock: ck, root: root, o: o,
+		sub: bus.Subscribe(events.Filter{Session: events.AllSessions}, 4096)}
+	t.Cleanup(h.sub.Close)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		m.Shutdown(ctx)
+	})
+	return h
+}
+
+func ctxT(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// caller returns a caller with its own open connection.
+func caller(owner string) (Caller, *Conn) {
+	c := NewConn()
+	return Caller{Owner: owner, Conn: c}, c
+}
+
+func (h *harness) create(t *testing.T, c Caller, cfg Config) *Session {
+	t.Helper()
+	s, _, err := h.m.Create(ctxT(t), c, cfg)
+	if err != nil {
+		t.Fatalf("Create(%+v): %v", cfg, err)
+	}
+	return s
+}
+
+// drive runs an empty driving call.
+func (h *harness) drive(t *testing.T, c Caller, ref string) ([]Notice, error) {
+	t.Helper()
+	return h.m.Use(ctxT(t), c, ref, Drive, nil)
+}
+
+func wantCode(t *testing.T, err error, code action.Code) {
+	t.Helper()
+	if got := action.CodeOf(err); got != code {
+		t.Fatalf("error = %v (code %q), want code %q", err, got, code)
+	}
+}
+
+func hasNotice(ns []Notice, typ, contains string) bool {
+	for _, n := range ns {
+		if n.Type == typ && strings.Contains(n.Text, contains) {
+			return true
+		}
+	}
+	return false
+}
+
+// event waits for the next event of type typ (optionally for one session) and decodes it.
+func (h *harness) event(t *testing.T, typ, session string) map[string]any {
+	t.Helper()
+	timeout := time.After(15 * time.Second)
+	for {
+		select {
+		case e, ok := <-h.sub.C():
+			if !ok {
+				t.Fatalf("subscription ended waiting for %s: %v", typ, h.sub.Err())
+			}
+			if e.Type != typ || (session != "" && e.Session != session) {
+				continue
+			}
+			var d map[string]any
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			return d
+		case <-timeout:
+			t.Fatalf("no %s event for %q", typ, session)
+		}
+	}
+}
+
+func present(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func (h *harness) leaseOwner(s *Session) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lease == nil {
+		return ""
+	}
+	return s.lease.Owner
+}
