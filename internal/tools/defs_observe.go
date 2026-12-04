@@ -14,7 +14,7 @@ type NetworkFilter struct {
 // NetworkRoute is a rule that blocks, mocks or modifies matching requests.
 type NetworkRoute struct {
 	Match   string            `json:"match" jsonschema:"URL glob or /regex/"`
-	Action  string            `json:"action" jsonschema:"What to do with matches" enum:"block,mock,modify"`
+	Action  string            `json:"action" jsonschema:"What to do with matches. mock and modify taint the sites they touch: no secret is typed there for the rest of the session" enum:"block,mock,modify"`
 	Status  int               `json:"status,omitempty" jsonschema:"mock: HTTP status" min:"100" max:"599"`
 	Headers map[string]string `json:"headers,omitempty" jsonschema:"mock/modify: headers to set"`
 	Body    string            `json:"body,omitempty" jsonschema:"mock: response body"`

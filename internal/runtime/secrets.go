@@ -235,17 +235,18 @@ func (rt *Session) current() *Browser {
 	return rt.cur
 }
 
-// scriptedGuard refuses text that holds a secret placeholder for tab while a document the agent
-// ran script in can reach it (see guard.go).
-func (rt *Session) scriptedGuard(ctx context.Context, tab, text string) error {
-	if !vault.HasPlaceholder(text) {
+// secretGuard refuses text that holds a secret placeholder for a field of tab whose frame chain
+// is origins when the agent's own code has run on one of those sites, or on a site of a tab
+// linked to it (see taint.go).
+func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string, text string) error {
+	if !vault.HasPlaceholder(text) || rt.taint.empty() {
 		return nil
 	}
 	br := rt.current()
 	if br == nil {
-		return nil // no browser: nothing is typed anyway
+		return action.SecretDocumentScripted("")
 	}
-	return br.scriptedGuard(ctx, tab)
+	return br.secretGuard(ctx, tab, origins)
 }
 
 // transform is the page engine's TextTransform for one tab: placeholders become secret
@@ -260,7 +261,7 @@ func (rt *Session) transform(tab string) page.TextTransform {
 		if f.Tool == "type" {
 			act = vault.ActionType
 		}
-		if err := rt.scriptedGuard(ctx, tab, text); err != nil {
+		if err := rt.secretGuard(ctx, tab, f.Origins, text); err != nil {
 			return nil, err
 		}
 		segs, err := rt.expand(ctx, tab, f.Origins, act, text)
@@ -304,7 +305,7 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 		}
 		return text, nil
 	}
-	if err := rt.scriptedGuard(ctx, d.Tab, text); err != nil {
+	if err := rt.secretGuard(ctx, d.Tab, frames, text); err != nil {
 		return "", err
 	}
 	segs, err := rt.expand(ctx, d.Tab, frames, vault.ActionType, text)

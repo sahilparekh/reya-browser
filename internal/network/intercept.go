@@ -179,6 +179,23 @@ type RouterConfig struct {
 	// MaxDelay caps a rule's delay. Zero means 60s.
 	MaxDelay time.Duration
 	Logger   *slog.Logger
+	// BeforeChange, if set, runs before a mock or modify rule answers a
+	// request, so the caller learns which requests carry content it wrote.
+	// Returning false refuses the change: the request is failed
+	// (BlockedByClient) instead. It is not called for block, delay or
+	// continue rules, nor for handlers.
+	BeforeChange func(ctx context.Context, c Change) bool
+}
+
+// Change is a request a mock or modify rule is about to answer.
+type Change struct {
+	Tab          string    // the tab whose target paused it ("" when unknown)
+	TargetID     target.ID // the target that paused it
+	URL          string
+	ResourceType string // lower-case
+	Stage        string
+	Rule         string
+	Do           string // DoMock or DoModify
 }
 
 // Router is the single owner of the Fetch domain on every target of a
@@ -1120,12 +1137,20 @@ func (r *Router) apply(ctx context.Context, ru *rule, p *Paused) bool {
 	case DoBlock:
 		err = p.Fail(ctx, "BlockedByClient")
 		r.count(func(s *RouterStats) { s.Blocked++ })
-	case DoMock:
-		err = r.fulfillMock(ctx, ru, p)
-		r.count(func(s *RouterStats) { s.Mocked++ })
-	case DoModify:
-		err = r.modify(ctx, ru, p)
-		r.count(func(s *RouterStats) { s.Modified++ })
+	case DoMock, DoModify:
+		if f := r.cfg.BeforeChange; f != nil && !f(ctx, Change{Tab: p.Tab, TargetID: p.t.TargetID(), URL: p.URL, ResourceType: p.ResourceType,
+			Stage: p.Stage, Rule: ru.id, Do: ru.spec.Do}) {
+			err = p.Fail(ctx, "BlockedByClient")
+			r.count(func(s *RouterStats) { s.Blocked++ })
+			break
+		}
+		if ru.spec.Do == DoMock {
+			err = r.fulfillMock(ctx, ru, p)
+			r.count(func(s *RouterStats) { s.Mocked++ })
+		} else {
+			err = r.modify(ctx, ru, p)
+			r.count(func(s *RouterStats) { s.Modified++ })
+		}
 	}
 	if err != nil {
 		r.count(func(s *RouterStats) { s.Errors++ })

@@ -26,3 +26,24 @@ func TestSiteOf(t *testing.T) {
 		}
 	}
 }
+
+func TestTaintSet(t *testing.T) {
+	var ts taintSet
+	if !ts.empty() || ts.hit(map[string]bool{"https://app.test": true}) != "" {
+		t.Fatal("a new set is not empty")
+	}
+	ts.add(map[string]bool{"https://app.test": true, "": true})
+	if ts.empty() {
+		t.Fatal("empty after add")
+	}
+	if got := ts.hit(map[string]bool{"https://evil.test": true, "https://app.test": true}); got != "https://app.test" {
+		t.Errorf("hit = %q", got)
+	}
+	if got := ts.hit(map[string]bool{"https://evil.test": true, "": true}); got != "" {
+		t.Errorf("hit on an untainted site = %q", got)
+	}
+	ts.setAll()
+	if got := ts.hit(map[string]bool{"https://evil.test": true}); got != "*" {
+		t.Errorf("hit after setAll = %q", got)
+	}
+}

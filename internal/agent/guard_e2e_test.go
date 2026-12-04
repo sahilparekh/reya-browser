@@ -41,11 +41,6 @@ func TestEvaluateGuardFollowsTheDocument(t *testing.T) {
 	r := startRig(t)
 	guardPages(r)
 	r.must("open", `{"url":"https://app.test/guard/form"}`)
-	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
-		t.Fatalf("eval before any secret was typed failed:\n%s", text)
-	}
-	// The eval made the document scripted; a fresh load takes the secret.
-	r.must("open", `{"url":"https://app.test/guard/form"}`)
 	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
 	blocked := func(when string) {
 		t.Helper()
@@ -131,11 +126,6 @@ func TestPromptAnswerWithSecret(t *testing.T) {
 	}
 	r.must("dialog", `{"action":"dismiss"}`)
 
-	r.must("open", `{"url":"https://app.test/guard/prompt"}`)
-	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
-		t.Fatalf("eval before the prompt: %s", text)
-	}
-	// The eval made the document scripted; a fresh load takes the secret.
 	r.must("open", `{"url":"https://app.test/guard/prompt"}`)
 	r.must("click", `{"target":"#ask"}`)
 	r.must("dialog", `{"action":"accept","text":"<secret>APP_PASS</secret>"}`)

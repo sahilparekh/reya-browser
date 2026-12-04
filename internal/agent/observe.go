@@ -75,6 +75,12 @@ func (a *Agent) network(ctx context.Context, c *tools.Call) (*tools.Result, erro
 				return nil, tools.MissingParam("route", "route")
 			}
 			spec := network.RuleSpec{URL: p.Route.Match, Do: p.Route.Action}
+			if p.Route.Action == "mock" || p.Route.Action == "modify" {
+				// Content the agent writes must not reach a page that holds a secret.
+				if err := b.RouteGuard(ctx); err != nil {
+					return nil, err
+				}
+			}
 			switch p.Route.Action {
 			case "mock":
 				spec.Mock = &network.Mock{Status: p.Route.Status, Headers: p.Route.Headers, Body: p.Route.Body}

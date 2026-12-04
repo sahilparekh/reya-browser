@@ -275,7 +275,7 @@ func evalTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "eval",
 		Title:       "Run JavaScript",
-		Description: "Run JavaScript in the page and return its JSON result. Escape hatch; prefer snapshot, read and click.",
+		Description: "Run JavaScript in the page and return its JSON result. Escape hatch; prefer snapshot, read and click. It taints the page's sites: no secret is typed there for the rest of the session.",
 		Params:      EvalParams{},
 		Annotations: Annotations{OpenWorld: true},
 		CLI:         CLI{Positionals: []string{"expression"}, Aliases: []string{"evaluate"}},

@@ -350,16 +350,16 @@ func TabHidden(tab string) *Error {
 		"Switch to the tab first, or allow the session to bring tabs to the front.")
 }
 
-// SecretDocumentScripted refuses a secret for a page while a page that agent-supplied script
-// ran on can reach it (the page itself, or an opener-linked or same-site tab). where names the
-// scripted page ("" means the page being typed into).
+// SecretDocumentScripted refuses a secret for a field on a site where the agent ran script or
+// rewrote responses earlier in the session (or for a tab that can reach such a site). where
+// names the site ("" when it cannot be told).
 func SecretDocumentScripted(where string) *Error {
 	if where == "" {
-		where = "this page"
+		where = "a site this field can be reached from"
 	}
 	return New(CodeSecretDocumentScripted,
-		"no secret is typed here: script the agent ran is still in "+where+", which can reach this field, and could copy the value",
-		"Reload "+where+" or navigate it to another page, then fill the secret before running any script (eval).")
+		"no secret is typed here: the agent has run script or rewritten responses on "+where+" in this session, and that code could copy the value",
+		"Type the secret in a new session (session create) before running any script (eval) or adding mock or modify routes there.")
 }
 
 // Cancelled reports a call the caller cancelled.

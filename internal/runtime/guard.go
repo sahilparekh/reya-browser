@@ -14,29 +14,27 @@ import (
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
 
-// Two rules keep a secret away from script the agent writes.
+// Two rules keep a secret away from code the agent wrote.
 //
 // The evaluate guard: while any tab of the session holds a secret, no caller-supplied script
 // runs and no raw page text is read on any tab that can reach that tab's documents (see
 // reach.go). Script could read the value back in a form no masker recognises (reversed,
 // sliced, encoded, or sent elsewhere).
 //
-// The scripted-document rule: a secret is not typed into a tab while a document the agent ran
-// script in (eval, in any world) is current in a tab that can reach it. That script could have
-// left a listener behind that copies the value into the title or the page text, transformed.
-// The mark lasts as long as the document: a new document clears it, and a document restored
-// from the back-forward cache keeps its loader id, so it comes back scripted.
-//
-// Residual risk: only the document is tracked. Script that persists beyond the document — a
-// service worker the agent registered, or code a page loads from storage the agent's script
-// wrote — survives a reload or navigation and is not tracked by either rule.
+// Taint (taint.go): a site on which the agent ran script (eval) or served content it wrote (a
+// mock or modify route) is tainted for the rest of the session, and no secret is typed into a
+// field on a tainted site or into a tab that can reach one. Code the agent placed there could
+// copy the value into the title, the page text or a request, transformed past the masker, and
+// it can outlive the document it ran in (a listener on a restored page, a service worker, code
+// a page loads back from storage), so neither navigation nor reload clears the taint.
 //
 // Secrets typed into fields are tracked by the page engine per document (Page.HoldsSecret).
 // Prompt answers are typed by the runtime, not the page engine, so the guard records those
-// itself, by the main frame's loader id. Same-document navigations keep a loader id.
+// itself, by the main frame's loader id. Same-document navigations keep a loader id, and a
+// document restored from the back-forward cache comes back with its own.
 
 // tabDoc follows the documents of one tab: the main frame's loader id, and which documents
-// received a prompt answer holding a secret or ran agent script.
+// received a prompt answer holding a secret.
 type tabDoc struct {
 	tgt    *targets.Target
 	remove func()
@@ -44,12 +42,10 @@ type tabDoc struct {
 
 	prompts       []string // loaders that received a secret prompt answer
 	promptPending bool     // a secret answer went to a document whose loader was not known
-	scripted      []string // loaders in which agent script ran
-	scriptedAny   bool     // agent script ran in a document whose loader could not be read
 }
 
-// maxDocs bounds the loaders remembered per tab and kind; the browser keeps fewer pages than
-// this in its back-forward cache.
+// maxDocs bounds the loaders remembered per tab; the browser keeps fewer pages than this in its
+// back-forward cache.
 const maxDocs = 32
 
 type evalGuard struct {
@@ -193,79 +189,51 @@ func (b *Browser) markPrompt(tab string) {
 	d.prompts = remember(d.prompts, l)
 }
 
-// MarkScripted records that agent script is about to run in a tab's current document. Call it
-// after the evaluate guard passed and before the script runs.
-func (b *Browser) MarkScripted(ctx context.Context, tab string) {
-	if tab == "" {
-		tab = b.Tabs.ActiveTab()
-	}
-	l, err := b.mainLoader(ctx, tab)
-	b.guard.mu.Lock()
-	defer b.guard.mu.Unlock()
-	d := b.guard.tabs[tab]
-	if d == nil {
-		return // the tab is gone
-	}
-	if err != nil || l == "" {
-		d.scriptedAny = true // cannot tell which document: stay scripted
-		return
-	}
-	d.scripted = remember(d.scripted, l)
-}
-
-// docState answers, for a tab's current document, whether it holds a prompt answer with a
-// secret and whether agent script ran in it. Unsure means yes.
-func (b *Browser) docState(ctx context.Context, tab string) (prompt, scripted bool) {
+// promptHeld reports whether a tab's current document holds a prompt answer with a secret.
+// Unsure means yes.
+func (b *Browser) promptHeld(ctx context.Context, tab string) bool {
 	b.guard.mu.Lock()
 	d := b.guard.tabs[tab]
-	if d == nil {
+	if d == nil || len(d.prompts) == 0 && !d.promptPending {
 		b.guard.mu.Unlock()
-		return false, false
+		return false
 	}
-	marked := len(d.prompts) > 0 || d.promptPending || len(d.scripted) > 0 || d.scriptedAny
 	b.guard.mu.Unlock()
-	if !marked {
-		return false, false
-	}
+	var l string
 	if b.Tabs.Blocked(tab) != nil {
-		// A dialog is open: use the loader last seen, the page cannot be asked.
-		l := b.knownLoader(tab)
-		b.guard.mu.Lock()
-		defer b.guard.mu.Unlock()
-		if l == "" {
-			return len(d.prompts) > 0 || d.promptPending, len(d.scripted) > 0 || d.scriptedAny
-		}
-		return d.promptPending || slices.Contains(d.prompts, l), d.scriptedAny || slices.Contains(d.scripted, l)
+		l = b.knownLoader(tab) // a dialog is open: the page cannot be asked
+	} else if cur, err := b.mainLoader(ctx, tab); err == nil {
+		l = cur
 	}
-	l, err := b.mainLoader(ctx, tab)
 	b.guard.mu.Lock()
 	defer b.guard.mu.Unlock()
-	if err != nil || l == "" {
-		return len(d.prompts) > 0 || d.promptPending, len(d.scripted) > 0 || d.scriptedAny
+	if l == "" {
+		return true
 	}
-	if d.promptPending {
+	if d.promptPending && b.Tabs.Blocked(tab) == nil {
 		d.prompts, d.promptPending = remember(d.prompts, l), false
 	}
-	return slices.Contains(d.prompts, l), d.scriptedAny || slices.Contains(d.scripted, l)
+	return d.promptPending || slices.Contains(d.prompts, l)
 }
 
-// guardedTabs returns the tabs of the session that matter to the two rules: those whose page
-// holds a secret, and those whose current document is scripted.
-func (b *Browser) guardedTabs(ctx context.Context) (holders, scripted []string) {
+// secretHolders returns the tabs of the session whose current documents hold a secret: a field
+// a secret was typed into, or a prompt answer with one.
+func (b *Browser) secretHolders(ctx context.Context) []string {
 	type entry struct {
-		tab string
-		ok  bool
+		tab  string
+		held bool
 	}
-	seen := map[string]bool{}
 	b.mu.Lock()
-	var held []entry
+	var pages []entry
 	for tab, e := range b.pages {
 		tg, err := b.Tabs.Target(tab)
-		held = append(held, entry{tab, err == nil && tg == e.tgt && e.p.HoldsSecret()})
+		pages = append(pages, entry{tab, err == nil && tg == e.tgt && e.p.HoldsSecret()})
 	}
 	b.mu.Unlock()
-	for _, e := range held {
-		if e.ok {
+	var holders []string
+	seen := map[string]bool{}
+	for _, e := range pages {
+		if e.held {
 			holders = append(holders, e.tab)
 			seen[e.tab] = true
 		}
@@ -281,15 +249,11 @@ func (b *Browser) guardedTabs(ctx context.Context) (holders, scripted []string) 
 			b.forget(tab)
 			continue
 		}
-		p, s := b.docState(ctx, tab)
-		if p && !seen[tab] {
+		if !seen[tab] && b.promptHeld(ctx, tab) {
 			holders = append(holders, tab)
 		}
-		if s {
-			scripted = append(scripted, tab)
-		}
 	}
-	return holders, scripted
+	return holders
 }
 
 // forget drops the record of a tab that closed.
@@ -324,7 +288,7 @@ func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
 		b.forget(tab)
 		return nil // the caller reports the missing tab
 	}
-	holders, _ := b.guardedTabs(ctx)
+	holders := b.secretHolders(ctx)
 	if len(holders) == 0 {
 		return nil
 	}
@@ -332,26 +296,6 @@ func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
 	for _, h := range holders {
 		if r.reaches(tab, h) {
 			return evaluateBlocked(h == tab)
-		}
-	}
-	return nil
-}
-
-// scriptedGuard refuses a secret for tab while a scripted document is current in a tab that can
-// reach it.
-func (b *Browser) scriptedGuard(ctx context.Context, tab string) error {
-	_, scripted := b.guardedTabs(ctx)
-	if len(scripted) == 0 {
-		return nil
-	}
-	r := b.reacher(ctx)
-	for _, s := range scripted {
-		if r.reaches(s, tab) {
-			where := ""
-			if s != tab {
-				where = "tab " + s
-			}
-			return action.SecretDocumentScripted(where)
 		}
 	}
 	return nil

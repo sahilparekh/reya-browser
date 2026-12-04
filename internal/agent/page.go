@@ -426,9 +426,8 @@ func (a *Agent) eval(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 		if err := b.EvaluateGuard(ctx, p.Tab); err != nil {
 			return nil, err
 		}
-		// From here on the document counts as scripted: no secret is typed into it, or into a
-		// page it can reach, until it is replaced.
-		b.MarkScripted(ctx, p.Tab)
+		// From here on the tab's sites are tainted for the session: no secret is typed there.
+		b.TaintEval(ctx, p.Tab)
 		// With a target, the page engine binds the element as el (and this).
 		expr := p.Expression
 		return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: "none",

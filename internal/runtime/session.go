@@ -43,6 +43,9 @@ type Session struct {
 	downloadDir string
 	exportDir   string
 
+	// taint is the sites the agent's own code ran on in this session (see taint.go).
+	taint taintSet
+
 	mu        sync.Mutex
 	cur       *Browser
 	closed    bool
@@ -81,7 +84,8 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
 	})
-	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log})
+	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
+		BeforeChange: rt.beforeChange})
 	var cmask console.Masker = svc.masker
 	rt.Console = console.New(console.Config{
 		Session: rt.id, Bus: svc.bus, Masker: cmask, Redactor: rt.redactor,

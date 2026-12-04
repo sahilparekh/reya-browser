@@ -229,20 +229,11 @@ func TestReviewScriptedDocumentRefusesSecrets(t *testing.T) {
 	}
 }
 
-// The scripted mark belongs to the document: loading the page again clears it, in the tab
-// itself and for a same-site tab that the scripted one could reach.
-func TestReviewScriptedMarkClearsAfterNavigation(t *testing.T) {
+// Eval in a second same-site tab taints the site: the first tab's secret is refused, and stays
+// refused after the second tab leaves the site.
+func TestReviewSameSiteTaintBlocksOtherTabs(t *testing.T) {
 	r := startRig(t)
 	review2Pages(r)
-	r.must("open", `{"url":"https://app.test/r2/opener"}`)
-	r.must("eval", `{"expression":"1"}`)
-	if text, res := r.call("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`); !hasCode(res, action.CodeSecretDocumentScripted) {
-		t.Fatalf("the fill into a scripted document was not refused:\n%s", text)
-	}
-	r.must("open", `{"url":"https://app.test/r2/opener"}`)
-	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
-
-	// A second same-site tab that ran script blocks the first tab's secret until it leaves.
 	r.must("open", `{"url":"https://app.test/r2/opener"}`)
 	first := activeTab(r)
 	r.must("tabs", `{"action":"new","url":"https://app.test/r2/plain"}`)
@@ -250,12 +241,14 @@ func TestReviewScriptedMarkClearsAfterNavigation(t *testing.T) {
 	r.must("eval", `{"expression":"1"}`)
 	r.must("tabs", `{"action":"switch","tab":"`+first+`"}`)
 	if text, res := r.call("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`); !hasCode(res, action.CodeSecretDocumentScripted) {
-		t.Fatalf("a same-site scripted tab did not block the secret:\n%s", text)
+		t.Fatalf("a same-site tainted tab did not block the secret:\n%s", text)
 	}
 	r.must("tabs", `{"action":"switch","tab":"`+second+`"}`)
 	r.must("open", `{"url":"https://evil.test/agent-review/form"}`)
 	r.must("tabs", `{"action":"switch","tab":"`+first+`"}`)
-	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
+	if text, res := r.call("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`); !hasCode(res, action.CodeSecretDocumentScripted) {
+		t.Errorf("the taint went away when the other tab left the site:\n%s", text)
+	}
 }
 
 // activeTab returns the agent's active tab.
@@ -267,21 +260,4 @@ func activeTab(r *rig) string {
 	}
 	r.t.Fatalf("no active tab in the tabs result")
 	return ""
-}
-
-// Going back to a scripted document: restored from the back-forward cache it still holds what
-// the script left, and stays scripted; loaded afresh it is clean, and takes the secret.
-func TestReviewScriptedMarkAfterGoingBack(t *testing.T) {
-	r := startRig(t)
-	review2Pages(r)
-	r.must("open", `{"url":"https://app.test/r2/opener"}`)
-	r.must("eval", `{"expression":"document.title = 'Scripted'; 1"}`)
-	r.must("open", `{"url":"https://app.test/r2/plain"}`)
-	r.must("open", `{"go":"back"}`)
-	restored := strings.Contains(r.must("tabs", `{"action":"list"}`), "Scripted")
-	text, res := r.call("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
-	if refused := hasCode(res, action.CodeSecretDocumentScripted); refused != restored {
-		t.Errorf("restored from the cache: %v; secret refused: %v\n%s", restored, refused, text)
-	}
-	t.Logf("restored from the back-forward cache: %v", restored)
 }
