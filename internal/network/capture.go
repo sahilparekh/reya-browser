@@ -1,0 +1,921 @@
+package network
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
+	"github.com/chromedp/cdproto/target"
+	"github.com/reya-ai/reya-browser/internal/cdp"
+)
+
+// Network and Page events the recorder consumes.
+const (
+	evRequestWillBeSent      = "Network.requestWillBeSent"
+	evRequestExtraInfo       = "Network.requestWillBeSentExtraInfo"
+	evResponseReceived       = "Network.responseReceived"
+	evResponseExtraInfo      = "Network.responseReceivedExtraInfo"
+	evDataReceived           = "Network.dataReceived"
+	evLoadingFinished        = "Network.loadingFinished"
+	evLoadingFailed          = "Network.loadingFailed"
+	evServedFromCache        = "Network.requestServedFromCache"
+	evWSCreated              = "Network.webSocketCreated"
+	evWSHandshakeRequest     = "Network.webSocketWillSendHandshakeRequest"
+	evWSHandshakeResponse    = "Network.webSocketHandshakeResponseReceived"
+	evWSFrameSent            = "Network.webSocketFrameSent"
+	evWSFrameReceived        = "Network.webSocketFrameReceived"
+	evWSFrameError           = "Network.webSocketFrameError"
+	evWSClosed               = "Network.webSocketClosed"
+	evEventSourceMessage     = "Network.eventSourceMessageReceived"
+	evPageDOMContentLoaded   = "Page.domContentEventFired"
+	evPageLoadEventFired     = "Page.loadEventFired"
+	mNetworkEnable           = "Network.enable"
+	mConfigureDurable        = "Network.configureDurableMessages"
+	mGetResponseBody         = "Network.getResponseBody"
+	mGetRequestPostData      = "Network.getRequestPostData"
+	mSetBlockedURLs          = "Network.setBlockedURLs"
+	protocolMethodNotFound   = -32601
+	browserNoResourceMessage = "No resource with given identifier found"
+)
+
+var decodeOpts = jsonv2.AllowInvalidUTF8(true)
+
+func decode(ev cdp.Event, v any) bool {
+	return jsonv2.Unmarshal(ev.Params, v, decodeOpts) == nil
+}
+
+// Attach starts capture on one target session: it registers the event
+// handlers, then enables the Network domain with the buffer sizes of the
+// limits (and durable messages, best effort). Call it before the target
+// resumes, so its first requests are seen. tab is the tab the target's
+// traffic belongs to ("t1"); service workers default to "sw".
+//
+// Attaching the same session twice is a no-op. The target is forgotten when
+// its session ends.
+func (r *Recorder) Attach(ctx context.Context, t Target, tab string) error {
+	if tab == "" && t.TargetType() == "service_worker" {
+		tab = "sw"
+	}
+	sid := t.ID()
+	ts := &targetState{t: t, tab: tab, typ: t.TargetType(), sem: make(chan struct{}, r.lim.BodyWorkersPerTarget)}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return closedErr()
+	}
+	if _, ok := r.targets[sid]; ok {
+		r.mu.Unlock()
+		return nil
+	}
+	r.targets[sid] = ts
+	r.mu.Unlock()
+
+	// Collected locally and published under the lock: Close reads
+	// ts.remove under it.
+	var removes []func()
+	on := func(method string, fn func(*targetState, cdp.Event)) {
+		removes = append(removes, t.OnEvent(method, func(ev cdp.Event) { fn(ts, ev) }))
+	}
+	on(evRequestWillBeSent, r.onRequest)
+	on(evRequestExtraInfo, r.onRequestExtra)
+	on(evResponseReceived, r.onResponse)
+	on(evResponseExtraInfo, r.onResponseExtra)
+	on(evDataReceived, r.onData)
+	on(evLoadingFinished, r.onFinished)
+	on(evLoadingFailed, r.onFailed)
+	on(evServedFromCache, r.onServedFromCache)
+	on(evWSCreated, r.onWSCreated)
+	on(evWSHandshakeRequest, r.onWSHandshakeRequest)
+	on(evWSHandshakeResponse, r.onWSHandshakeResponse)
+	on(evWSFrameSent, func(ts *targetState, ev cdp.Event) { r.onWSFrame(ts, ev, "send") })
+	on(evWSFrameReceived, func(ts *targetState, ev cdp.Event) { r.onWSFrame(ts, ev, "recv") })
+	on(evWSFrameError, r.onWSFrameError)
+	on(evWSClosed, r.onWSClosed)
+	on(evEventSourceMessage, r.onEventSource)
+	if ts.typ == "page" {
+		on(evPageDOMContentLoaded, func(ts *targetState, ev cdp.Event) { r.onPageTiming(ts, ev, false) })
+		on(evPageLoadEventFired, func(ts *targetState, ev cdp.Event) { r.onPageTiming(ts, ev, true) })
+	}
+
+	r.mu.Lock()
+	if r.closed { // Close ran meanwhile and did not see these handlers
+		r.mu.Unlock()
+		for _, rm := range removes {
+			rm()
+		}
+		return closedErr()
+	}
+	ts.remove = removes
+	r.wg.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.wg.Done()
+		select {
+		case <-t.Done():
+			r.detached(sid)
+		case <-r.ctx.Done():
+		}
+	}()
+	return r.enable(ctx, t)
+}
+
+// enable sends the Network enables, pipelined, and waits for them.
+func (r *Recorder) enable(ctx context.Context, t Target) error {
+	ctx, cancel := context.WithTimeout(ctx, r.lim.EnableTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	var durableErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		durableErr = t.Call(ctx, mConfigureDurable, map[string]int64{
+			"maxTotalBufferSize": r.lim.ChromeTotalBuffer, "maxResourceBufferSize": r.lim.ChromeResourceBuffer,
+		}, nil)
+	}()
+	err := t.Call(ctx, mNetworkEnable, map[string]int64{
+		"maxTotalBufferSize":    r.lim.ChromeTotalBuffer,
+		"maxResourceBufferSize": r.lim.ChromeResourceBuffer,
+		"maxPostDataSize":       r.lim.MaxPostData,
+	}, nil)
+	wg.Wait()
+	if durableErr != nil {
+		// Older browsers lack it; bodies of a previous page may then be gone
+		// sooner. Never fatal.
+		r.log.Debug("network: durable messages unavailable", "target", string(t.ID()), "err", durableErr)
+	}
+	return err
+}
+
+// detached handles the end of a target session. Requests still pending that
+// only this target knew fail after DetachGrace unless another target
+// finishes them.
+func (r *Recorder) detached(sid target.SessionID) {
+	r.mu.Lock()
+	ts := r.targets[sid]
+	if ts == nil || r.closed {
+		r.mu.Unlock()
+		return
+	}
+	ts.detached = true
+	ts.remove = nil // the session dropped its handlers
+	r.mu.Unlock()
+
+	timer := time.NewTimer(r.lim.DetachGrace)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-r.ctx.Done():
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	ids := make([]string, 0)
+	for id, fl := range r.flights {
+		if fl.onlyOn(sid, r.targets) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		fl := r.flights[id]
+		e := fl.last()
+		if e.State != StatePending {
+			continue
+		}
+		e.State, e.Error = StateFailed, "target closed"
+		e.RespBody = &BodyRef{State: BodyEvicted, Note: "the target closed before the response finished"}
+		r.st.failed++
+		r.touchLocked(e)
+		r.publishLocked("network.failed", e.Tab, map[string]any{"id": e.ID, "error": e.Error})
+		r.finishFlightLocked(fl)
+	}
+	delete(r.targets, sid)
+}
+
+// flight is the state of one CDP requestId while it is active: its hops and
+// the ExtraInfo events waiting to be paired with them.
+type flight struct {
+	id       string
+	hops     []*Entry
+	reqQ     []extraReq  // request ExtraInfo not yet paired
+	reqWait  []*Entry    // hops still waiting for their request ExtraInfo
+	respQ    []extraResp // response ExtraInfo not yet paired
+	respWait []*Entry    // hops whose response promised an ExtraInfo
+	targets  map[target.SessionID]bool
+	done     bool
+}
+
+type extraReq struct {
+	headers []Header
+	n       int
+}
+
+type extraResp struct {
+	headers []Header
+	n       int
+	status  int
+}
+
+// orphan holds ExtraInfo events that arrived before their request.
+type orphan struct {
+	req  []extraReq
+	resp []extraResp
+}
+
+// size estimates the bytes an orphan holds.
+func (o *orphan) size() int64 {
+	n := int64(64)
+	for _, x := range o.req {
+		n += headersSize(x.headers)
+	}
+	for _, x := range o.resp {
+		n += headersSize(x.headers)
+	}
+	return n
+}
+
+func headersSize(hs []Header) int64 {
+	n := int64(0)
+	for _, h := range hs {
+		n += int64(len(h.Name) + len(h.Value) + 32)
+	}
+	return n
+}
+
+func (fl *flight) last() *Entry { return fl.hops[len(fl.hops)-1] }
+
+func (fl *flight) onlyOn(sid target.SessionID, targets map[target.SessionID]*targetState) bool {
+	if !fl.targets[sid] {
+		return false
+	}
+	for other := range fl.targets {
+		if other != sid {
+			if ts := targets[other]; ts != nil && !ts.detached {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *Recorder) flightLocked(id string) *flight {
+	if fl := r.flights[id]; fl != nil {
+		return fl
+	}
+	if fl, ok := r.recent.get(id); ok {
+		return fl
+	}
+	return nil
+}
+
+func (r *Recorder) finishFlightLocked(fl *flight) {
+	if fl.done {
+		return
+	}
+	fl.done = true
+	delete(r.flights, fl.id)
+	if len(fl.reqWait) > 0 || len(fl.respWait) > 0 {
+		r.recent.put(fl.id, fl)
+	}
+}
+
+// pairLocked applies queued ExtraInfo events to the hops waiting for them,
+// in order.
+func (r *Recorder) pairLocked(fl *flight) {
+	for len(fl.reqQ) > 0 && len(fl.reqWait) > 0 {
+		x, e := fl.reqQ[0], fl.reqWait[0]
+		fl.reqQ, fl.reqWait = fl.reqQ[1:], fl.reqWait[1:]
+		if e.Seq == 0 || r.byID[e.ID] != e {
+			continue // evicted meanwhile
+		}
+		e.ReqHeaders = x.headers
+		e.Redactions += x.n
+		r.touchLocked(e)
+	}
+	for len(fl.respQ) > 0 && len(fl.respWait) > 0 {
+		x, e := fl.respQ[0], fl.respWait[0]
+		fl.respQ, fl.respWait = fl.respQ[1:], fl.respWait[1:]
+		if r.byID[e.ID] != e {
+			continue
+		}
+		e.RespHeaders = x.headers
+		e.Redactions += x.n
+		if x.status > 0 && (e.Status == 0 || x.status == 304) {
+			e.Status = x.status
+		}
+		r.touchLocked(e)
+	}
+	if fl.done && len(fl.reqWait) == 0 && len(fl.respWait) == 0 {
+		r.recent.delete(fl.id)
+	}
+}
+
+// ---- event payloads (only the fields used) ----
+
+type cdpInitiator struct {
+	Type         string    `json:"type"`
+	URL          string    `json:"url"`
+	LineNumber   float64   `json:"lineNumber"`
+	ColumnNumber float64   `json:"columnNumber"`
+	RequestID    string    `json:"requestId"`
+	Stack        *cdpStack `json:"stack"`
+}
+
+type cdpStack struct {
+	CallFrames []struct {
+		FunctionName string  `json:"functionName"`
+		URL          string  `json:"url"`
+		LineNumber   float64 `json:"lineNumber"`
+		ColumnNumber float64 `json:"columnNumber"`
+	} `json:"callFrames"`
+	Parent *cdpStack `json:"parent"`
+}
+
+type cdpTiming struct {
+	RequestTime       float64 `json:"requestTime"`
+	DNSStart          float64 `json:"dnsStart"`
+	DNSEnd            float64 `json:"dnsEnd"`
+	ConnectStart      float64 `json:"connectStart"`
+	ConnectEnd        float64 `json:"connectEnd"`
+	SSLStart          float64 `json:"sslStart"`
+	SSLEnd            float64 `json:"sslEnd"`
+	SendStart         float64 `json:"sendStart"`
+	SendEnd           float64 `json:"sendEnd"`
+	ReceiveHeadersEnd float64 `json:"receiveHeadersEnd"`
+}
+
+type cdpResponse struct {
+	URL               string       `json:"url"`
+	Status            float64      `json:"status"`
+	StatusText        string       `json:"statusText"`
+	Headers           jsonv2.Value `json:"headers"`
+	MimeType          string       `json:"mimeType"`
+	RemoteIPAddress   string       `json:"remoteIPAddress"`
+	RemotePort        float64      `json:"remotePort"`
+	FromDiskCache     bool         `json:"fromDiskCache"`
+	FromServiceWorker bool         `json:"fromServiceWorker"`
+	FromPrefetchCache bool         `json:"fromPrefetchCache"`
+	FromEarlyHints    bool         `json:"fromEarlyHints"`
+	EncodedDataLength float64      `json:"encodedDataLength"`
+	Timing            *cdpTiming   `json:"timing"`
+	Protocol          string       `json:"protocol"`
+}
+
+type cdpRequest struct {
+	URL             string       `json:"url"`
+	Method          string       `json:"method"`
+	Headers         jsonv2.Value `json:"headers"`
+	HasPostData     bool         `json:"hasPostData"`
+	PostDataEntries []struct {
+		Bytes string `json:"bytes"`
+	} `json:"postDataEntries"`
+}
+
+type requestWillBeSent struct {
+	RequestID            string       `json:"requestId"`
+	LoaderID             string       `json:"loaderId"`
+	Request              cdpRequest   `json:"request"`
+	Timestamp            float64      `json:"timestamp"`
+	WallTime             float64      `json:"wallTime"`
+	Initiator            cdpInitiator `json:"initiator"`
+	RedirectHasExtraInfo bool         `json:"redirectHasExtraInfo"`
+	RedirectResponse     *cdpResponse `json:"redirectResponse"`
+	Type                 string       `json:"type"`
+	FrameID              string       `json:"frameId"`
+}
+
+// ---- handlers ----
+
+func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
+	var p requestWillBeSent
+	if !decode(ev, &p) || p.RequestID == "" {
+		return
+	}
+	sid := ts.t.ID()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	fl := r.flights[p.RequestID]
+	if fl != nil && p.RedirectResponse == nil {
+		// The same request reported by a second target (an iframe document
+		// is announced by its parent and again by the child).
+		if cur := fl.last(); cur.State == StatePending {
+			fl.targets[sid] = true
+			if cur.Target == "" || ts.typ != "page" {
+				cur.Target = ts.typ
+			}
+			return
+		}
+		r.finishFlightLocked(fl)
+		fl = nil
+	}
+	if fl != nil && p.RedirectResponse != nil {
+		// The same redirect hop reported by a second target: the pending hop
+		// already has this URL and timestamp.
+		if cur := fl.last(); cur.State == StatePending && cur.T0 == p.Timestamp {
+			if u, _ := r.redURL(p.Request.URL, new(bool)); u == cur.URL {
+				fl.targets[sid] = true
+				if ts.typ != "page" {
+					cur.Target = ts.typ
+				}
+				return
+			}
+		}
+		prev := fl.last()
+		r.applyResponseLocked(prev, p.RedirectResponse, p.RedirectHasExtraInfo, fl)
+		prev.State = StateRedirected
+		prev.End = p.Timestamp
+		prev.RespBody = &BodyRef{State: BodyEmpty}
+		r.touchLocked(prev)
+		r.publishLocked("network.response", prev.Tab, map[string]any{"id": prev.ID, "status": prev.Status, "mime": prev.Mime})
+	}
+	if fl == nil {
+		fl = &flight{id: p.RequestID, targets: map[target.SessionID]bool{}}
+		r.flights[p.RequestID] = fl
+		if o, ok := r.orphans.get(p.RequestID); ok {
+			fl.reqQ, fl.respQ = o.req, o.resp
+			r.orphans.delete(p.RequestID)
+		}
+	}
+	fl.targets[sid] = true
+
+	e := r.newEntryLocked()
+	e.CDPRequestID = p.RequestID
+	e.Tab, e.Target = ts.tab, ts.typ
+	e.FrameID, e.LoaderID = p.FrameID, p.LoaderID
+	e.Method = p.Request.Method
+	e.Type = strings.ToLower(p.Type)
+	if e.Type == "" {
+		e.Type = "other"
+	}
+	e.T0 = p.Timestamp
+	e.Start = wallTime(p.WallTime, r.now())
+	e.reqTarget = sid
+	var n int
+	e.URL, n = r.redURL(p.Request.URL, &e.Clipped)
+	e.Redactions += n
+	raw := parseHeaders(p.Request.Headers)
+	e.reqCT = headerValue(raw, "content-type")
+	e.ReqHeaders, n = r.redactHeaders(raw, &e.Clipped)
+	e.Redactions += n
+	e.Initiator = r.initiatorLocked(p.Initiator)
+	e.RespBody = &BodyRef{State: BodyPendingS}
+	if len(fl.hops) > 0 {
+		prev := fl.last()
+		prev.RedirectedTo = e.ID
+		e.RedirectedFrom = prev.ID
+	}
+	fl.hops = append(fl.hops, e)
+	fl.reqWait = append(fl.reqWait, e)
+	if e.Type == "document" && ts.typ == "page" && p.FrameID == string(ts.t.TargetID()) {
+		e.Navigation = true
+		if p.RedirectResponse == nil {
+			r.navs[e.Tab] = navMark{seq: e.Seq, start: e.Start, id: e.ID}
+			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1})
+			if len(r.pages) > 1024 {
+				r.pages = slices.Clone(r.pages[len(r.pages)-1024:])
+			}
+		}
+	}
+	if tag, ok := r.ruleTags.get(p.RequestID); ok {
+		e.Rule = tag.rule
+		r.ruleTags.delete(p.RequestID)
+	}
+	r.requestBodyLocked(ts, e, &p.Request)
+	r.touchLocked(e)
+	r.pairLocked(fl)
+	r.st.byType[e.Type]++
+	r.publishLocked("network.request", e.Tab, map[string]any{"id": e.ID, "method": e.Method, "url": e.URL, "type": e.Type, "tab": e.Tab})
+}
+
+func wallTime(w float64, now time.Time) time.Time {
+	if w <= 0 {
+		return now
+	}
+	sec := int64(w)
+	return time.Unix(sec, int64((w-float64(sec))*1e9))
+}
+
+// clip cuts s to at most n bytes without splitting a rune. Callers redact
+// first, so a cut never leaves a prefix of a secret.
+func clip(s string, n int, clipped *bool) string {
+	if len(s) <= n {
+		return s
+	}
+	*clipped = true
+	return truncateUTF8(s, n)
+}
+
+// redURL redacts a URL, then clips it.
+func (r *Recorder) redURL(u string, clipped *bool) (string, int) {
+	v, n := r.red.URL(u)
+	return clip(v, r.lim.URLBytes, clipped), n
+}
+
+func (r *Recorder) initiatorLocked(in cdpInitiator) Initiator {
+	out := Initiator{Type: in.Type, URL: in.URL, Line: int(in.LineNumber), Col: int(in.ColumnNumber)}
+	out.URL, _ = r.redURL(out.URL, new(bool))
+	if in.RequestID != "" {
+		if fl := r.flightLocked(in.RequestID); fl != nil {
+			out.RequestRef = fl.last().ID
+		}
+	}
+	for s := in.Stack; s != nil && len(out.Stack) < 8; s = s.Parent {
+		for _, f := range s.CallFrames {
+			if len(out.Stack) == 8 {
+				break
+			}
+			u, _ := r.redURL(f.URL, new(bool))
+			out.Stack = append(out.Stack, StackFrame{Function: f.FunctionName, URL: u, Line: int(f.LineNumber), Col: int(f.ColumnNumber)})
+		}
+	}
+	if out.Type == "script" && len(out.Stack) > 0 && out.URL == "" {
+		out.URL, out.Line, out.Col = out.Stack[0].URL, out.Stack[0].Line, out.Stack[0].Col
+	}
+	return out
+}
+
+// parseHeaders reads a CDP Headers object, keeping the order the browser
+// sent. Multiple values of one header arrive joined by newlines.
+func parseHeaders(raw jsonv2.Value) []Header {
+	if len(raw) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var out []Header
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		k, _ := kt.(string)
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return out
+		}
+		s, ok := v.(string)
+		if !ok {
+			s = fmt.Sprint(v)
+		}
+		out = append(out, Header{Name: k, Value: s})
+	}
+	return out
+}
+
+func headerValue(hs []Header, name string) string {
+	for _, h := range hs {
+		if strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
+}
+
+// redactHeaders redacts, then clips, a header list.
+func (r *Recorder) redactHeaders(hs []Header, clipped *bool) ([]Header, int) {
+	if len(hs) > r.lim.MaxHeaders {
+		hs, *clipped = hs[:r.lim.MaxHeaders], true
+	}
+	out := make([]Header, len(hs))
+	total := 0
+	for i, h := range hs {
+		v, n := r.red.Header(h.Name, h.Value)
+		total += n
+		out[i] = Header{Name: clip(h.Name, 256, clipped), Value: clip(v, r.lim.HeaderValueBytes, clipped)}
+	}
+	return out, total
+}
+
+type extraInfoEvent struct {
+	RequestID  string       `json:"requestId"`
+	Headers    jsonv2.Value `json:"headers"`
+	StatusCode float64      `json:"statusCode"`
+}
+
+func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
+	var p extraInfoEvent
+	if !decode(ev, &p) || p.RequestID == "" {
+		return
+	}
+	var clipped bool
+	hs, n := r.redactHeaders(parseHeaders(p.Headers), &clipped)
+	x := extraReq{headers: hs, n: n}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if fl := r.flightLocked(p.RequestID); fl != nil {
+		fl.reqQ = append(fl.reqQ, x)
+		r.pairLocked(fl)
+		return
+	}
+	o, _ := r.orphans.get(p.RequestID)
+	if o == nil {
+		o = &orphan{}
+	}
+	if len(o.req) < 32 {
+		o.req = append(o.req, x)
+	}
+	r.orphans.putSized(p.RequestID, o, o.size())
+}
+
+func (r *Recorder) onResponseExtra(ts *targetState, ev cdp.Event) {
+	var p extraInfoEvent
+	if !decode(ev, &p) || p.RequestID == "" {
+		return
+	}
+	var clipped bool
+	hs, n := r.redactHeaders(parseHeaders(p.Headers), &clipped)
+	x := extraResp{headers: hs, n: n, status: int(p.StatusCode)}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if fl := r.flightLocked(p.RequestID); fl != nil {
+		fl.respQ = append(fl.respQ, x)
+		r.pairLocked(fl)
+		return
+	}
+	o, _ := r.orphans.get(p.RequestID)
+	if o == nil {
+		o = &orphan{}
+	}
+	if len(o.resp) < 32 {
+		o.resp = append(o.resp, x)
+	}
+	r.orphans.putSized(p.RequestID, o, o.size())
+}
+
+// applyResponseLocked copies a response into e. Headers from a paired
+// ExtraInfo win over these.
+func (r *Recorder) applyResponseLocked(e *Entry, resp *cdpResponse, hasExtra bool, fl *flight) {
+	e.Status = int(resp.Status)
+	e.StatusText = r.redText(resp.StatusText, 256)
+	e.Mime = resp.MimeType
+	e.Protocol = resp.Protocol
+	if resp.RemoteIPAddress != "" {
+		e.RemoteAddr = resp.RemoteIPAddress
+		if resp.RemotePort > 0 {
+			e.RemoteAddr = fmt.Sprintf("%s:%d", resp.RemoteIPAddress, int(resp.RemotePort))
+		}
+	}
+	switch {
+	case resp.FromDiskCache:
+		e.Cache = "disk"
+	case resp.FromServiceWorker:
+		e.Cache = "service-worker"
+	case resp.FromPrefetchCache:
+		e.Cache = "prefetch"
+	case resp.FromEarlyHints:
+		e.Cache = "early-hints"
+	}
+	if !hasExtra || len(e.RespHeaders) == 0 {
+		hs, n := r.redactHeaders(parseHeaders(resp.Headers), &e.Clipped)
+		e.RespHeaders = hs
+		e.Redactions += n
+	}
+	if resp.Timing != nil {
+		e.Timing = harTiming(resp.Timing, e.T0, 0)
+		e.timingRaw = resp.Timing
+	}
+	if hasExtra {
+		fl.respWait = append(fl.respWait, e)
+		r.pairLocked(fl)
+	}
+}
+
+type responseReceived struct {
+	RequestID    string      `json:"requestId"`
+	Type         string      `json:"type"`
+	Response     cdpResponse `json:"response"`
+	HasExtraInfo bool        `json:"hasExtraInfo"`
+}
+
+func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
+	var p responseReceived
+	if !decode(ev, &p) || p.RequestID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fl := r.flights[p.RequestID]
+	if r.closed || fl == nil {
+		return
+	}
+	fl.targets[ts.t.ID()] = true
+	e := fl.last()
+	if e.Type == "other" && p.Type != "" {
+		e.Type = strings.ToLower(p.Type)
+	}
+	r.applyResponseLocked(e, &p.Response, p.HasExtraInfo, fl)
+	r.touchLocked(e)
+	r.publishLocked("network.response", e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": e.Mime})
+}
+
+type dataReceived struct {
+	RequestID         string  `json:"requestId"`
+	DataLength        float64 `json:"dataLength"`
+	EncodedDataLength float64 `json:"encodedDataLength"`
+}
+
+func (r *Recorder) onData(ts *targetState, ev cdp.Event) {
+	var p dataReceived
+	if !decode(ev, &p) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fl := r.flights[p.RequestID]
+	if r.closed || fl == nil {
+		return
+	}
+	e := fl.last()
+	e.BodyBytes += int64(p.DataLength)
+	e.WireBytes += int64(p.EncodedDataLength)
+	// Progress does not bump the cursor: followers wake on state changes.
+}
+
+type loadingFinished struct {
+	RequestID         string  `json:"requestId"`
+	Timestamp         float64 `json:"timestamp"`
+	EncodedDataLength float64 `json:"encodedDataLength"`
+}
+
+func (r *Recorder) onFinished(ts *targetState, ev cdp.Event) {
+	var p loadingFinished
+	if !decode(ev, &p) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fl := r.flights[p.RequestID]
+	if r.closed || fl == nil {
+		return
+	}
+	fl.targets[ts.t.ID()] = true
+	e := fl.last()
+	if e.State != StatePending {
+		return
+	}
+	e.State = StateDone
+	e.End = p.Timestamp
+	if p.EncodedDataLength > 0 {
+		e.WireBytes = int64(p.EncodedDataLength)
+	}
+	e.bodyTarget = ts.t.ID()
+	if e.Timing != nil && e.timingRaw != nil {
+		e.Timing = harTiming(e.timingRaw, e.T0, e.End)
+	}
+	r.st.finished++
+	r.st.wireBytes += e.WireBytes
+	r.st.bodyBytes += e.BodyBytes
+	r.st.durations.add(e.DurationMS())
+	r.decideBodyLocked(ts, e)
+	r.touchLocked(e)
+	r.finishFlightLocked(fl)
+	r.publishLocked("network.finished", e.Tab, map[string]any{"id": e.ID, "size": e.BodyBytes, "ms": int64(e.DurationMS())})
+}
+
+type loadingFailed struct {
+	RequestID       string  `json:"requestId"`
+	Timestamp       float64 `json:"timestamp"`
+	Type            string  `json:"type"`
+	ErrorText       string  `json:"errorText"`
+	Canceled        bool    `json:"canceled"`
+	BlockedReason   string  `json:"blockedReason"`
+	CORSErrorStatus *struct {
+		CORSError       string `json:"corsError"`
+		FailedParameter string `json:"failedParameter"`
+	} `json:"corsErrorStatus"`
+}
+
+func (r *Recorder) onFailed(ts *targetState, ev cdp.Event) {
+	var p loadingFailed
+	if !decode(ev, &p) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fl := r.flights[p.RequestID]
+	if r.closed || fl == nil {
+		return
+	}
+	fl.targets[ts.t.ID()] = true
+	e := fl.last()
+	if e.State != StatePending {
+		return
+	}
+	e.State = StateFailed
+	e.End = p.Timestamp
+	e.Error, _ = r.red.Text(p.ErrorText)
+	e.Canceled = p.Canceled
+	e.Blocked = p.BlockedReason
+	if p.CORSErrorStatus != nil {
+		e.CORS = p.CORSErrorStatus.CORSError
+	}
+	if e.Type == "other" && p.Type != "" {
+		e.Type = strings.ToLower(p.Type)
+	}
+	e.RespBody = &BodyRef{State: BodyEmpty, Note: "the request failed"}
+	r.st.failed++
+	r.touchLocked(e)
+	r.finishFlightLocked(fl)
+	r.publishLocked("network.failed", e.Tab, map[string]any{"id": e.ID, "error": e.Error, "blocked": e.Blocked != ""})
+}
+
+func (r *Recorder) onServedFromCache(ts *targetState, ev cdp.Event) {
+	var p struct {
+		RequestID string `json:"requestId"`
+	}
+	if !decode(ev, &p) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if fl := r.flights[p.RequestID]; fl != nil && !r.closed {
+		e := fl.last()
+		e.Cache = "memory"
+		r.touchLocked(e)
+	}
+}
+
+func (r *Recorder) onPageTiming(ts *targetState, ev cdp.Event, load bool) {
+	var p struct {
+		Timestamp float64 `json:"timestamp"`
+	}
+	if !decode(ev, &p) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.pages) - 1; i >= 0; i-- {
+		pg := &r.pages[i]
+		if pg.tab != ts.tab {
+			continue
+		}
+		ms := (p.Timestamp - pg.t0) * 1000
+		if ms < 0 {
+			return
+		}
+		if load {
+			pg.onLoad = ms
+		} else {
+			pg.onContentLoad = ms
+		}
+		return
+	}
+}
+
+// NoteIntercept records that an interception rule handled a request; the
+// router calls it with the request's network id.
+func (r *Recorder) NoteIntercept(cdpRequestID, rule, do string) {
+	if cdpRequestID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.st.intercepted[do]++
+	fl := r.flightLocked(cdpRequestID)
+	if fl == nil {
+		r.ruleTags.put(cdpRequestID, ruleTag{rule: rule, do: do})
+		r.publishLocked("network.intercepted", "", map[string]any{"rule": rule, "do": do})
+		return
+	}
+	e := fl.last()
+	e.Rule = rule
+	r.touchLocked(e)
+	r.publishLocked("network.intercepted", e.Tab, map[string]any{"id": e.ID, "rule": rule, "do": do})
+}
+
+// isNoResource reports whether a body call failed because the browser no
+// longer holds the data.
+func isNoResource(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, browserNoResourceMessage) || strings.Contains(msg, "No data found")
+}
+
+// redText redacts free text, then cuts it to max bytes.
+func (r *Recorder) redText(s string, max int) string {
+	v, _ := r.red.Text(s)
+	return truncateUTF8(v, max)
+}
