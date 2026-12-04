@@ -22,7 +22,7 @@ One Go binary. Uses the Chrome you already have. Secrets never reach the model.
 ## Install (planned)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/reya-ai/reya-browser/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/sahilparekh/reya-browser/main/install.sh | sh
 claude mcp add reya-browser -- reya-browser mcp
 ```
 
