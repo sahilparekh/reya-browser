@@ -1,6 +1,6 @@
 // Package config resolves Reya Browser's configuration and on-disk directories.
 //
-// Directory layout follows specs/10-agent-interface-distribution.md §4.3:
+// Directory layout:
 //
 //	            macOS                                         Linux
 //	data        ~/Library/Application Support/reya-browser    ${XDG_DATA_HOME:-~/.local/share}/reya-browser
