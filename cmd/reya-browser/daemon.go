@@ -435,13 +435,14 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 		_ = ul.Close()
 		return fail(daemonExitFailed, "the API cannot listen on %s: %v", addr, err)
 	}
-	served := make(chan error, len(listeners))
-	for _, l := range listeners {
-		go func() { served <- srv.Serve(l) }()
-	}
+	// Nothing is answered until the daemon is completely up: the state file names every
+	// listener, and the API has registered every listener (health lists them). A client whose
+	// connection is already queued waits that long, so whoever sees the daemon answer (start,
+	// status) never gets a half-written view.
 	if err := writeState(p.State, st); err != nil {
 		s.Log.Warn("the daemon state file could not be written", "err", err)
 	}
+	served := serveAll(srv, listeners)
 	s.Log.Info("reya-browser daemon serving", "pid", st.PID, "version", version, "socket", st.Socket, "http", st.HTTP)
 
 	code := daemonWait(ctx, s, svc, srv, stopAsked, served)
@@ -451,6 +452,56 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 		s.Log.Warn("calls were still running when the API stopped", "err", err)
 	}
 	return code
+}
+
+// serveAll serves the API on every listener and returns once all of them are registered with
+// it; only then does any of them accept a connection. A listener that stopped serving reports
+// on the returned channel.
+func serveAll(srv *httpapi.Server, listeners []net.Listener) <-chan error {
+	ready := make(chan struct{})
+	served := make(chan error, len(listeners))
+	gates := make([]*gatedListener, len(listeners))
+	for i, l := range listeners {
+		g := &gatedListener{Listener: l, ready: ready, waiting: make(chan struct{}), closed: make(chan struct{})}
+		gates[i] = g
+		go func() { served <- srv.Serve(g) }()
+	}
+	defer close(ready)
+	for _, g := range gates {
+		select {
+		case <-g.waiting:
+		case err := <-served:
+			served <- err // for the daemon's wait to report; the channel has room for it
+			return served
+		}
+	}
+	return served
+}
+
+// gatedListener holds back its accepts until ready is closed. The API registers a listener
+// before its first Accept, so that first call says the listener is registered.
+type gatedListener struct {
+	net.Listener
+	ready     <-chan struct{}
+	waiting   chan struct{} // closed at the first Accept
+	closed    chan struct{}
+	waitOnce  sync.Once
+	closeOnce sync.Once
+}
+
+func (g *gatedListener) Accept() (net.Conn, error) {
+	g.waitOnce.Do(func() { close(g.waiting) })
+	select {
+	case <-g.ready:
+	case <-g.closed:
+		return nil, net.ErrClosed
+	}
+	return g.Listener.Accept()
+}
+
+func (g *gatedListener) Close() error {
+	g.closeOnce.Do(func() { close(g.closed) })
+	return g.Listener.Close()
 }
 
 // daemonWait blocks until the daemon should stop and returns its exit code.
