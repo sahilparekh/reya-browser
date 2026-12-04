@@ -1,0 +1,9 @@
+URL: https://store.test/item/9
+Status: 403
+Expect: captcha perimeterx
+---
+<html><head><title>Access to this page has been denied.</title>
+<script src="https://captcha.px-cdn.net/PXabc123/captcha.js?a=c&m=0"></script></head><body>
+<h1>Access to this page has been denied</h1>
+<p>Press &amp; Hold to confirm you are a human (and not a bot).</p>
+<p>Reference ID 0f0f0f0f-0000-1111-2222-333333333333</p></body></html>

@@ -1,0 +1,9 @@
+URL: https://forms.test/contact
+Requested: https://forms.test/contact
+Status: 200
+Expect: captcha turnstile
+---
+<html><head><title>Contact us</title><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async></script></head><body>
+<form><input name="email"><textarea name="msg"></textarea>
+<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv/abc/0x4AAAA/auto/normal"></iframe>
+<button>Send</button></form></body></html>

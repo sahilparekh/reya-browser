@@ -1,0 +1,6 @@
+URL: https://www.retail.test/
+Status: 200
+Header: Server: AkamaiGHost
+Expect: none
+---
+<html><head><title>Retail</title></head><body><h1>Deals</h1></body></html>

@@ -1,0 +1,6 @@
+URL: https://api-shop.test/catalog
+Status: 202
+Header: X-Amzn-Waf-Action: challenge
+Expect: challenge aws_waf
+---
+<html><head><title></title></head><body></body></html>

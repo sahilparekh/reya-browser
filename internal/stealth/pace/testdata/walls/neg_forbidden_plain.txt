@@ -1,0 +1,5 @@
+URL: https://files.test/private/doc.pdf
+Status: 403
+Expect: none
+---
+<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1><p>nginx</p></body></html>

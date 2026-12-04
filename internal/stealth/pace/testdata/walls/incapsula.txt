@@ -1,0 +1,9 @@
+URL: https://bank.test/
+Status: 200
+Header: X-Cdn: Imperva
+Header: X-Iinfo: 1-2-3 NNNN CT(0 0 0) RT(1 2) q(0 0 0 -1) r(0 0) U5
+Expect: block imperva
+---
+<html><head><META NAME="robots" CONTENT="noindex,nofollow"></head><body>
+<iframe src="https://bank.test/_Incapsula_Resource?CWUDNSAI=9&xinfo=1-2-3&incident_id=111-222&edet=12&cinfo=04" frameborder=0 width="100%" height="100%">Request unsuccessful. Incapsula incident ID: 111000222000-333</iframe>
+<div>Request unsuccessful. Incapsula incident ID: 111000222000-333</div></body></html>

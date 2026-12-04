@@ -1,0 +1,10 @@
+URL: https://www.retail.test/
+Status: 403
+Header: Server: AkamaiGHost
+Expect: block akamai
+---
+<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY>
+<H1>Access Denied</H1>
+You don't have permission to access "http&#58;&#47;&#47;www&#46;retail&#46;test&#47;" on this server.<P>
+Reference&#32;&#35;18&#46;6f2c1702&#46;1733300000&#46;1a2b3c4d
+</BODY></HTML>

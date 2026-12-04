@@ -1,0 +1,7 @@
+URL: https://intranet.test/reports
+Requested: https://intranet.test/reports
+Status: 401
+Header: Www-Authenticate: Basic realm="intranet"
+Expect: login_wall
+---
+<html><head><title>401 Authorization Required</title></head><body><h1>Authorization Required</h1></body></html>

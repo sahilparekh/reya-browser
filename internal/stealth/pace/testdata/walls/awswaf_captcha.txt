@@ -1,0 +1,6 @@
+URL: https://api-shop.test/catalog
+Status: 405
+Header: X-Amzn-Waf-Action: captcha
+Expect: captcha aws_waf
+---
+<html><head><title>Human Verification</title></head><body><div id="captcha-container"></div></body></html>

@@ -1,0 +1,10 @@
+URL: https://news.test/article/1
+Status: 403
+Header: X-Datadome: protected
+Header: Set-Cookie: datadome=abc; Path=/
+Expect: captcha datadome
+---
+<html><head><title>news.test</title></head><body>
+<p>Please enable JS and disable any ad blocker</p>
+<iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=abc&hash=def&cid=ghi&t=fe&referer=https%3A%2F%2Fnews.test"></iframe>
+</body></html>

@@ -1,0 +1,5 @@
+URL: https://films.test/review/access-denied
+Status: 200
+Expect: none
+---
+<html><head><title>Access Denied (2024) - review</title></head><body><p>Access denied is a tense thriller. You don't have permission to miss it.</p></body></html>

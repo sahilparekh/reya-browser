@@ -1,0 +1,7 @@
+URL: https://app.test/login?next=%2Fdashboard
+Requested: https://app.test/dashboard
+Status: 200
+Password: true
+Expect: login_wall
+---
+<html><head><title>Sign in · App</title></head><body><form><input name="user"><input type="password" name="pw"><button>Sign in</button></form></body></html>

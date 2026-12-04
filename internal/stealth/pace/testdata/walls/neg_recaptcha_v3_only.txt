@@ -1,0 +1,8 @@
+URL: https://shop.test/cart
+Requested: https://shop.test/cart
+Status: 200
+Expect: none
+---
+<html><head><title>Your cart</title><script src="https://www.google.com/recaptcha/api.js?render=SITEKEY"></script></head><body>
+<iframe src="https://www.google.com/recaptcha/api2/anchor?ar=1&k=SITEKEY&co=x&size=invisible"></iframe>
+<p>2 items</p><button>Checkout</button></body></html>

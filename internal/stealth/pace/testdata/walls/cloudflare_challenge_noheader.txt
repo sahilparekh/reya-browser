@@ -1,0 +1,8 @@
+URL: https://shop.test/
+Status: 503
+Header: Server: cloudflare
+Expect: challenge cloudflare
+---
+<html><head><title>Just a moment...</title>
+<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=1"></script></head>
+<body><p>Checking if the site connection is secure</p></body></html>

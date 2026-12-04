@@ -1,0 +1,6 @@
+URL: https://app.test/login
+Status: 200
+Password: true
+Expect: none
+---
+<html><head><title>Sign in</title></head><body><input type="password"></body></html>

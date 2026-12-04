@@ -1,0 +1,6 @@
+URL: https://shop.test/nope
+Requested: https://shop.test/nope
+Status: 404
+Expect: none
+---
+<html><head><title>Page not found</title></head><body><h1>404</h1><p>We could not find that page.</p></body></html>

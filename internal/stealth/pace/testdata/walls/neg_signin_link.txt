@@ -1,0 +1,6 @@
+URL: https://shop.test/product/1
+Requested: https://shop.test/product/1
+Status: 200
+Expect: none
+---
+<html><head><title>Product</title></head><body><a href="/signin">Sign in</a><p>Please sign in for member prices.</p><button>Add to cart</button></body></html>

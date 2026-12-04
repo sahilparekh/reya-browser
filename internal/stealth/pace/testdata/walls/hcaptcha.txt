@@ -1,0 +1,8 @@
+URL: https://board.test/post
+Status: 200
+Expect: captcha hcaptcha
+---
+<html><head><title>New post</title><script src="https://js.hcaptcha.com/1/api.js"></script></head><body>
+<iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox&id=0x&host=board.test&sitekey=K"></iframe>
+<iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge&id=0x&host=board.test&sitekey=K"></iframe>
+</body></html>

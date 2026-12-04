@@ -1,0 +1,7 @@
+URL: https://data.test/export
+Status: 503
+Header: Retry-After: Fri, 04 Dec 2026 12:00:30 GMT
+Expect: rate_limited
+RetryAfter: 30s
+---
+<html><head><title>Service Unavailable</title></head><body><p>Too many requests, slow down.</p></body></html>

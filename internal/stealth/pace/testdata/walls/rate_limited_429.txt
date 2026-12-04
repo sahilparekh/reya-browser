@@ -1,0 +1,7 @@
+URL: https://data.test/export
+Status: 429
+Header: Retry-After: 120
+Expect: rate_limited
+RetryAfter: 2m0s
+---
+<html><head><title>429 Too Many Requests</title></head><body><h1>Too Many Requests</h1></body></html>

@@ -1,0 +1,6 @@
+URL: https://accounts.idp.test/signin/identifier?continue=https://app.test/reports
+Requested: https://app.test/reports
+Status: 200
+Expect: login_wall
+---
+<html><head><title>Sign in</title></head><body><h1>Sign in</h1><input type="email"><button>Next</button></body></html>

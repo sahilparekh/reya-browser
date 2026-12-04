@@ -1,0 +1,9 @@
+URL: https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dx&q=abc
+Requested: https://www.google.com/search?q=x
+Status: 429
+Expect: captcha google_sorry
+---
+<html><head><title>https://www.google.com/search?q=x</title></head><body>
+<iframe src="https://www.google.com/recaptcha/api2/anchor?ar=1&k=KEY&size=normal"></iframe>
+<div>Our systems have detected unusual traffic from your computer network. This page checks to see if it's really you sending the requests, and not a robot.</div>
+</body></html>

@@ -1,0 +1,12 @@
+URL: https://shop.test/products
+Requested: https://shop.test/products
+Status: 403
+Header: Cf-Mitigated: challenge
+Header: Server: cloudflare
+Header: Cf-Ray: 8f00000000000000-FRA
+Expect: challenge cloudflare
+---
+<html><head><title>Just a moment...</title>
+<script src="https://shop.test/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=8f00"></script></head>
+<body><h1>shop.test</h1><p>Verifying you are human. This may take a few seconds.</p>
+<noscript>Enable JavaScript and cookies to continue</noscript></body></html>

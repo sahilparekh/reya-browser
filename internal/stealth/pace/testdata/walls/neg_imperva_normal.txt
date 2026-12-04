@@ -1,0 +1,7 @@
+URL: https://bank.test/
+Status: 200
+Header: X-Cdn: Imperva
+Header: X-Iinfo: 1-2-3 NNNN
+Expect: none
+---
+<html><head><title>Bank</title></head><body><h1>Online banking</h1><a href="/login">Log in</a></body></html>

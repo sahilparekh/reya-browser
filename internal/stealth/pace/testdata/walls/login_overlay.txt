@@ -1,0 +1,9 @@
+URL: https://news.test/article/42
+Requested: https://news.test/article/42
+Status: 200
+Password: true
+Expect: login_wall
+---
+<html><head><title>Big story - news.test</title></head><body>
+<p>The first paragraph of the story.</p>
+<div class="modal"><h2>Log in to continue reading</h2><input name="email"><input type="password"></div></body></html>

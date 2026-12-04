@@ -1,0 +1,6 @@
+URL: https://dash.test/app
+Requested: https://dash.test/app
+Status: 200
+Expect: none
+---
+<html><head><title>Just a moment...</title><script src="/static/app.js"></script></head><body><div id="root">Loading</div></body></html>

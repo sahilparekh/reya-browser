@@ -1,0 +1,9 @@
+URL: https://shop.test/api/list
+Status: 429
+Header: Retry-After: 60
+Header: Server: cloudflare
+Expect: rate_limited cloudflare
+RetryAfter: 60s
+---
+<html><head><title>Access denied | shop.test used Cloudflare to restrict access</title></head><body>
+<h1>Error 1015</h1><h2>You are being rate limited</h2></body></html>

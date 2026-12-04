@@ -1,0 +1,8 @@
+URL: https://tickets.test/checkout
+Status: 200
+Expect: captcha recaptcha
+---
+<html><head><title>Checkout</title><script src="https://www.google.com/recaptcha/api.js"></script></head><body>
+<iframe src="https://www.google.com/recaptcha/api2/anchor?ar=1&k=KEY&co=x&size=normal"></iframe>
+<iframe src="https://www.google.com/recaptcha/api2/bframe?hl=en&v=1&k=KEY"></iframe>
+<p>Select all images with traffic lights</p></body></html>

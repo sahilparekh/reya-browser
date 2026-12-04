@@ -1,0 +1,7 @@
+URL: https://news.test/
+Status: 200
+Header: X-Datadome: protected
+Header: Set-Cookie: datadome=abc; Path=/
+Expect: none
+---
+<html><head><title>News front page</title><script src="https://js.datadome.co/tags.js"></script></head><body><h1>Headlines</h1></body></html>

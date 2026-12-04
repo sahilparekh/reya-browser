@@ -1,0 +1,5 @@
+URL: https://small.test/page
+Status: 403
+Expect: challenge
+---
+<html><head><title>Security check</title></head><body><p>Please verify you are human to continue.</p></body></html>

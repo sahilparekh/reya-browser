@@ -1,0 +1,5 @@
+URL: https://forms.test/newsletter
+Status: 200
+Expect: none
+---
+<html><head><title>Newsletter</title><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></head><body><input name="email"></body></html>

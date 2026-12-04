@@ -1,0 +1,5 @@
+URL: https://docs.test/api/errors
+Status: 200
+Expect: none
+---
+<html><head><title>API errors</title></head><body><h2>429 Too Many Requests</h2><p>You are being rate limited when you exceed 100 requests per minute. Honour Retry-After.</p></body></html>
