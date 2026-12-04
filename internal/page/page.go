@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -62,6 +63,8 @@ type FieldContext struct {
 	// Origins is the frame chain of the field: its own frame's origin
 	// first, then each ancestor frame's, ending with the top-level page.
 	Origins []string
+	// Tool is the action that types the text: "fill" or "type".
+	Tool string
 }
 
 // TextTransform turns the text an agent asked to type into the segments to
@@ -91,12 +94,14 @@ type Options struct {
 	Tab string
 	// AllowFileURLs lets Navigate load file: URLs.
 	AllowFileURLs bool
-	// NoActivate keeps a background tab in the background. By default a
-	// hidden tab is brought to the front (Page.bringToFront) before input,
-	// because a hidden tab produces no frames and the browser holds its
-	// input until it times out. In a headless browser this is invisible; in
-	// a headed one it switches the window's active tab and may raise the
-	// window. With NoActivate, input to a hidden tab fails with TAB_HIDDEN.
+	// Activation says what input to a tab in the background does; see
+	// [Activation]. The zero value keeps the earlier behaviour: raise the
+	// tab, or never when NoActivate is set. A headed browser shared with a
+	// person should use ActivateInWindow; a headless one ActivateRaise.
+	Activation Activation
+	// NoActivate keeps a background tab in the background: input to a
+	// hidden tab fails with TAB_HIDDEN. It applies when Activation is
+	// unset, as ActivateNever.
 	NoActivate bool
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
@@ -130,6 +135,9 @@ type Page struct {
 	secretOrder []string
 	dialog      bool // a JavaScript dialog is open
 	dialogMsg   string
+	dialogSig   chan struct{} // closed when a dialog opens
+	sd          secretDocs
+	inputs      atomic.Uint64 // input calls sent to the driver
 }
 
 type lockKey struct{}
@@ -156,19 +164,29 @@ func New(t *targets.Target, o Options) (*Page, error) {
 	o.Worlds.Track(t.Session())
 	p := &Page{t: t, s: t.Session(), o: o, log: log, reg: snapshot.NewRegistry(),
 		sem: make(chan struct{}, 1), tok: new(int), redirects: map[string]*redirectRec{},
-		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, group: worlds.RandomName()}
+		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, group: worlds.RandomName(),
+		dialogSig: make(chan struct{}), sd: newSecretDocs()}
 	p.drv = frontDriver{Driver: drv, p: p}
+	p.mu.Lock()
+	p.hookSecretLocked(p.s)
+	p.mu.Unlock()
 	// A JavaScript dialog blocks every script call on the page until it
 	// closes; track it so calls fail fast instead of hanging.
 	p.s.OnEvent(page.JavascriptDialogOpening.Method, func(ev cdp.Event) {
 		var e page.EventJavascriptDialogOpening
 		_ = unmarshal(ev.Params, &e)
 		p.mu.Lock()
+		if !p.dialog {
+			close(p.dialogSig)
+		}
 		p.dialog, p.dialogMsg = true, e.Message
 		p.mu.Unlock()
 	})
 	p.s.OnEvent(page.JavascriptDialogClosed.Method, func(cdp.Event) {
 		p.mu.Lock()
+		if p.dialog {
+			p.dialogSig = make(chan struct{})
+		}
 		p.dialog, p.dialogMsg = false, ""
 		p.mu.Unlock()
 	})
@@ -360,7 +378,7 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 		r.Error = action.AsError(err)
 		return p.finish(r, start)
 	}
-	if open, msg := p.dialogOpen(); open && tool != "wait" {
+	if open, msg := p.dialogOpen(); open && tool != "wait" && tool != "observe" {
 		r.Error = action.DialogOpen(msg)
 		return p.finish(r, start)
 	}
@@ -368,6 +386,15 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	w := p.watch()
 	defer w.close()
 	err = fn(ctx, r)
+	stopped := ""
+	switch {
+	case errors.Is(err, errInputClosedTab) || (err == nil && p.closed(nil)):
+		return p.closedByAction(r, w, start)
+	case errors.Is(err, errInputDialog):
+		// The input opened a dialog, which holds the page until it is
+		// answered: the action ends here, successfully.
+		stopped, err = "dialog", nil
+	}
 	if err != nil {
 		r.Error = p.mapErr(err)
 	}
@@ -376,10 +403,20 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 		settleMode = "quick"
 	}
 	r.Settle = p.settle(ctx, w, settleMode)
+	if r.Error == nil && p.closed(nil) {
+		return p.closedByAction(r, w, start)
+	}
 	if nl, ok := ctx.Value(navLimitKey{}).(*navLimit); ok && nl.expired && r.Error == nil {
 		r.Error = action.NavigationTimeout(nl.url, nl.timeout.Seconds())
 	}
 	w.notices(r, p)
+	if stopped == "dialog" {
+		if !hasNotice(r, "dialog.opened") {
+			_, msg := p.dialogOpen()
+			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+clip(msg, 120), nil)
+		}
+		r.AddNotice("input.stopped", "the dialog opened during the input; the action stopped there. Answer the dialog before the next action.", nil)
+	}
 	p.mu.Lock()
 	if p.activated {
 		p.activated = false
@@ -388,6 +425,25 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	p.mu.Unlock()
 	p.observe(ctx, r, c, before, w)
 	return p.finish(r, start)
+}
+
+// closedByAction ends an action that closed its own tab: nothing is left
+// to settle or read.
+func (p *Page) closedByAction(r *action.Result, w *watcher, start time.Time) *action.Result {
+	r.Error = nil
+	r.Changed = true
+	r.AddNotice("tab.closed", "the action closed the tab", nil)
+	w.notices(r, p)
+	return p.finish(r, start)
+}
+
+func hasNotice(r *action.Result, typ string) bool {
+	for _, n := range r.Notices {
+		if n.Type == typ {
+			return true
+		}
+	}
+	return false
 }
 
 // finish sets ok, masks text and records the elapsed time.

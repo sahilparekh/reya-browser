@@ -123,13 +123,17 @@ func TestSimilarity(t *testing.T) {
 
 func TestEvalForms(t *testing.T) {
 	for in, want := range map[string]bool{
-		"return document.title":      true,
-		"var a=1;return a":           true,
-		"document.title":             false,
-		"el => el.value":             false,
-		"function(){return this.id}": false,
-		"x;\nreturn y":               true,
-		"returnValue":                false,
+		"return document.title":               true,
+		"var a=1;return a":                    true,
+		"document.title":                      false,
+		"el => el.value":                      false,
+		"function(){return this.id}":          false,
+		"x;\nreturn y":                        true,
+		"returnValue":                         false,
+		"var a = 1; return a":                 true,
+		"function(){\n  return 1\n}":          false,
+		"(n) => { return n }":                 false,
+		"async function(){ var x; return x }": false,
 	} {
 		if got := looksLikeStatements(in); got != want {
 			t.Errorf("%q = %v", in, got)

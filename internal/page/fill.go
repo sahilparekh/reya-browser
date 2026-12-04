@@ -168,8 +168,12 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	h := rd.h
 	segs := []Segment{{Text: o.Text}}
 	origins, chainOK := p.origins(ctx, h)
+	var pin *secretPin
 	if p.o.TextTransform != nil {
-		fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins}
+		// The field's document as it is when the origins are taken: a
+		// secret may only go to this document.
+		pin, _ = p.pinSecret(ctx, h, origins)
+		fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins, Tool: "fill"}
 		var err error
 		if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
 			return err
@@ -179,9 +183,15 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	for _, s := range segs {
 		secret = secret || s.Secret
 	}
+	if !secret {
+		pin = nil
+	}
 	if secret {
 		if !chainOK {
 			return action.SecretRefused("the frame the field is in could not be traced to the page")
+		}
+		if pin == nil {
+			return secretTargetChanged("the field's document could not be read")
 		}
 		for _, s := range segs {
 			if s.Secret {
@@ -191,6 +201,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		p.mu.Lock()
 		p.secrets[h.key] = true
 		p.mu.Unlock()
+		p.markSecretDoc(ctx, h.sess, h.key)
 	}
 	// Focus with a trusted click, as a person would; then make sure the
 	// focus is in a text field that is (or is inside) the element.
@@ -248,6 +259,11 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	for _, s := range segs {
 		parts := strings.Split(s.Text, "\n")
 		for i, part := range parts {
+			// Before every piece of a value that holds a secret: is the
+			// focus still on the field, in the authorised document?
+			if err := pin.check(ctx, p); err != nil {
+				return err
+			}
 			if i > 0 {
 				switch nl {
 				case "enter":

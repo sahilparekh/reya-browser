@@ -3,6 +3,7 @@ package page
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 type EvalOptions struct {
 	Common
 	// Expression is a script expression, or a function that is called with
-	// the target element (as this and as its first argument).
+	// the target element (as this and as its first argument). With a
+	// target, an expression or statement list also sees the element as
+	// this and as el (for example "el.value" or "return el.checked").
 	Expression string
 	// Locator, if set, is the element the function is called on.
 	Locator
@@ -196,11 +199,13 @@ func (p *Page) runScript(ctx context.Context, s *cdp.Session, run func(context.C
 const evalMain = `function(src){return (0,eval)(src)}`
 
 // evalOn calls expr on an element: a function is called with the element,
-// any other expression is evaluated with this = the element.
+// any other expression or statement list is evaluated with the element as
+// this and as el.
 func (p *Page) evalOn(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID, expr string) (jsonv2.Value, error) {
-	decl := "function(){var f=(" + expr + "\n);return typeof f==='function'?f.call(this,this):f}"
+	decl := "function(){var el=this;var f=(" + expr + "\n);return typeof f==='function'?f.call(el,el):f}"
 	if looksLikeStatements(expr) {
-		decl = "function(){" + expr + "\n}"
+		// In a function of its own, so the statements may declare el too.
+		decl = "function(){var el=this;return (function(){" + expr + "\n}).call(el)}"
 	}
 	t := true
 	res, err := cdproto.Call(ctx, s, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: decl, ObjectID: obj,
@@ -224,8 +229,19 @@ func (p *Page) evalOn(ctx context.Context, s *cdp.Session, obj runtime.RemoteObj
 // looksLikeStatements reports whether expr is a statement list with a
 // return, rather than an expression.
 func looksLikeStatements(expr string) bool {
-	return strings.HasPrefix(expr, "return ") || strings.Contains(expr, ";return ") || strings.Contains(expr, "\nreturn ")
+	if reFunction.MatchString(expr) {
+		return false
+	}
+	return reStatements.MatchString(expr)
 }
+
+var (
+	// reFunction matches a function expression or an arrow function.
+	reFunction = regexp.MustCompile(`^(async\s+)?(function\b|\(?[\w$\s,]*\)?\s*=>)`)
+	// reStatements finds a return statement at the start or after a
+	// statement boundary.
+	reStatements = regexp.MustCompile(`(^|[;\n])\s*return\b`)
+)
 
 // evalErr turns a script exception into EVAL_ERROR with its first line.
 func evalErr(err error, isolated bool) error {

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Login</title></head>
+<body>
+<label>Password <input id="pw" type="password"></label>
+<script>
+// A hostile page: the first key in the field sends the frame elsewhere.
+document.getElementById('pw').addEventListener('keydown', function () {
+  location.href = 'https://evil.test/act/catch.html';
+}, {once: true});
+</script>
+</body>
+</html>

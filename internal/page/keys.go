@@ -121,18 +121,27 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			return action.NotEditable(desc, fs.Desc)
 		}
 		segs := []Segment{{Text: o.Text}}
+		var pin *secretPin
 		if p.o.TextTransform != nil {
 			origins, chainOK := p.origins(ctx, h)
+			pin, _ = p.pinSecret(ctx, h, origins)
 			var f field
 			_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
-			fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins}
+			fc := FieldContext{Ref: h.label(), Role: h.role, Name: h.name, InputType: f.Type, Origins: origins, Tool: "type"}
 			if segs, err = p.o.TextTransform(ctx, fc, o.Text); err != nil {
 				return err
 			}
+			secret := false
 			for _, s := range segs {
 				if s.Secret && !chainOK {
 					return action.SecretRefused("the frame the field is in could not be traced to the page")
 				}
+				secret = secret || s.Secret
+			}
+			if !secret {
+				pin = nil
+			} else if pin == nil {
+				return secretTargetChanged("the field's document could not be read")
 			}
 			for _, s := range segs {
 				if s.Secret {
@@ -140,10 +149,14 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 					p.mu.Lock()
 					p.secrets[h.key] = true
 					p.mu.Unlock()
+					p.markSecretDoc(ctx, h.sess, h.key)
 				}
 			}
 		}
 		for _, s := range segs {
+			if err := pin.check(ctx, p); err != nil {
+				return err
+			}
 			var err error
 			if s.Secret {
 				err = p.drv.InsertText(ctx, p.s, s.Text)

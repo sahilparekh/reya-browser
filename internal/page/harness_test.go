@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
@@ -21,41 +21,17 @@ import (
 	"github.com/reya-ai/reya-browser/internal/worlds"
 )
 
-// env is one real browser with its test site. Browsers are pooled: a test
-// takes one that no other test is using (launching it if there is none)
-// and gives it back when it ends, so the package runs at most maxBrowsers
-// at once and launches few. Each test works in its own tabs, which are
-// closed when it ends.
+// env is one real browser with its test site, for one test. Browsers are
+// capped across test binaries (see browserslot), so `go test ./...` never
+// runs more than a few at once.
 type env struct {
 	site *testsite.Site
 	b    *launcher.Browser
 	m    *targets.Manager
 	w    *worlds.Registry
-	root string
 
 	hmu      sync.Mutex
 	handlers map[string]http.HandlerFunc
-}
-
-// maxBrowsers caps the browsers running at once: a three-core machine
-// running several packages' tests cannot drive more without starving them.
-const maxBrowsers = 2
-
-var pool = struct {
-	sem  chan struct{}
-	mu   sync.Mutex
-	idle []*env
-	all  []*env
-}{sem: make(chan struct{}, maxBrowsers)}
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	pool.mu.Lock()
-	for _, e := range pool.all {
-		e.close()
-	}
-	pool.mu.Unlock()
-	os.Exit(code)
 }
 
 // slowFactor scales the tests' own fixed deadlines on CI machines, which
@@ -76,104 +52,27 @@ func scaledMS(ms int) int { return ms * int(slowFactor()) }
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	chrometest.Require(t)
-	pool.sem <- struct{}{}
-	var e *env
-	pool.mu.Lock()
-	for len(pool.idle) > 0 && e == nil {
-		e = pool.idle[len(pool.idle)-1]
-		pool.idle = pool.idle[:len(pool.idle)-1]
-		select {
-		case <-e.b.Conn().Done():
-			e = nil // the browser went away; launch another
-		default:
-		}
+	browserslot.Acquire(t) // before the browser starts, so it closes before the slot is given back
+	site := testsite.Start(t)
+	b := chrometest.Launch(t, chrometest.Options(t, site))
+	e := &env{site: site, b: b, handlers: map[string]http.HandlerFunc{}}
+	e.m = targets.New(b.Conn(), targets.Options{})
+	t.Cleanup(e.m.Close)
+	var err error
+	if e.w, err = worlds.New(b.Conn(), "", worlds.Options{}); err != nil {
+		t.Fatal(err)
 	}
-	pool.mu.Unlock()
-	if e == nil {
-		var err error
-		if e, err = launchEnv(t); err != nil {
-			<-pool.sem
-			t.Fatal(err)
-		}
-		pool.mu.Lock()
-		pool.all = append(pool.all, e)
-		pool.mu.Unlock()
+	t.Cleanup(e.w.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), scaled(60*time.Second))
+	defer cancel()
+	if err := e.m.Start(ctx); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		e.closeExtraTabs()
-		pool.mu.Lock()
-		pool.idle = append(pool.idle, e)
-		pool.mu.Unlock()
-		<-pool.sem
-	})
 	return e
 }
 
-func launchEnv(t *testing.T) (*env, error) {
-	site, err := testsite.New()
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.MkdirTemp("", "page-test-")
-	if err != nil {
-		site.Close()
-		return nil, err
-	}
-	o := chrometest.Options(t, site)
-	o.EphemeralRoot, o.ManagedRoots, o.Headless = filepath.Join(root, "tmp"), []string{root}, true
-	ctx, cancel := context.WithTimeout(context.Background(), scaled(90*time.Second))
-	defer cancel()
-	b, err := launcher.Launch(ctx, o)
-	if err != nil {
-		site.Close()
-		_ = os.RemoveAll(root)
-		return nil, err
-	}
-	e := &env{site: site, b: b, root: root, handlers: map[string]http.HandlerFunc{}}
-	e.m = targets.New(b.Conn(), targets.Options{})
-	if e.w, err = worlds.New(b.Conn(), "", worlds.Options{}); err != nil {
-		e.close()
-		return nil, err
-	}
-	if err := e.m.Start(ctx); err != nil {
-		e.close()
-		return nil, err
-	}
-	return e, nil
-}
-
-func (e *env) close() {
-	if e.w != nil {
-		e.w.Close()
-	}
-	if e.m != nil {
-		e.m.Close()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, _ = e.b.Close(ctx, launcher.CloseOptions{})
-	e.site.Close()
-	_ = os.RemoveAll(e.root)
-}
-
-// closeExtraTabs closes tabs a test left open (popups it caused), keeping
-// one so that the browser stays up.
-func (e *env) closeExtraTabs() {
-	ctx, cancel := context.WithTimeout(context.Background(), scaled(10*time.Second))
-	defer cancel()
-	var pages []string
-	for _, i := range e.m.Targets() {
-		if i.Type == "page" {
-			pages = append(pages, string(i.TargetID))
-		}
-	}
-	for _, id := range pages[min(1, len(pages)):] {
-		_ = e.b.Conn().Browser().Call(ctx, "Target.closeTarget", map[string]any{"targetId": id}, nil)
-	}
-}
-
-// handle serves fn for pattern on host. A pattern can be registered again
-// (a browser serves many tests); the latest handler wins.
+// handle serves fn for pattern on host. A pattern can be registered again;
+// the latest handler wins.
 func (e *env) handle(host, pattern string, fn http.HandlerFunc) {
 	key := host + " " + pattern
 	e.hmu.Lock()
@@ -250,15 +149,6 @@ func mustFail(t *testing.T, r *action.Result, code action.Code) *action.Error {
 		t.Errorf("%s: %s has no hint", r.Tool, code)
 	}
 	return r.Error
-}
-
-func hasNotice(r *action.Result, typ string) bool {
-	for _, n := range r.Notices {
-		if n.Type == typ {
-			return true
-		}
-	}
-	return false
 }
 
 type logEntry map[string]any

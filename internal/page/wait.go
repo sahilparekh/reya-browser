@@ -315,3 +315,29 @@ func textMatcher(field, pat string) (func(string) bool, error) {
 	}
 	return func(s string) bool { return strings.Contains(s, pat) }, nil
 }
+
+// ObserveOptions are the parameters of Observe. Common.Observe picks diff
+// (the default: what changed since the last observation the agent saw) or
+// full; MaxTokens bounds it. Settle and TimeoutMS are not used.
+type ObserveOptions struct {
+	Common
+}
+
+// Observe returns the page as it is now, without acting on it or waiting
+// for it: a diff against the last observation, or a full snapshot after a
+// navigation (or when asked). While a JavaScript dialog is open it returns
+// no snapshot, with a notice, since the page cannot be read until the
+// dialog is answered.
+func (p *Page) Observe(ctx context.Context, o ObserveOptions) *action.Result {
+	c := o.Common
+	c.Settle = "none"
+	if strings.EqualFold(c.Observe, "none") {
+		c.Observe = "diff"
+	}
+	return p.job(ctx, "observe", c, func(ctx context.Context, r *action.Result) error {
+		if open, msg := p.dialogOpen(); open {
+			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+clip(msg, 120), nil)
+		}
+		return nil
+	})
+}

@@ -9,6 +9,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
+	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/targets"
@@ -18,6 +19,8 @@ import (
 // TestCaptureInBrowser captures the fixture pages in real Chrome and
 // checks what the snapshot shows and hides.
 func TestCaptureInBrowser(t *testing.T) {
+	chrometest.Require(t)
+	browserslot.Acquire(t) // at most a few browsers at once across packages
 	site := testsite.Start(t)
 	b := chrometest.Launch(t, chrometest.Options(t, site))
 	m := targets.New(b.Conn(), targets.Options{})

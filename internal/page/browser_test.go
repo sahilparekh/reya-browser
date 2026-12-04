@@ -20,9 +20,9 @@ type browserCase struct {
 }
 
 // runCases runs cases against one real Chrome, each in its own tab. The
-// groups below run in parallel (as many at once as the browser pool
-// allows), each with a browser of its own while it runs, so one group's tab
-// activation never steals focus from another's.
+// groups below run in parallel (as many at once as the browser slots
+// allow), each with a browser of its own, so one group's tab activation
+// never steals focus from another's.
 func runCases(t *testing.T, cases []browserCase) {
 	t.Parallel()
 	e := newEnv(t)

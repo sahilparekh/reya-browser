@@ -116,12 +116,11 @@ func (d *Plain) releaseButton(ctx context.Context, s *cdp.Session, b Button) {
 	rctx, cancel := releaseCtx(ctx)
 	defer cancel()
 	buttons := st.buttons &^ buttonBit(b)
-	if d.mouse(rctx, s, cdpinput.DispatchMouseEventParams{
+	d.setState(s, func(ps *pointerState) { ps.buttons = buttons })
+	_ = d.mouse(rctx, s, cdpinput.DispatchMouseEventParams{
 		Type: cdpinput.DispatchMouseEventTypeMouseReleased, X: st.at.X, Y: st.at.Y, Button: mouseButton(b),
 		Buttons: buttons, ClickCount: 1,
-	}) == nil {
-		d.setState(s, func(ps *pointerState) { ps.buttons = buttons })
-	}
+	})
 }
 
 // Move implements Driver.
@@ -182,14 +181,14 @@ func (d *Plain) Up(ctx context.Context, s *cdp.Session, at Point, b Button, mods
 		return err
 	}
 	buttons := d.state(s).buttons &^ buttonBit(b)
-	if err := d.mouse(ctx, s, cdpinput.DispatchMouseEventParams{
+	// Recorded before it is sent: a release in flight when the caller gives
+	// up (a dialog the release opened holds the call) still reaches the
+	// page, and must not be sent again.
+	d.setState(s, func(ps *pointerState) { ps.at, ps.buttons = at, buttons })
+	return d.mouse(ctx, s, cdpinput.DispatchMouseEventParams{
 		Type: cdpinput.DispatchMouseEventTypeMouseReleased, X: at.X, Y: at.Y, Modifiers: int64(mods), Button: mouseButton(b),
 		Buttons: buttons, ClickCount: int64(count),
-	}); err != nil {
-		return err
-	}
-	d.setState(s, func(ps *pointerState) { ps.at, ps.buttons = at, buttons })
-	return nil
+	})
 }
 
 // Click implements Driver. A double click is press/release with click
@@ -289,13 +288,11 @@ func (d *Plain) Key(ctx context.Context, s *cdp.Session, c Chord, kind KeyKind) 
 		if err := tm.Before(ctx, Step{Kind: st}); err != nil {
 			return err
 		}
+		// Recorded before it is sent: a press or release that is in flight
+		// when the caller gives up may still reach the page.
 		if isDown {
-			// Recorded before it is sent: a press that is in flight when
-			// the caller gives up may still reach the page.
 			down = append(down, ch)
-		}
-		_, err := cdproto.Call(ctx, s, cdpinput.DispatchKeyEvent, d.keyParams(ch, isDown))
-		if !isDown && err == nil {
+		} else {
 			for i := len(down) - 1; i >= 0; i-- {
 				if down[i].Key.Code == ch.Key.Code {
 					down = append(down[:i], down[i+1:]...)
@@ -303,6 +300,7 @@ func (d *Plain) Key(ctx context.Context, s *cdp.Session, c Chord, kind KeyKind) 
 				}
 			}
 		}
+		_, err := cdproto.Call(ctx, s, cdpinput.DispatchKeyEvent, d.keyParams(ch, isDown))
 		return err
 	}
 	defer func() {
