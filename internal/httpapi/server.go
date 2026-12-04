@@ -334,7 +334,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	idle := s.idle
 	servers := append([]*http.Server(nil), s.servers...)
 	s.mu.Unlock()
+	// Streams end first, with the stopping reason, and are given a moment to write it before
+	// requests are cancelled and clients ended below.
 	s.stopStreams()
+	s.waitStreams(ctx, streamEndGrace)
 
 	var err error
 	select {
@@ -408,6 +411,23 @@ func (s *Server) Busy() bool {
 	busy := s.calls > 0 || s.nstreams > 0
 	s.mu.Unlock()
 	return busy || s.clients.count() > 0
+}
+
+// streamEndGrace bounds how long Shutdown waits for open streams to send their end event.
+const streamEndGrace = 2 * time.Second
+
+// waitStreams waits until no event stream is open, for at most d or until ctx ends.
+func (s *Server) waitStreams(ctx context.Context, d time.Duration) {
+	deadline := time.Now().Add(d)
+	for {
+		s.mu.Lock()
+		n := s.nstreams
+		s.mu.Unlock()
+		if n == 0 || time.Now().After(deadline) || ctx.Err() != nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func (s *Server) isDraining() bool {

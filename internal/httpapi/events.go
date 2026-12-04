@@ -181,6 +181,16 @@ func (st *sseStream) sendNamed(name string, v any) bool {
 	return st.send("event: " + name + "\ndata: " + string(b) + "\n\n")
 }
 
+// unlessStopping is reason, or the stopping reason when the service is stopping. Shutdown ends
+// the streams before it ends clients and requests, so a stream that sees both has been stopped
+// by the service; which signal its select picks first must not change what the client reads.
+func (st *sseStream) unlessStopping(reason string) string {
+	if st.s.streams.Err() != nil {
+		return endStopping
+	}
+	return reason
+}
+
 func (st *sseStream) end(reason string) {
 	st.sendNamed("end", map[string]string{"reason": reason})
 }
@@ -281,9 +291,12 @@ func (st *sseStream) follow(sub events.Subscription, cursor *uint64, ping *time.
 			st.end(endStopping)
 			return false
 		case <-c.ctx.Done():
-			st.end(endClient)
+			st.end(st.unlessStopping(endClient))
 			return false
 		case <-st.r.Context().Done():
+			if s.streams.Err() != nil {
+				st.end(endStopping)
+			}
 			return false
 		}
 	}
