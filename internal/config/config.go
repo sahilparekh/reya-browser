@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -30,18 +31,91 @@ type Config struct {
 	Webhooks  Webhooks  `toml:"webhooks"`
 }
 
-// Server configures the local API listener.
+// Server configures the local API listener of the background service (`reya-browser daemon`).
 type Server struct {
 	// Port is the TCP port on Bind; 0 picks a free port.
 	Port int `toml:"port"`
-	// Bind is the TCP listen address. Anything but loopback requires an API token.
+	// Bind is the TCP listen address. Anything but loopback is refused unless allow_remote is
+	// true and both tokens are set explicitly (see allow_remote).
 	Bind string `toml:"bind"`
-	// AllowedHosts are extra Host header values accepted besides loopback names.
+	// AllowRemote lets the service listen on a non-loopback bind address. The API drives a
+	// browser that holds your sign-ins, so anyone who reaches it with the agent token can act as
+	// you: turn it on only behind a network you trust, with api_token (or api_token_file) and
+	// operator_token (or operator_token_file) set explicitly; the configuration is refused
+	// otherwise. Without it a non-loopback bind is refused.
+	AllowRemote bool `toml:"allow_remote"`
+	// Socket is the path of the API's Unix socket; empty means rb.sock in the private run
+	// directory. Its file mode (0600, in a 0700 directory) is what guards it, so a request on
+	// it may carry any Host; it still needs a token.
+	Socket string `toml:"socket"`
+	// AllowedHosts are extra Host header values accepted besides loopback names on TCP.
 	AllowedHosts []string `toml:"allowed_hosts"`
+	// AllowedOrigins are the browser origins (scheme://host[:port]) whose requests are served.
+	// Requests that carry any other Origin are refused; empty serves programs only.
+	AllowedOrigins []string `toml:"allowed_origins"`
 	// IdleExit stops the service after this long without sessions or clients; 0 never stops.
 	IdleExit Duration `toml:"idle_exit"`
-	// APIToken overrides the generated API token. It is never printed.
+	// APIToken is the agent token: it authorises tool calls. Empty means the token in
+	// api_token_file. It is never printed.
 	APIToken Secret `toml:"api_token" env:"REYA_BROWSER_API_TOKEN"`
+	// APITokenFile holds the agent token (one line, mode 0600); empty means api-token in the
+	// private data directory, generated on first start.
+	APITokenFile string `toml:"api_token_file"`
+	// OperatorToken authorises the operator routes (handing secrets over, forced closes,
+	// stopping the service); agents never get it. Empty means the token in operator_token_file.
+	// It is never printed.
+	OperatorToken Secret `toml:"operator_token" env:"REYA_BROWSER_OPERATOR_TOKEN"`
+	// OperatorTokenFile holds the operator token (one line, mode 0600); empty means
+	// operator-token in the private data directory, generated on first start.
+	OperatorTokenFile string `toml:"operator_token_file"`
+}
+
+// MinTokenLen is the shortest API token the service accepts.
+const MinTokenLen = 16
+
+// maxSocketPath is the longest Unix socket path every supported system takes.
+const maxSocketPath = 103
+
+// remoteProblem is the rule for listening beyond this machine, in one place for Validate and
+// CheckListen: a non-loopback bind needs allow_remote and both tokens set explicitly, each by
+// value or by file. It returns what is missing, or "".
+func (s Server) remoteProblem() string {
+	if isLoopback(s.Bind) {
+		return ""
+	}
+	agent := s.APIToken.Reveal() != "" || s.APITokenFile != ""
+	operator := s.OperatorToken.Reveal() != "" || s.OperatorTokenFile != ""
+	switch {
+	case !s.AllowRemote:
+		return fmt.Sprintf("%q is reachable from other machines; the service listens there only with server.allow_remote = true", s.Bind)
+	case !agent || !operator:
+		return fmt.Sprintf("%q is reachable from other machines; set server.api_token (or api_token_file) and server.operator_token (or operator_token_file) explicitly first", s.Bind)
+	}
+	return ""
+}
+
+// CheckListen applies the rules the service checks before it listens: the remote-bind rule
+// (also part of Validate), and token values that are long enough and differ.
+func (s Server) CheckListen() error {
+	var errs []error
+	bad := func(key, format string, args ...any) {
+		errs = append(errs, &ValueError{Key: key, Problem: fmt.Sprintf(format, args...)})
+	}
+	if p := s.remoteProblem(); p != "" {
+		bad("server.bind", "%s", p)
+	}
+	for _, t := range []struct {
+		key string
+		v   Secret
+	}{{"server.api_token", s.APIToken}, {"server.operator_token", s.OperatorToken}} {
+		if v := t.v.Reveal(); v != "" && len(v) < MinTokenLen {
+			bad(t.key, "is shorter than %d characters", MinTokenLen)
+		}
+	}
+	if a := s.APIToken.Reveal(); a != "" && a == s.OperatorToken.Reveal() {
+		bad("server.operator_token", "must differ from server.api_token")
+	}
+	return errors.Join(errs...)
 }
 
 // Sessions configures browser sessions.
@@ -205,7 +279,7 @@ const MaxObservationTokens = 20000
 // Default returns the built-in defaults. Paths that depend on the data directory use d.
 func Default(d Dirs) Config {
 	return Config{
-		Server: Server{Port: 9333, Bind: "127.0.0.1", AllowedHosts: []string{}},
+		Server: Server{Port: 9333, Bind: "127.0.0.1", AllowedHosts: []string{}, AllowedOrigins: []string{}},
 		Sessions: Sessions{
 			Max:         4,
 			IdleTimeout: Duration(30 * time.Minute),
@@ -250,8 +324,41 @@ func (c *Config) Validate() error {
 	}
 	if err := checkBind(c.Server.Bind); err != nil {
 		bad("server.bind", "%v", err)
-	} else if !isLoopback(c.Server.Bind) && c.Server.APIToken.Reveal() == "" {
-		bad("server.bind", "%q is reachable from other machines; set server.api_token (or REYA_BROWSER_API_TOKEN) first", c.Server.Bind)
+	} else {
+		// "[::1]" and "::1" are one address; listeners take it without brackets.
+		if ip := net.ParseIP(strings.Trim(c.Server.Bind, "[]")); ip != nil {
+			c.Server.Bind = ip.String()
+		}
+		if p := c.Server.remoteProblem(); p != "" {
+			bad("server.bind", "%s", p)
+		}
+	}
+	if p := c.Server.Socket; p != "" {
+		if !filepath.IsAbs(p) {
+			bad("server.socket", "%q must be an absolute path", clipValue(p, 120))
+		} else if len(p) > maxSocketPath {
+			bad("server.socket", "%q is longer than the %d bytes a Unix socket path may have", clipValue(p, 120), maxSocketPath)
+		}
+	}
+	for _, f := range []struct{ key, v string }{
+		{"server.api_token_file", c.Server.APITokenFile}, {"server.operator_token_file", c.Server.OperatorTokenFile}} {
+		if f.v != "" && !filepath.IsAbs(f.v) {
+			bad(f.key, "%q must be an absolute path", clipValue(f.v, 120))
+		}
+	}
+	if c.Server.APIToken != "" && c.Server.APITokenFile != "" {
+		bad("server.api_token_file", "set either server.api_token or server.api_token_file, not both")
+	}
+	if c.Server.OperatorToken != "" && c.Server.OperatorTokenFile != "" {
+		bad("server.operator_token_file", "set either server.operator_token or server.operator_token_file, not both")
+	}
+	if a, o := c.Server.APITokenFile, c.Server.OperatorTokenFile; a != "" && o != "" && sameFile(a, o) {
+		bad("server.operator_token_file", "must not be the agent token's file")
+	}
+	for _, o := range c.Server.AllowedOrigins {
+		if err := checkOrigin(o); err != nil {
+			bad("server.allowed_origins", "%v", err)
+		}
 	}
 	if c.Sessions.Max < 1 {
 		bad("sessions.max", "%d must be at least 1", c.Sessions.Max)
@@ -420,6 +527,50 @@ func checkBind(bind string) error {
 	}
 	return nil
 }
+
+// sameFile reports whether two paths name one file: the same cleaned path, the same path once
+// symbolic links are resolved, or the same file on disk.
+func sameFile(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA == nil && errB == nil && ra == rb {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
+}
+
+// checkOrigin accepts a browser origin: http or https, a host, an optional port, nothing else.
+func checkOrigin(o string) error {
+	scheme, rest, ok := strings.Cut(o, "://")
+	if !ok || (scheme != "http" && scheme != "https") {
+		return fmt.Errorf("%q must start with http:// or https://", clipValue(o, 120))
+	}
+	if rest == "" || strings.ContainsAny(rest, "/?#@ \t") {
+		return fmt.Errorf("%q must be scheme://host[:port], without a path", clipValue(o, 120))
+	}
+	host := rest
+	if h, p, err := net.SplitHostPort(rest); err == nil {
+		n, perr := strconv.Atoi(p)
+		if perr != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%q has an invalid port", clipValue(o, 120))
+		}
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "*" || (net.ParseIP(host) == nil && !hostnamePattern.MatchString(host)) {
+		return fmt.Errorf("%q is not a single origin", clipValue(o, 120))
+	}
+	return nil
+}
+
+// IsLoopback reports whether a bind address only listens on this machine.
+func IsLoopback(bind string) bool { return isLoopback(bind) }
 
 // isLoopback reports whether bind only listens on this machine.
 func isLoopback(bind string) bool {

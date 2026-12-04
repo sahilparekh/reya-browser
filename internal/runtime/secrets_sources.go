@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/session"
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
 
@@ -91,18 +92,24 @@ type hostEntry struct {
 }
 
 // HostSecrets is the in-memory store of host-supplied secrets. Every secret belongs to one
-// session: set for it by name ([HostSecrets.Set], the operator channel), or granted to an agent
-// connection ([HostSecrets.Grant], the start-up hand-over) and attached to each session that
+// session: set for it by session id ([HostSecrets.Set], the operator channel), or granted to an
+// agent connection ([HostSecrets.Grant], the start-up hand-over) and attached to each session that
 // connection holds when it uses it. Secrets feed the same placeholder resolution (scope and
 // frame-chain checks) and masking as the vault, and every use is audited by name.
+//
+// Secrets are kept by session id, not by name: a name is free again once its session closes,
+// and a hand-over meant for the old session must never reach a new one that takes the name.
+// Lookups by name go through the live session that has the name now.
 //
 // Values that are replaced or forgotten stay in the mask table, in memory, until the process
 // ends: a page, a log or another tab may still show them. They can no longer be typed.
 type HostSecrets struct {
 	mu        sync.RWMutex
-	bySession map[string]map[string]*hostEntry
+	bySession map[string]map[string]*hostEntry // session id -> secrets
 	byOwner   map[string]map[string]*hostEntry
-	attached  map[string]map[string]bool // session -> owners whose grants it received
+	attached  map[string]map[string]bool // session id -> owners whose grants it received
+	names     map[string]string          // live session id -> its name
+	ids       map[string]string          // lower-cased name -> the live session id that has it
 	retired   []vault.MaskEntry
 	table     atomic.Pointer[vault.MaskTable]
 
@@ -113,7 +120,7 @@ type HostSecrets struct {
 
 func newHostSecrets(audit func(vault.AuditEntry) error, log *slog.Logger) *HostSecrets {
 	h := &HostSecrets{bySession: map[string]map[string]*hostEntry{}, byOwner: map[string]map[string]*hostEntry{},
-		attached: map[string]map[string]bool{}, audit: audit, log: log}
+		attached: map[string]map[string]bool{}, names: map[string]string{}, ids: map[string]string{}, audit: audit, log: log}
 	h.table.Store(vault.NewMaskTable(nil))
 	return h
 }
@@ -194,10 +201,27 @@ func compileHost(list []HostSecret) (map[string]*hostEntry, error) {
 	return entries, nil
 }
 
-// Set replaces the host secrets of one session, by session name (the operator channel).
-func (h *HostSecrets) Set(session string, list []HostSecret) error {
-	if session == "" || session == "*" {
-		return errors.New("secrets: a session name is required")
+// Open records a live session: from now on its secrets can be set by its id and are found by its
+// name. The runtime calls it as soon as the session is listed (while it starts), and
+// [HostSecrets.Forget] once it is gone.
+func (h *HostSecrets) Open(id, name string) {
+	if id == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.names[id] = name
+	if name != "" {
+		h.ids[strings.ToLower(name)] = id
+	}
+}
+
+// Set replaces the host secrets of one live session, by session id (the operator channel). A
+// session that has closed (or an unknown id) is refused with SESSION_NOT_FOUND, so a hand-over
+// that races a close never outlives the session it was meant for.
+func (h *HostSecrets) Set(id string, list []HostSecret) error {
+	if id == "" || id == "*" {
+		return errors.New("secrets: a session id is required")
 	}
 	entries, err := compileHost(list)
 	if err != nil {
@@ -205,11 +229,16 @@ func (h *HostSecrets) Set(session string, list []HostSecret) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.retireLocked(h.bySession[session])
+	if _, live := h.names[id]; !live {
+		wipeEntries(entries)
+		return action.New(session.CodeNotFound, "secrets: no open session has this id",
+			"List the sessions and hand the secrets over to one that is open.")
+	}
+	h.retireLocked(h.bySession[id])
 	if len(entries) == 0 {
-		delete(h.bySession, session)
+		delete(h.bySession, id)
 	} else {
-		h.bySession[session] = entries
+		h.bySession[id] = entries
 	}
 	h.rebuildLocked()
 	return nil
@@ -250,32 +279,35 @@ func (h *HostSecrets) Revoke(owner string) {
 	}
 }
 
-// Attach gives a session the secrets granted to owner, the agent that holds its lease. Names the
-// session already has keep their value.
-func (h *HostSecrets) Attach(owner, session string) {
-	if owner == "" || session == "" {
+// Attach gives a live session (by id) the secrets granted to owner, the agent that holds its
+// lease. Names the session already has keep their value.
+func (h *HostSecrets) Attach(owner, id string) {
+	if owner == "" || id == "" {
 		return
 	}
 	h.mu.RLock()
-	g, done := h.byOwner[owner], h.attached[session][owner]
+	g, done := h.byOwner[owner], h.attached[id][owner]
 	h.mu.RUnlock()
 	if len(g) == 0 || done {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	g = h.byOwner[owner]
-	if h.attached[session] == nil {
-		h.attached[session] = map[string]bool{}
-	}
-	if h.attached[session][owner] {
+	if _, live := h.names[id]; !live {
 		return
 	}
-	h.attached[session][owner] = true
-	m := h.bySession[session]
+	g = h.byOwner[owner]
+	if h.attached[id] == nil {
+		h.attached[id] = map[string]bool{}
+	}
+	if h.attached[id][owner] {
+		return
+	}
+	h.attached[id][owner] = true
+	m := h.bySession[id]
 	if m == nil {
 		m = map[string]*hostEntry{}
-		h.bySession[session] = m
+		h.bySession[id] = m
 	}
 	for n, e := range g {
 		if m[n] == nil {
@@ -285,19 +317,36 @@ func (h *HostSecrets) Attach(owner, session string) {
 	}
 }
 
-// Forget drops the host secrets of a session; it is called when the session closes.
-func (h *HostSecrets) Forget(session string) {
-	if session == "" {
+// Forget drops the host secrets of a session, by id, and the session's claim on its name; it is
+// called when the session closes. A later Set for the id is refused.
+func (h *HostSecrets) Forget(id string) {
+	if id == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.attached, session)
-	if old := h.bySession[session]; old != nil {
+	if name, ok := h.names[id]; ok {
+		// A new session may already have the name; only this session's claim goes.
+		if k := strings.ToLower(name); h.ids[k] == id {
+			delete(h.ids, k)
+		}
+		delete(h.names, id)
+	}
+	delete(h.attached, id)
+	if old := h.bySession[id]; old != nil {
 		h.retireLocked(old)
-		delete(h.bySession, session)
+		delete(h.bySession, id)
 		h.rebuildLocked()
 	}
+}
+
+// resolveLocked turns a session reference into the live session id: an id as it is, a name
+// through the session that has it now. h.mu is held.
+func (h *HostSecrets) resolveLocked(ref string) string {
+	if _, ok := h.names[ref]; ok {
+		return ref
+	}
+	return h.ids[strings.ToLower(ref)]
 }
 
 // Close wipes every value, retired ones included.
@@ -358,7 +407,7 @@ func (h *HostSecrets) rebuildLocked() {
 	h.table.Store(vault.NewMaskTable(es))
 }
 
-// entry returns a session's entry for name.
+// entry returns a live session's entry for name; session is its id or name.
 func (h *HostSecrets) entry(session, name string) *hostEntry {
 	n, err := vault.NormalizeName(name)
 	if err != nil {
@@ -366,7 +415,11 @@ func (h *HostSecrets) entry(session, name string) *hostEntry {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.bySession[session][n]
+	id := h.resolveLocked(session)
+	if id == "" {
+		return nil
+	}
+	return h.bySession[id][n]
 }
 
 func (h *HostSecrets) Knows(session, name string) bool { return h.entry(session, name) != nil }
@@ -514,10 +567,12 @@ func patternStrings(ps []vault.Pattern) []string {
 	return out
 }
 
+// List describes a live session's secrets; session is its id or name.
 func (h *HostSecrets) List(session string) []vault.Meta {
 	h.mu.RLock()
-	es := make([]*hostEntry, 0, len(h.bySession[session]))
-	for _, e := range h.bySession[session] {
+	m := h.bySession[h.resolveLocked(session)]
+	es := make([]*hostEntry, 0, len(m))
+	for _, e := range m {
 		es = append(es, e)
 	}
 	h.mu.RUnlock()

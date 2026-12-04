@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/session"
 	"github.com/reya-ai/reya-browser/internal/vault"
 )
 
@@ -18,7 +19,21 @@ func newHost(t *testing.T) (*HostSecrets, *[]vault.AuditEntry) {
 	var rows []vault.AuditEntry
 	h := newHostSecrets(func(e vault.AuditEntry) error { rows = append(rows, e); return nil }, slog.New(slog.DiscardHandler))
 	t.Cleanup(h.Close)
+	openTestSessions(h)
 	return h, &rows
+}
+
+// testSessions are the live sessions the tests' stores know, as the runtime registers them when
+// a session starts.
+var testSessions = []string{"work", "play", "other", "s"}
+
+// sid is the id of a test session. Secrets are set by id and looked up by name.
+func sid(name string) string { return "s_id_" + name }
+
+func openTestSessions(h *HostSecrets) {
+	for _, n := range testSessions {
+		h.Open(sid(n), n)
+	}
 }
 
 func use(session string, origins ...string) vault.Use {
@@ -39,7 +54,7 @@ func joined(segs []SecretSegment) string {
 
 func TestHostSecretsScope(t *testing.T) {
 	h, rows := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -87,7 +102,7 @@ func TestHostSecretsScope(t *testing.T) {
 
 func TestHostSecretsMaskAndForget(t *testing.T) {
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	out := h.MaskString("value " + hostValue + " and url-encoded " + strings.ReplaceAll(hostValue, "-", "%2D"))
@@ -97,7 +112,7 @@ func TestHostSecretsMaskAndForget(t *testing.T) {
 	if got := h.List("work"); len(got) != 1 || got[0].Name != "APP_PASS" || got[0].Kind != vault.KindPassword {
 		t.Errorf("list = %+v", got)
 	}
-	h.Forget("work")
+	h.Forget(sid("work"))
 	if h.Knows("work", "APP_PASS") {
 		t.Error("a forgotten secret is still known")
 	}
@@ -121,13 +136,13 @@ func TestHostSecretsGrantAndValidation(t *testing.T) {
 	if out := h.MaskString(hostValue); strings.Contains(out, hostValue) {
 		t.Error("a granted value is not masked from the start")
 	}
-	h.Attach("mcp:b", "other")
-	h.Attach("mcp:a", "work")
+	h.Attach("mcp:b", sid("other"))
+	h.Attach("mcp:a", sid("work"))
 	if !h.Knows("work", "API_KEY") || h.Knows("other", "API_KEY") {
 		t.Error("a grant must reach the sessions of its own agent only")
 	}
 	h.Revoke("mcp:a")
-	h.Forget("work")
+	h.Forget(sid("work"))
 	if h.Knows("work", "API_KEY") {
 		t.Error("a forgotten session keeps its secrets")
 	}
@@ -142,13 +157,13 @@ func TestHostSecretsGrantAndValidation(t *testing.T) {
 		{{Name: "PIN", Value: "739", Domains: []string{"app.test"}}},
 	}
 	for i, b := range bad {
-		if err := h.Set("s", b); err == nil {
+		if err := h.Set(sid("s"), b); err == nil {
 			t.Errorf("case %d accepted", i)
 		} else if strings.Contains(err.Error(), "value-") || strings.Contains(err.Error(), "739") {
 			t.Errorf("case %d: error shows a value", i)
 		}
 	}
-	if err := h.Set("s", []HostSecret{{Name: "ANY", Value: "value-1234", AnyDomain: true}}); err != nil {
+	if err := h.Set(sid("s"), []HostSecret{{Name: "ANY", Value: "value-1234", AnyDomain: true}}); err != nil {
 		t.Errorf("explicit any_domain refused: %v", err)
 	}
 	if _, err := ParseHostSecrets([]byte(`[{"name":"A","value":"v","domains":["a.test"],"extra":1}]`)); err == nil {
@@ -191,7 +206,7 @@ func TestLayeredShadowsVault(t *testing.T) {
 		}
 	}
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: domains}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: domains}}); err != nil {
 		t.Fatal(err)
 	}
 	l := &layered{host: h, vault: &vaultSource{v: v}}
@@ -252,7 +267,7 @@ func TestMaskClipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "HPASS", Value: hostValue, Domains: domains}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "HPASS", Value: hostValue, Domains: domains}}); err != nil {
 		t.Fatal(err)
 	}
 	for name, m := range map[string]textMasker{"host": h, "vault": &vaultSource{v: v}, "both": &layered{host: h, vault: &vaultSource{v: v}}} {
@@ -273,5 +288,50 @@ func TestMaskClipped(t *testing.T) {
 		if got := s.MaskClipped("plain… text"); got != "plain… text" {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// A session name is free again once its session closes. Secrets handed over for the old session
+// never reach a new one with the same name, whichever order the close and the new start come in,
+// and a late hand-over for the closed session is refused.
+func TestHostSecretsFollowTheSessionNotTheName(t *testing.T) {
+	h, _ := newHost(t)
+	list := []HostSecret{{Name: "APP_PASS", Value: hostValue, Domains: []string{"app.test"}}}
+	h.Open("s_old001", "reused")
+	if err := h.Set("s_old001", list); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Knows("reused", "APP_PASS") || !h.Knows("REUSED", "APP_PASS") || !h.Knows("s_old001", "APP_PASS") {
+		t.Fatal("a live session's secrets are not found by name or id")
+	}
+	// The new session starts before the old one's close is processed.
+	h.Open("s_new001", "reused")
+	if h.Knows("reused", "APP_PASS") {
+		t.Error("a new session inherited the secrets of the old one with its name")
+	}
+	h.Forget("s_old001")
+	if err := h.Set("s_old001", list); action.CodeOf(err) != session.CodeNotFound {
+		t.Errorf("a hand-over for a closed session: %v", err)
+	}
+	if h.Knows("reused", "APP_PASS") || h.Knows("s_old001", "APP_PASS") {
+		t.Error("a closed session's secrets are still found")
+	}
+	// The old close did not take the name from the new session.
+	if err := h.Set("s_new001", list); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Knows("reused", "APP_PASS") {
+		t.Error("the new session lost its name when the old one closed")
+	}
+	if err := h.Set("s_never01", list); action.CodeOf(err) != session.CodeNotFound {
+		t.Errorf("a hand-over for an unknown session: %v", err)
+	}
+	h.Attach("mcp:a", "s_old001")
+	if err := h.Grant("mcp:a", list); err != nil {
+		t.Fatal(err)
+	}
+	h.Attach("mcp:a", "s_old001")
+	if h.Knows("s_old001", "APP_PASS") {
+		t.Error("a grant was attached to a closed session")
 	}
 }

@@ -36,6 +36,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "mcp":
 		return runMCP(args[1:], os.Stdin, stdout, stderr)
+	case "daemon":
+		return runDaemon(args[1:], stdout, stderr)
+	case "start":
+		return runStart(args[1:], stdout, stderr)
+	case "stop":
+		return runStop(args[1:], stdout, stderr)
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
 	case "paths":
 		d, err := config.ResolveDirs()
 		if err != nil {
@@ -71,6 +79,10 @@ Usage:
 
 Commands:
   mcp       serve the browser tools over MCP on stdin/stdout
+  start     start the background service (HTTP API on a Unix socket and loopback TCP)
+  stop      stop the background service, closing its sessions (--force kills it)
+  status    show whether the background service runs, where it listens, its sessions
+  daemon    run the background service in the foreground
   version   print version information
   paths     print data, config, cache, run and log directories
   secret add NAME --domains SITE   store a secret in the vault (prompts for the value)

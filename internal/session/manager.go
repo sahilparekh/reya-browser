@@ -80,6 +80,11 @@ type Options struct {
 	Restart supervisor.RestartPolicy
 	// Supervise adjusts the supervisor options of every session (health checks, hooks).
 	Supervise func(*supervisor.Options)
+	// OnRegister runs when a session is registered, before any caller can find it (it is
+	// listed from then on, while it starts); OnUnregister runs once it is no longer listed.
+	// OnRegister runs under the manager's lock and must not call back into the manager.
+	OnRegister   func(id, name string)
+	OnUnregister func(id string)
 
 	// Defaults fill in what a create leaves open (engine, headless, viewport).
 	Defaults Config
@@ -501,6 +506,37 @@ func (m *Manager) Get(ctx context.Context, c Caller, ref string) (Info, []Notice
 	return s.Info(), append(notices, n...), nil
 }
 
+// CanRead reports whether the caller may read a session now and describes it, without any of
+// Get's side effects: it takes no notices, waits for no start, and neither renews nor takes a
+// lease. Readers that keep delivering a session's data, such as event streams, ask it again
+// before each delivery so a lease taken later under private reads still stops them. An empty ref
+// is refused: a stream names its session.
+func (m *Manager) CanRead(c Caller, ref string) (Info, error) {
+	if err := c.validate(); err != nil {
+		return Info{}, err
+	}
+	if ref == "" {
+		return Info{}, notFoundErr(ref)
+	}
+	s := m.lookup(ref)
+	if s == nil {
+		return Info{}, notFoundErr(ref)
+	}
+	now := m.now()
+	s.mu.Lock()
+	var err error
+	if l := s.lease; l != nil && l.Owner != c.Owner && m.o.PrivateReads {
+		if alive, how := liveness(l, now, s.pausedLocked(), m.pidAlive); alive {
+			err = leasedError(s.label(), l, how, now.Sub(s.lastUsed), s.urlLocked(), false)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return Info{}, err
+	}
+	return s.Info(), nil
+}
+
 // hiddenOwner stands for a lease owner that private reads hide.
 const hiddenOwner = "another owner"
 
@@ -763,6 +799,9 @@ func (m *Manager) claim(s *Session, c Caller, now time.Time) (victim *Session, e
 	s.setLeaseLocked(newLease(c, s.leaseTTL(), now))
 	m.byID[s.id] = s
 	m.byName[nameKey(s.name)] = s
+	if m.o.OnRegister != nil {
+		m.o.OnRegister(s.id, s.name)
+	}
 	return victim, nil
 }
 
@@ -897,13 +936,17 @@ func (m *Manager) abandon(s *Session) {
 
 func (m *Manager) unregister(s *Session) {
 	m.mu.Lock()
-	if m.byID[s.id] == s {
+	was := m.byID[s.id] == s
+	if was {
 		delete(m.byID, s.id)
 	}
 	if k := nameKey(s.name); m.byName[k] == s {
 		delete(m.byName, k)
 	}
 	m.mu.Unlock()
+	if was && m.o.OnUnregister != nil {
+		m.o.OnUnregister(s.id)
+	}
 	m.nmu.Lock()
 	for owner, id := range m.lastUsed {
 		if id == s.id {

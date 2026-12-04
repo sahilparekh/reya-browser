@@ -226,7 +226,7 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 		return nil, err
 	}
 	args := append(slices.Clone(flags.Args), o.EngineArgs...)
-	env := append(os.Environ(), o.Env...)
+	env := append(InheritedEnv(os.Environ()), o.Env...)
 	if err := checkDisplay(host.GOOS, o.Headless, env); err != nil {
 		return nil, err
 	}

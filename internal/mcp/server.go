@@ -89,9 +89,9 @@ type Options struct {
 
 // Server serves MCP connections.
 type Server struct {
-	o       Options
-	enabled map[string]bool
-	conns   atomic.Uint64
+	o     Options
+	calls *Dispatcher
+	conns atomic.Uint64
 }
 
 // New returns a server. It fails if the tool filter names an unknown tool.
@@ -114,11 +114,11 @@ func New(o Options) (*Server, error) {
 	if o.Name == "" {
 		o.Name = "reya-browser"
 	}
-	enabled, err := CheckTools(o.Registry, o.Tools, o.Prefix)
+	calls, err := NewDispatcher(o.Registry, o.Tools, o.Prefix, o.WithCaller)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{o: o, enabled: enabled}, nil
+	return &Server{o: o, calls: calls}, nil
 }
 
 // CheckTools checks a tool filter ("all", empty, or a comma-separated list of names) and a name
@@ -476,14 +476,9 @@ func (c *conn) initialize(ctx context.Context, m message) {
 
 // toolList is the tools/list result.
 func (s *Server) toolList() []tools.MCPTool {
-	all := s.o.Registry.MCPTools()
-	out := make([]tools.MCPTool, 0, len(all))
-	for _, t := range all {
-		if s.enabled != nil && !s.enabled[t.Name] {
-			continue
-		}
-		t.Name = s.o.Prefix + t.Name
-		out = append(out, t)
+	out := s.calls.Tools()
+	for i := range out {
+		out[i].Name = s.o.Prefix + out[i].Name
 	}
 	return out
 }
@@ -547,34 +542,24 @@ func (c *conn) call(ctx context.Context, m message) {
 // run invokes one tool.
 func (c *conn) run(ctx context.Context, caller session.Caller, name string, args json.RawMessage, token json.RawMessage) callResult {
 	s := c.s
-	tool := strings.TrimPrefix(name, s.o.Prefix)
 	var r *tools.Result
-	switch {
-	case s.o.Prefix != "" && !strings.HasPrefix(name, s.o.Prefix):
+	if s.o.Prefix != "" && !strings.HasPrefix(name, s.o.Prefix) {
 		r = tools.ErrorResult(action.New(tools.CodeUnknownTool, fmt.Sprintf("no tool named %q", name),
 			"tool names start with "+s.o.Prefix))
-	case s.enabled != nil && !s.enabled[tool]:
-		if _, ok := s.o.Registry.Lookup(tool); ok {
-			r = tools.ErrorResult(action.New(tools.CodeToolDisabled, tool+" is turned off in this server",
-				"ask the user to enable it in the mcp.tools setting"))
-		}
-	}
-	if r == nil {
-		if len(bytes.TrimSpace(args)) == 0 || string(bytes.TrimSpace(args)) == "null" {
-			args = json.RawMessage("{}")
-		}
-		call := &tools.Call{Tool: tool, Args: args, Owner: caller.Owner}
+	} else {
+		var progress func(progress, total float64, message string)
 		if len(token) > 0 && string(token) != "null" {
-			call.Progress = c.progress(token)
+			progress = c.progress(token)
 		}
-		if s.o.WithCaller != nil {
-			ctx = s.o.WithCaller(ctx, caller)
-		}
-		r = s.o.Registry.Invoke(ctx, call)
+		r = s.calls.Dispatch(ctx, caller, strings.TrimPrefix(name, s.o.Prefix), args, progress)
 	}
 	out := callResult{Content: []content{{Type: "text", Text: s.o.Render(r)}}, IsError: r.IsError()}
 	if s.o.Structured {
-		out.StructuredContent = json.RawMessage(s.o.RenderJSON(r))
+		// The pre-rendered text is already the text content; repeating it in the structured
+		// copy would make a client that passes both to the model pay for it twice.
+		sc := *r
+		sc.Text = ""
+		out.StructuredContent = json.RawMessage(s.o.RenderJSON(&sc))
 	}
 	return out
 }

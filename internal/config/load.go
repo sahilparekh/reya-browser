@@ -184,7 +184,7 @@ func Load(opts Options) (*Loaded, error) {
 		for _, k := range set {
 			l.origins[k] = Origin{Source: SourceFile, Name: path}
 		}
-		if slices.Contains(set, "server.api_token") {
+		if slices.Contains(set, "server.api_token") || slices.Contains(set, "server.operator_token") {
 			if w := loosePermissions(path); w != "" {
 				l.Warnings = append(l.Warnings, w)
 			}
@@ -477,7 +477,7 @@ func tomlType(v any) string {
 	}
 }
 
-// loosePermissions warns when a config file holding the API token can be read by other users.
+// loosePermissions warns when a config file holding an API token can be read by other users.
 func loosePermissions(path string) string {
 	if goos() == "windows" {
 		return ""
@@ -486,7 +486,7 @@ func loosePermissions(path string) string {
 	if err != nil || fi.Mode().Perm()&0o044 == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s holds server.api_token but is readable by other users (mode %04o); run: chmod 600 %s",
+	return fmt.Sprintf("%s holds an API token (server.api_token or server.operator_token) but is readable by other users (mode %04o); run: chmod 600 %s",
 		path, fi.Mode().Perm(), path)
 }
 

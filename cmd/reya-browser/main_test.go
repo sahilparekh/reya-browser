@@ -30,6 +30,15 @@ func TestRun(t *testing.T) {
 		{[]string{"mcp", "--tool-prefix", "a.b"}, 1, "tool_prefix"},
 		{[]string{"screenshot"}, 1, "NOT_IMPLEMENTED"},
 		{[]string{"snapshot", "--headless", "--headed"}, 2, "contradict"},
+		{[]string{"help"}, 0, "start     start the background service"},
+		{[]string{"daemon", "--help"}, 0, "Run the background service in the foreground"},
+		{[]string{"daemon", "extra"}, 2, "unexpected argument"},
+		{[]string{"start", "--help"}, 0, "Token values are never printed"},
+		{[]string{"start", "--bogus"}, 2, "not defined"},
+		{[]string{"stop", "--help"}, 0, "--force"},
+		{[]string{"stop", "extra"}, 2, "unexpected argument"},
+		{[]string{"status", "--help"}, 0, "3 not running"},
+		{[]string{"status", "extra"}, 2, "unexpected argument"},
 	}
 	for _, c := range cases {
 		var out, errb bytes.Buffer

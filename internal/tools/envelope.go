@@ -30,8 +30,9 @@ type Result struct {
 	// Data is tool-specific structured output.
 	Data any `json:"data,omitempty"`
 	// Text, when set, replaces Data in the text rendering with a compact pre-rendered form
-	// (for example one line per network request).
-	Text string `json:"-"`
+	// (for example one line per network request). Some tools (read, network, console, events)
+	// return their content only here, so the JSON envelope carries it too.
+	Text string `json:"text,omitempty"`
 	// Artifacts are files the call produced (downloads, HAR, screenshots, exports).
 	Artifacts []Artifact `json:"artifacts,omitempty"`
 	// Image is inline image content for transports that can show it (MCP ImageContent).

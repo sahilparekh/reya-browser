@@ -167,16 +167,27 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		Resolve:       resolve,
 		Launch:        o.Launch,
 		Supervise:     s.supervise,
-		Defaults:      session.Config{Engine: s.cfg.Sessions.Engine, Headless: &headless},
-		Max:           s.cfg.Sessions.Max,
-		IdleTimeout:   idle,
-		EvictAfter:    s.cfg.Sessions.EvictAfter.Std(),
-		LeaseTTL:      s.cfg.Sessions.LeaseTTL.Std(),
-		ReapInterval:  o.ReapInterval,
-		PrivateReads:  s.cfg.Sessions.PrivateReads,
-		AgentForce:    s.cfg.Sessions.AgentForce,
-		Restart:       o.Restart,
-		Logger:        log,
+		// A session is listed while it starts; the operator may hand its secrets over then.
+		OnRegister: func(id, name string) {
+			if s.host != nil {
+				s.host.Open(id, name)
+			}
+		},
+		OnUnregister: func(id string) {
+			if s.host != nil {
+				s.host.Forget(id)
+			}
+		},
+		Defaults:     session.Config{Engine: s.cfg.Sessions.Engine, Headless: &headless},
+		Max:          s.cfg.Sessions.Max,
+		IdleTimeout:  idle,
+		EvictAfter:   s.cfg.Sessions.EvictAfter.Std(),
+		LeaseTTL:     s.cfg.Sessions.LeaseTTL.Std(),
+		ReapInterval: o.ReapInterval,
+		PrivateReads: s.cfg.Sessions.PrivateReads,
+		AgentForce:   s.cfg.Sessions.AgentForce,
+		Restart:      o.Restart,
+		Logger:       log,
 	}
 	s.mgr, err = session.New(so)
 	if err != nil {
@@ -485,7 +496,7 @@ func (s *Service) Use(ctx context.Context, c session.Caller, ref string, access 
 		// Secrets handed over for this connection reach the sessions it holds.
 		if s.host != nil {
 			if info := ss.Info(); info.Lease != nil && info.Lease.Owner == c.Owner {
-				s.host.Attach(c.Owner, ss.Name())
+				s.host.Attach(c.Owner, ss.ID())
 			}
 		}
 		if fn == nil {
@@ -552,7 +563,7 @@ func (s *Service) supervise(o *supervisor.Options) {
 		}
 		s.mu.Unlock()
 		if s.host != nil {
-			s.host.Forget(ss.Name())
+			s.host.Forget(ss.ID())
 		}
 		s.bus.CloseSession(ss.ID())
 	}()

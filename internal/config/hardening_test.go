@@ -29,9 +29,9 @@ func TestSecret(t *testing.T) {
 	}
 }
 
-// TestBindValidation covers server.bind syntax and the API token requirement.
+// TestBindValidation covers server.bind syntax and the remote-bind requirements.
 //
-// Server.bind: IP or hostname, no port or scheme; non-loopback needs a token.
+// Server.bind: IP or hostname, no port or scheme; non-loopback needs allow_remote and both tokens.
 func TestBindValidation(t *testing.T) {
 	ok := []string{"127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost", "LOCALHOST"}
 	for _, b := range ok {
@@ -39,17 +39,23 @@ func TestBindValidation(t *testing.T) {
 			t.Errorf("%q: %v", b, err)
 		}
 	}
-	withToken := map[string]string{"REYA_BROWSER_SERVER_BIND": "0.0.0.0", "REYA_BROWSER_API_TOKEN": "t"}
+	// A non-loopback bind needs allow_remote and both tokens, by value or by file.
+	withToken := map[string]string{"REYA_BROWSER_SERVER_BIND": "0.0.0.0", "REYA_BROWSER_API_TOKEN": "t",
+		"REYA_BROWSER_OPERATOR_TOKEN": "o", "REYA_BROWSER_SERVER_ALLOW_REMOTE": "true"}
 	if _, err := rload(t, "", withToken); err != nil {
-		t.Errorf("non-loopback with token: %v", err)
+		t.Errorf("non-loopback with allow_remote and tokens: %v", err)
 	}
 	withToken["REYA_BROWSER_SERVER_BIND"] = "box.example.internal"
 	if _, err := rload(t, "", withToken); err != nil {
-		t.Errorf("hostname with token: %v", err)
+		t.Errorf("hostname with allow_remote and tokens: %v", err)
+	}
+	delete(withToken, "REYA_BROWSER_OPERATOR_TOKEN")
+	if _, err := rload(t, "", withToken); err == nil || !strings.Contains(err.Error(), "operator_token") {
+		t.Errorf("non-loopback without the operator token: %v", err)
 	}
 	cases := map[string]string{
-		"0.0.0.0":        "set server.api_token",
-		"10.0.0.5":       "set server.api_token",
+		"0.0.0.0":        "allow_remote",
+		"10.0.0.5":       "allow_remote",
 		"127.0.0.1:9333": "port",
 		"http://x":       "not a URL",
 		"a b":            "not an IP address or hostname",

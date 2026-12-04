@@ -376,6 +376,49 @@ func TestPrivateReads(t *testing.T) {
 	}
 }
 
+// CanRead applies the private-reads rule like Get but leaves notices and leases alone, so a
+// stream can ask it before every event.
+func TestCanReadHasNoSideEffects(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, func(o *Options) { o.PrivateReads = true })
+	a, _ := caller("mcp:a")
+	b, _ := caller("mcp:b")
+	s := h.create(t, a, Config{Name: "gh"})
+	h.m.notify(a.Owner, Notice{Type: "test.pending", Text: "kept"})
+	s.mu.Lock()
+	expires := s.lease.ExpiresAt
+	s.mu.Unlock()
+	// Time moves on, so a renewal would move the expiry.
+	h.clock.Advance(time.Second)
+
+	if _, err := h.m.CanRead(b, "gh"); err == nil {
+		t.Fatal("another caller may read a leased session under private reads")
+	} else {
+		wantCode(t, err, CodeLeased)
+	}
+	info, err := h.m.CanRead(a, s.ID())
+	if err != nil || info.Name != "gh" {
+		t.Fatalf("owner: %+v %v", info, err)
+	}
+	if _, err := h.m.CanRead(a, "nope"); err == nil {
+		t.Fatal("unknown session read")
+	} else {
+		wantCode(t, err, CodeNotFound)
+	}
+	if _, err := h.m.CanRead(a, ""); err == nil {
+		t.Fatal("an empty reference fell back to the current session")
+	}
+	s.mu.Lock()
+	renewed := !s.lease.ExpiresAt.Equal(expires)
+	s.mu.Unlock()
+	if renewed {
+		t.Error("CanRead renewed the owner's lease")
+	}
+	if !hasNotice(h.m.TakeNotices(a.Owner), "test.pending", "kept") {
+		t.Error("CanRead consumed the owner's notices")
+	}
+}
+
 // deadConn reports itself closed but never fires Done, so the lease is still in place when
 // the next caller arrives.
 type deadConn struct{}
@@ -844,5 +887,48 @@ func TestDownloadDirectory(t *testing.T) {
 	for _, d := range []string{outside, link, filepath.Join(h.o.DownloadsRoot, "missing"), h.o.DownloadsRoot} {
 		_, _, err := h.m.Create(ctxT(t), a, Config{DownloadDir: d})
 		wantCode(t, err, CodeConfigInvalid)
+	}
+}
+
+// The registration hooks see a session from the moment it is listed to the moment it is not.
+func TestRegisterHooks(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	live := map[string]string{}
+	h := newHarness(t, func(o *Options) {
+		o.OnRegister = func(id, name string) {
+			mu.Lock()
+			live[id] = name
+			mu.Unlock()
+		}
+		o.OnUnregister = func(id string) {
+			mu.Lock()
+			delete(live, id)
+			mu.Unlock()
+		}
+	})
+	a, _ := caller("mcp:a")
+	s := h.create(t, a, Config{Name: "gh"})
+	mu.Lock()
+	listedAtRegister := live[s.ID()] == "gh"
+	mu.Unlock()
+	if !listedAtRegister {
+		t.Fatalf("not registered: %v", live)
+	}
+	if _, _, err := h.m.Close(ctxT(t), a, "gh", false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		n := len(live)
+		mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a closed session was not unregistered")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

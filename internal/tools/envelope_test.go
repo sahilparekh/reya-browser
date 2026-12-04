@@ -151,9 +151,10 @@ func TestRenderJSON(t *testing.T) {
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	ok := Render(&Result{OK: true, Changed: true, Cursor: 7, Text: "hidden", Image: &Image{MIME: "image/png"},
+	// The pre-rendered text is the only content of some tools, so it is kept; the image is not.
+	ok := Render(&Result{OK: true, Changed: true, Cursor: 7, Text: "read text", Image: &Image{MIME: "image/png"},
 		Snapshot: &Snapshot{Kind: "full", Refs: 1, Text: "@e1 link"}}, ModeJSON)
-	want = `{"ok":true,"changed":true,"cursor":7,"snapshot":{"kind":"full","refs":1,"text":"@e1 link","truncated":false}}`
+	want = `{"ok":true,"changed":true,"cursor":7,"snapshot":{"kind":"full","refs":1,"text":"@e1 link","truncated":false},"text":"read text"}`
 	if ok != want {
 		t.Errorf("got  %s\nwant %s", ok, want)
 	}

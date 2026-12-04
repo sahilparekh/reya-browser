@@ -32,7 +32,7 @@ func TestReviewLayeredMaskLeaksHostAroundVault(t *testing.T) {
 	putVault(t, v, "CORE", "Core-Value-7781", []string{"app.test"}, nil)
 	h, _ := newHost(t)
 	const hostVal = "hostPrefix-Core-Value-7781-hostSuffix"
-	if err := h.Set("work", []HostSecret{{Name: "API_TOKEN", Value: hostVal, Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "API_TOKEN", Value: hostVal, Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	l := &layered{host: h, vault: &vaultSource{v: v}}
@@ -50,7 +50,7 @@ func TestReviewHostOriginRuleDiffersFromVault(t *testing.T) {
 	v := scratchVault(t)
 	putVault(t, v, "PW", "Vault-Value-55123", domains, nil)
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "PW", Value: "Host-Value-88231", Domains: domains}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "PW", Value: "Host-Value-88231", Domains: domains}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -67,16 +67,16 @@ func TestReviewHostOriginRuleDiffersFromVault(t *testing.T) {
 // vault keeps retired values masked for a while for this reason.
 func TestReviewHostValueUnmaskedAfterForgetOrReplace(t *testing.T) {
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "PW", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "PW", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Set("work", []HostSecret{{Name: "PW", Value: "Rotated-Value-0001", Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "PW", Value: "Rotated-Value-0001", Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if out := h.MaskString("echo " + hostValue); strings.Contains(out, hostValue) {
 		t.Errorf("the replaced value is no longer masked: %q", out)
 	}
-	h.Forget("work")
+	h.Forget(sid("work"))
 	if out := h.MaskString("echo Rotated-Value-0001"); strings.Contains(out, "Rotated-Value-0001") {
 		t.Errorf("the forgotten value is no longer masked: %q", out)
 	}
@@ -86,7 +86,7 @@ func TestReviewHostValueUnmaskedAfterForgetOrReplace(t *testing.T) {
 // the vault at least warns.
 func TestReviewHostShortValueAcceptedUnmasked(t *testing.T) {
 	h, _ := newHost(t)
-	err := h.Set("work", []HostSecret{{Name: "PIN", Value: "739", Domains: []string{"app.test"}}})
+	err := h.Set(sid("work"), []HostSecret{{Name: "PIN", Value: "739", Domains: []string{"app.test"}}})
 	if err == nil && h.MaskString("pin is 739") == "pin is 739" {
 		t.Error("a 3-character host secret was accepted, and it is never masked")
 	}
@@ -105,7 +105,7 @@ func TestReviewHostAndVaultOriginsAgree(t *testing.T) {
 		putVault(t, v, name, "Vault-"+name+"-value-1", sc[0], sc[1])
 		hs = append(hs, hostScope(name, sc))
 	}
-	if err := h.Set("work", hs); err != nil {
+	if err := h.Set(sid("work"), hs); err != nil {
 		t.Fatal(err)
 	}
 	chains := [][]string{
@@ -168,7 +168,7 @@ func TestReviewMixedRefusalReturnsNothing(t *testing.T) {
 	v := scratchVault(t)
 	putVault(t, v, "VPASS", "Vault-Pass-112233", []string{"evil.test"}, nil)
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "HUSER", Value: "Host-User-445566", Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "HUSER", Value: "Host-User-445566", Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	l := &layered{host: h, vault: &vaultSource{v: v}}
@@ -187,7 +187,7 @@ func TestReviewMixedRefusalReturnsNothing(t *testing.T) {
 // A host secret of one session is neither usable, listed, described nor known in another.
 func TestReviewHostSecretsStayInTheirSession(t *testing.T) {
 	h, _ := newHost(t)
-	if err := h.Set("work", []HostSecret{{Name: "PW", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
+	if err := h.Set(sid("work"), []HostSecret{{Name: "PW", Value: hostValue, Domains: []string{"app.test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if h.Knows("play", "PW") || len(h.List("play")) != 0 {
@@ -214,6 +214,7 @@ func FuzzReviewHostVsVaultOrigins(f *testing.F) {
 	}
 	v := scratchVaultTB(f)
 	h := newHostSecrets(nil, slog.New(slog.DiscardHandler))
+	openTestSessions(h)
 	f.Cleanup(h.Close)
 	scopes := reviewScopes()
 	var hs []HostSecret
@@ -221,7 +222,7 @@ func FuzzReviewHostVsVaultOrigins(f *testing.F) {
 		putVault(f, v, name, "Vault-"+name+"-value-1", sc[0], sc[1])
 		hs = append(hs, hostScope(name, sc))
 	}
-	if err := h.Set("work", hs); err != nil {
+	if err := h.Set(sid("work"), hs); err != nil {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, chain string) {
