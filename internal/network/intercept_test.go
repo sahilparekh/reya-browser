@@ -139,8 +139,14 @@ func TestMockTimesAndCORS(t *testing.T) {
 	if a.Method != "Fetch.fulfillRequest" || pf["responseCode"].(float64) != 204 {
 		t.Fatalf("preflight %s %v", a.Method, pf)
 	}
-	// The preflight used the rule's only hit; wait for patterns to shrink, then add the real test.
-	g.waitUntil("rule exhausted", func() bool { return len(g.router.Rules()) == 0 })
+	// The preflight used the rule's only hit; wait for the browser's patterns to shrink (the rule
+	// list empties at once, the browser is told asynchronously), then add the real test.
+	if err := g.fake.WaitCount(g.ctx, "Fetch.disable", 1); err != nil {
+		t.Fatalf("patterns not shrunk after the preflight: %v", g.fake.Methods())
+	}
+	if len(g.router.Rules()) != 0 {
+		t.Fatalf("exhausted rule kept: %v", g.router.Rules())
+	}
 
 	_, err = g.router.AddRule(g.ctx, RuleSpec{URL: "**/api/flags", Types: []string{"fetch"}, Do: DoMock, Times: 1,
 		Mock: &Mock{JSON: json.RawMessage(`{ "beta" : true }`), AllowOrigin: "*"}})

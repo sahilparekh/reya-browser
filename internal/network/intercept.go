@@ -228,8 +228,11 @@ type routerTarget struct {
 	tab    string
 	remove []func()
 	// Guarded by Router.push.
-	enabled bool // Fetch is enabled
-	blockOn bool // a blocked-URL list was sent
+	enabled bool           // Fetch is enabled
+	synced  bool           // pats and auth are what the browser last accepted
+	pats    []fetchPattern // the patterns last sent with Fetch.enable
+	auth    bool           // handleAuthRequests was last sent
+	blockOn bool           // a blocked-URL list was sent
 }
 
 // RouterStats count interception.
@@ -636,14 +639,21 @@ func (r *Router) pushTarget(ctx context.Context, rt *routerTarget) error {
 	if pats == nil {
 		pats = []fetchPattern{}
 	}
+	// Pushes are serialised by r.push and each one sends the state current
+	// when it runs, so the browser always ends on the latest union; one that
+	// would resend what the browser already has is skipped.
+	if rt.enabled && rt.synced && rt.auth == auth && slices.Equal(rt.pats, pats) {
+		return nil
+	}
 	params := map[string]any{"patterns": pats}
 	if auth {
 		params["handleAuthRequests"] = true
 	}
+	rt.synced = false // unknown until the browser accepts the new list
 	if err := rt.t.Call(ctx, mFetchEnable, params, nil); err != nil {
 		return err
 	}
-	rt.enabled = true
+	rt.enabled, rt.synced, rt.pats, rt.auth = true, true, pats, auth
 	return nil
 }
 
@@ -968,11 +978,13 @@ func (r *Router) handlePaused(p *Paused) {
 	}
 	cctx, ccancel := context.WithTimeout(context.Background(), closeCallTimeout)
 	defer ccancel()
-	if err := p.t.Call(cctx, mFetchContinueRequest, map[string]any{"requestId": p.RequestID}, nil); err != nil {
-		r.log.Debug("network: continuing a paused request failed", "err", err)
-		return
-	}
+	// Counted before the answer is sent, so whoever sees the answer sees the
+	// count too.
 	r.count(func(s *RouterStats) { s.Continued++ })
+	if err := p.t.Call(cctx, mFetchContinueRequest, map[string]any{"requestId": p.RequestID}, nil); err != nil {
+		r.count(func(s *RouterStats) { s.Continued-- })
+		r.log.Debug("network: continuing a paused request failed", "err", err)
+	}
 }
 
 // route runs the handlers, then the rules, until one answers.
@@ -1117,7 +1129,9 @@ func (r *Router) count(fn func(*RouterStats)) {
 	r.mu.Unlock()
 }
 
-// apply runs one rule. It returns true when the request was answered.
+// apply runs one rule. It returns true when the request was answered. Each
+// outcome is counted before its answer is sent, so whoever sees the answer
+// sees the count too.
 func (r *Router) apply(ctx context.Context, ru *rule, p *Paused) bool {
 	r.note(p, ru)
 	var err error
@@ -1135,21 +1149,21 @@ func (r *Router) apply(ctx context.Context, ru *rule, p *Paused) bool {
 		r.count(func(s *RouterStats) { s.Delayed++ })
 		return false
 	case DoBlock:
-		err = p.Fail(ctx, "BlockedByClient")
 		r.count(func(s *RouterStats) { s.Blocked++ })
+		err = p.Fail(ctx, "BlockedByClient")
 	case DoMock, DoModify:
 		if f := r.cfg.BeforeChange; f != nil && !f(ctx, Change{Tab: p.Tab, TargetID: p.t.TargetID(), URL: p.URL, ResourceType: p.ResourceType,
 			Stage: p.Stage, Rule: ru.id, Do: ru.spec.Do}) {
-			err = p.Fail(ctx, "BlockedByClient")
 			r.count(func(s *RouterStats) { s.Blocked++ })
+			err = p.Fail(ctx, "BlockedByClient")
 			break
 		}
 		if ru.spec.Do == DoMock {
-			err = r.fulfillMock(ctx, ru, p)
 			r.count(func(s *RouterStats) { s.Mocked++ })
+			err = r.fulfillMock(ctx, ru, p)
 		} else {
-			err = r.modify(ctx, ru, p)
 			r.count(func(s *RouterStats) { s.Modified++ })
+			err = r.modify(ctx, ru, p)
 		}
 	}
 	if err != nil {
