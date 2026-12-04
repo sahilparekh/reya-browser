@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frame dialog</title></head>
+<body>
+<p id="out"></p>
+<iframe id="ad" src="https://evil.test/tabs-review/confirm.html" width="300" height="80" title="frame"></iframe>
+<script>
+window.addEventListener('message', (e) => {
+  if (e.origin === 'https://evil.test') document.getElementById('out').textContent = 'frame:' + e.data;
+});
+</script>
+</body>
+</html>

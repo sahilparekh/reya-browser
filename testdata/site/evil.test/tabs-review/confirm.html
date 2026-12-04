@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frame confirm</title></head>
+<body>
+<script>
+window.addEventListener('load', () => {
+  setTimeout(() => { const r = confirm('Frame asks'); parent.postMessage(r ? 'yes' : 'no', '*'); }, 0);
+});
+</script>
+</body>
+</html>

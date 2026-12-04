@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Example App</title></head>
+<body>
+<h1>Example App</h1>
+<p id="status">Signed out</p>
+<button id="signin">Sign in with IdP</button>
+<a id="blank" href="/tabs/page.html?from=blank" target="_blank" rel="noopener">Open in a new tab</a>
+<iframe id="ad" src="https://evil.test/tabs/ad.html" width="300" height="80" title="ad"></iframe>
+<script>
+const params = new URLSearchParams(location.search);
+const mode = params.get('mode') || '';
+let back = 'https://app.test/tabs/callback.html';
+if (mode === 'opener-nav') back += '?nav=1';
+let authorize = 'https://idp.test/tabs/authorize.html?client_id=app&state=s1&redirect_uri=' + encodeURIComponent(back);
+if (params.get('auto')) authorize += '&auto=1';
+if (mode === 'nested') authorize += '&nested=1';
+document.getElementById('signin').addEventListener('click', () => {
+  if (mode === 'two') {
+    window.open('/tabs/page.html?n=1', 'one', 'width=400,height=400');
+    window.open('/tabs/page.html?n=2', 'two', 'width=400,height=400');
+    return;
+  }
+  window.open(authorize, 'idp', 'width=480,height=640');
+});
+window.addEventListener('message', (e) => {
+  if (e.origin !== 'https://app.test' || !e.data || !e.data.code) return;
+  document.getElementById('status').textContent = 'Signed in as ' + e.data.email;
+});
+</script>
+</body>
+</html>

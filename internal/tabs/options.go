@@ -1,0 +1,176 @@
+package tabs
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/reya-ai/reya-browser/internal/worlds"
+)
+
+// Timing defaults.
+const (
+	DefaultSettleWindow  = 150 * time.Millisecond
+	DefaultPopupLoadWait = 5 * time.Second
+	DefaultReturnWait    = 3 * time.Second
+	DefaultGestureWindow = 1500 * time.Millisecond
+	DefaultBlockedAfter  = 2 * time.Second
+	DefaultAskTimeout    = 120 * time.Second
+	DefaultChooserTTL    = 120 * time.Second
+	DefaultChooserWait   = 3 * time.Second
+)
+
+// Dialog answers in a DialogPolicy.
+const (
+	PolicyAccept  = "accept"
+	PolicyDismiss = "dismiss"
+	PolicyAsk     = "ask"
+)
+
+// DialogPolicy says what happens to each kind of JavaScript dialog. Empty
+// fields take the defaults: alert and beforeunload are accepted, confirm and
+// prompt wait for the agent.
+type DialogPolicy struct {
+	Alert        string
+	Confirm      string
+	Prompt       string
+	BeforeUnload string
+	// AskTimeout is how long a dialog waits for the agent before it is
+	// dismissed. Zero means DefaultAskTimeout.
+	AskTimeout time.Duration
+}
+
+func (p DialogPolicy) forType(typ string) string {
+	pick := func(v, def string) string {
+		switch v {
+		case PolicyAccept, PolicyDismiss, PolicyAsk:
+			return v
+		}
+		return def
+	}
+	switch typ {
+	case "alert":
+		return pick(p.Alert, PolicyAccept)
+	case "confirm":
+		return pick(p.Confirm, PolicyAsk)
+	case "prompt":
+		return pick(p.Prompt, PolicyAsk)
+	case "beforeunload":
+		return pick(p.BeforeUnload, PolicyAccept)
+	}
+	return PolicyAsk
+}
+
+func (p DialogPolicy) askTimeout() time.Duration {
+	if p.AskTimeout <= 0 {
+		return DefaultAskTimeout
+	}
+	return p.AskTimeout
+}
+
+// FedCMOptions configures the browser's federated sign-in dialogs.
+type FedCMOptions struct {
+	// Disabled leaves the FedCm domain off: sign-in dialogs then cannot be
+	// seen or answered.
+	Disabled bool
+	// AutoSelect chooses an account without asking, for one site and one
+	// identity provider. Each key is the site's origin and the provider's
+	// host, separated by a space ("https://app.example idp.example"); the
+	// value is the account's email or account id, which must be an account
+	// of that provider. A person sets it, never an agent. Keys without a
+	// site are ignored.
+	AutoSelect map[string]string
+	// NoRejectionDelay makes a dismissed dialog reject the page's promise at
+	// once (tests only; production keeps the privacy delay).
+	NoRejectionDelay bool
+	// ResetCooldown clears the browser's embargo after earlier dismissals,
+	// once, when the first tab is prepared (for persistent profiles).
+	ResetCooldown bool
+}
+
+// TextResolver expands placeholders such as <secret>NAME</secret> in text
+// an agent typed into a prompt dialog. frames are the origins of the
+// dialog's frame and of every frame above it, innermost first (the last is
+// the tab's page); a secret should be refused unless every one of them may
+// receive it. An error refuses the answer; it should carry an action.Error
+// code.
+type TextResolver func(ctx context.Context, frames []string, text string) (string, error)
+
+// Options configures a Tracker.
+type Options struct {
+	// Session labels published events.
+	Session string
+	// Bus, if set, receives every event as it happens.
+	Bus events.Bus
+	// Worlds runs our page scripts in isolated worlds. Needed for uploads
+	// by selector and for the default click that opens a file chooser.
+	Worlds *worlds.Registry
+	// NoFollow starts with popup follow mode off.
+	NoFollow bool
+	// SettleWindow is how long Settle waits for a popup after an action.
+	SettleWindow time.Duration
+	// PopupLoadWait bounds how long Settle waits for a popup's first page.
+	PopupLoadWait time.Duration
+	// ReturnWait bounds how long, after a followed popup closed, the opener
+	// may take to finish the navigation the popup caused.
+	ReturnWait time.Duration
+	// GestureWindow: a tab with no opener created this soon after an
+	// agent action is taken to be opened by it; several tabs from one
+	// opener within it count as one burst.
+	GestureWindow time.Duration
+	// BlockedAfter: a window.open with no new tab after this long is
+	// reported as blocked.
+	BlockedAfter time.Duration
+	// ChooserWait bounds how long an upload through a styled control waits
+	// for the file chooser its click opens.
+	ChooserWait time.Duration
+	// Dialogs is the JavaScript dialog policy.
+	Dialogs DialogPolicy
+	// FedCM configures sign-in dialogs.
+	FedCM FedCMOptions
+	// Uploads is the upload path policy. Its DownloadDir defaults to
+	// DownloadDir below.
+	Uploads UploadPolicy
+	// DownloadDir is the session's own download directory. Empty turns
+	// download handling off (the browser's own behavior stays).
+	DownloadDir string
+	// ResolveText expands placeholders in prompt answers. Nil refuses text
+	// that contains a placeholder.
+	ResolveText TextResolver
+	// Mask, if set, is applied to page text in notices (dialog messages,
+	// prompt input).
+	Mask func(string) string
+	// Logger receives diagnostics. Nil discards them.
+	Logger *slog.Logger
+}
+
+func (o *Options) defaults() {
+	if o.SettleWindow <= 0 {
+		o.SettleWindow = DefaultSettleWindow
+	}
+	if o.PopupLoadWait <= 0 {
+		o.PopupLoadWait = DefaultPopupLoadWait
+	}
+	if o.ReturnWait <= 0 {
+		o.ReturnWait = DefaultReturnWait
+	}
+	if o.GestureWindow <= 0 {
+		o.GestureWindow = DefaultGestureWindow
+	}
+	if o.BlockedAfter <= 0 {
+		o.BlockedAfter = DefaultBlockedAfter
+	}
+	if o.ChooserWait <= 0 {
+		o.ChooserWait = DefaultChooserWait
+	}
+	if o.Uploads.DownloadDir == "" {
+		o.Uploads.DownloadDir = o.DownloadDir
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Mask == nil {
+		o.Mask = func(s string) string { return s }
+	}
+}

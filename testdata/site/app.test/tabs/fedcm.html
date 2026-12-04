@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Federated sign in</title></head>
+<body>
+<button id="signin">Sign in with IdP</button>
+<p id="status">Signed out</p>
+<script>
+document.getElementById('signin').addEventListener('click', async () => {
+  const status = document.getElementById('status');
+  status.textContent = 'waiting';
+  try {
+    const cred = await navigator.credentials.get({
+      identity: {providers: [{configURL: 'https://idp.test/tabs/fedcm/config.json', clientId: 'app-client', nonce: 'n1'}]},
+      mediation: new URLSearchParams(location.search).get('mediation') || 'required',
+    });
+    status.textContent = 'Signed in with ' + cred.token;
+  } catch (e) {
+    status.textContent = 'cancelled: ' + e.name;
+  }
+});
+</script>
+</body>
+</html>

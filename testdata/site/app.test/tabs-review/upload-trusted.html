@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Upload click</title></head>
+<body>
+<input type="file" id="hidden" style="display:none">
+<button id="styled">Select a file</button>
+<p id="out"></p>
+<script>
+const out = document.getElementById('out');
+document.getElementById('styled').addEventListener('click', (e) => {
+  out.dataset.trusted = String(e.isTrusted);
+  document.getElementById('hidden').click();
+});
+document.getElementById('hidden').addEventListener('change', (e) => {
+  out.textContent = 'trusted:' + out.dataset.trusted + ' file:' + [...e.target.files].map((f) => f.name).join(',');
+});
+</script>
+</body>
+</html>

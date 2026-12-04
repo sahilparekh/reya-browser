@@ -1,0 +1,459 @@
+package tabs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/chromedp/cdproto/browser"
+	cdproto "github.com/chromedp/cdproto/cdp"
+	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
+	"github.com/reya-ai/reya-browser/internal/action"
+)
+
+// Download states.
+const (
+	DownloadInProgress = "in_progress"
+	DownloadCompleted  = "completed"
+	DownloadCanceled   = "canceled"
+	DownloadFailed     = "failed"
+)
+
+// DefaultDownloadWait is how long WaitDownloads waits by default.
+const DefaultDownloadWait = 30 * time.Second
+
+// Download is one download of the session.
+type Download struct {
+	ID    string `json:"id"`
+	Tab   string `json:"tab,omitempty"`
+	URL   string `json:"url"`
+	Name  string `json:"name"`
+	Path  string `json:"path,omitempty"`
+	State string `json:"state"`
+	Bytes int64  `json:"bytes"`
+	Total int64  `json:"total,omitempty"`
+	// Source is "download" (the only source so far).
+	Source    string     `json:"source"`
+	StartedAt time.Time  `json:"started_at"`
+	DoneAt    *time.Time `json:"done_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+type dlRec struct {
+	Download
+	guid      string
+	suggested string
+	finishing bool
+	claimed   bool
+}
+
+type downloadState struct {
+	dir    string // resolved download directory; "" = off
+	recs   []*dlRec
+	byGUID map[string]*dlRec
+	seq    int
+}
+
+func (d *downloadState) init() { d.byGUID = map[string]*dlRec{} }
+
+// startDownloads creates the session's download folder and tells the
+// browser to save every download there under its guid, with events.
+func (t *Tracker) startDownloads(ctx context.Context) error {
+	if t.o.DownloadDir == "" {
+		return nil
+	}
+	dir, err := prepareDownloadDir(t.o.DownloadDir)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.dl.dir = dir
+	t.mu.Unlock()
+	return t.ApplyDownloadBehavior(ctx)
+}
+
+// prepareDownloadDir creates the session's download folder (mode 0700),
+// or checks an existing one: it must be a directory of this user, not a
+// link, and is set to 0700. It returns the folder's real path.
+func prepareDownloadDir(path string) (string, error) {
+	bad := func(why string) error {
+		return action.New(CodeDownloadDirInvalid, fmt.Sprintf("the download folder %s %s", path, why),
+			"Give the session a download folder of its own.")
+	}
+	fi, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return "", action.Wrap(err, CodeDownloadDirInvalid, "the download folder cannot be created: "+err.Error(), "Check the path and its permissions.")
+		}
+		if fi, err = os.Lstat(path); err != nil {
+			return "", bad("cannot be read")
+		}
+	case err != nil:
+		return "", bad("cannot be read")
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return "", bad("is a symbolic link")
+	}
+	if !fi.IsDir() {
+		return "", bad("is not a directory")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return "", bad("belongs to another user")
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := os.Chmod(path, 0o700); err != nil {
+			return "", bad("cannot be made private")
+		}
+	}
+	dir, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", bad("cannot be read")
+	}
+	return dir, nil
+}
+
+// ApplyDownloadBehavior (re)sends the download settings on the browser
+// session. The browser forgets them when the connection that set them
+// closes, so call it again after a reconnect.
+func (t *Tracker) ApplyDownloadBehavior(ctx context.Context) error {
+	t.mu.Lock()
+	dir := t.dl.dir
+	t.mu.Unlock()
+	if dir == "" {
+		return nil
+	}
+	yes := true
+	_, err := cdproto.Call(ctx, t.conn.Browser(), browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
+		Behavior: browser.SetDownloadBehaviorBehaviorAllowAndName, DownloadPath: dir, EventsEnabled: &yes,
+	})
+	return agentErr(err, CodeDownloadsOff, "setting up downloads failed", "Retry; the browser may be restarting.")
+}
+
+func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
+	p, ok := decode[browser.EventDownloadWillBegin](raw)
+	if !ok || p.GUID == "" {
+		return
+	}
+	t.mu.Lock()
+	if t.closed || t.dl.dir == "" || t.dl.byGUID[p.GUID] != nil {
+		t.mu.Unlock()
+		return
+	}
+	t.dl.seq++
+	tab := t.ownerTabLocked(p.FrameID)
+	name := SafeName(suggestedName(p.SuggestedFilename, p.URL))
+	r := &dlRec{Download: Download{ID: fmt.Sprintf("dl%d", t.dl.seq), Tab: tab, URL: p.URL, Name: name,
+		State: DownloadInProgress, Source: "download", StartedAt: time.Now()}, guid: p.GUID, suggested: name}
+	t.dl.recs = append(t.dl.recs, r)
+	t.dl.byGUID[p.GUID] = r
+	if rec := t.tabs[tab]; rec != nil {
+		rec.downloads = append(rec.downloads, r.ID)
+	}
+	t.notifyLocked()
+	t.mu.Unlock()
+	// Report a start only for downloads that take a while.
+	t.after(t.o.SettleWindow, "a download notice", func() {
+		t.mu.Lock()
+		running := r.State == DownloadInProgress && !r.finishing && !t.closed
+		id, nm, tb := r.ID, r.Name, r.Tab
+		t.mu.Unlock()
+		if running {
+			t.emit(Notice{Type: EventDownloadStarted, Tab: tb, Text: textDownloadStarted(id, nm, tb),
+				Data: map[string]any{"id": id, "name": nm, "url": p.URL}})
+		}
+	})
+}
+
+// suggestedName picks a name from the browser's suggestion or the URL.
+func suggestedName(suggested, u string) string {
+	if strings.TrimSpace(suggested) != "" {
+		return suggested
+	}
+	if p, err := url.Parse(u); err == nil {
+		if b := path.Base(p.Path); b != "/" && b != "." {
+			return b
+		}
+	}
+	return fallbackName
+}
+
+func (t *Tracker) onDownloadProgress(raw jsonv2.Value) {
+	p, ok := decode[browser.EventDownloadProgress](raw)
+	if !ok {
+		return
+	}
+	t.mu.Lock()
+	r := t.dl.byGUID[p.GUID]
+	if r == nil || t.closed || r.finishing || r.State != DownloadInProgress {
+		t.mu.Unlock()
+		return
+	}
+	r.Bytes, r.Total = int64(p.ReceivedBytes), int64(p.TotalBytes)
+	dir := t.dl.dir
+	switch p.State {
+	case browser.DownloadProgressStateCompleted:
+		r.finishing = t.goLocked(func() { t.finishDownload(r, dir, p.FilePath) })
+	case browser.DownloadProgressStateCanceled:
+		r.finishing = t.goLocked(func() { t.cancelDownload(r, dir) })
+	}
+	t.notifyLocked()
+	t.mu.Unlock()
+}
+
+// guidPath returns where the browser saved a download: its reported path
+// if that is a file directly inside dir, else dir/guid.
+func guidPath(dir, guid, reported string) (string, bool) {
+	if strings.ContainsAny(guid, `/\`) || guid == "" || guid == "." || guid == ".." {
+		return "", false
+	}
+	if reported != "" {
+		if real, err := filepath.EvalSymlinks(reported); err == nil && filepath.Dir(real) == dir {
+			return real, true
+		}
+	}
+	return filepath.Join(dir, guid), true
+}
+
+// finishDownload gives a completed download its final, safe name. Any
+// failure, a panic included, makes it a failed download.
+func (t *Tracker) finishDownload(r *dlRec, dir, reported string) {
+	var final string
+	var err error
+	defer func() {
+		if p := recover(); p != nil {
+			t.recoverInto(p, "saving a download")
+			t.endDownload(r, "", fmt.Errorf("internal error: %v", p))
+		}
+	}()
+	src, ok := guidPath(dir, r.guid, reported)
+	if !ok {
+		err = errors.New("the browser reported an unusable download id")
+	} else {
+		final, err = ClaimName(dir, r.suggested, src)
+	}
+	if err == nil {
+		// Downloads are data: never executable.
+		_ = os.Chmod(final, 0o600)
+	}
+	t.endDownload(r, final, err)
+}
+
+// endDownload records how a download ended and reports it.
+func (t *Tracker) endDownload(r *dlRec, final string, err error) {
+	now := time.Now()
+	t.mu.Lock()
+	if !r.finishing {
+		t.mu.Unlock()
+		return // already ended
+	}
+	r.finishing = false
+	r.DoneAt = &now
+	if err != nil {
+		r.State, r.Error = DownloadFailed, err.Error()
+	} else {
+		r.State, r.Path, r.Name = DownloadCompleted, final, filepath.Base(final)
+		if fi, serr := os.Stat(final); serr == nil {
+			r.Bytes = fi.Size()
+		}
+	}
+	d := r.Download
+	t.notifyLocked()
+	t.mu.Unlock()
+	if err != nil {
+		t.log.Warn("tabs: saving a download failed", "id", d.ID, "err", err)
+		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+err.Error()),
+			Data: downloadData(d)})
+		return
+	}
+	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d)})
+}
+
+// cancelDownload removes what a canceled download left behind.
+func (t *Tracker) cancelDownload(r *dlRec, dir string) {
+	if src, ok := guidPath(dir, r.guid, ""); ok {
+		for _, p := range []string{src, src + ".crdownload"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.log.Warn("tabs: removing a canceled download failed", "err", err)
+			}
+		}
+	}
+	now := time.Now()
+	t.mu.Lock()
+	r.finishing = false
+	r.State, r.DoneAt = DownloadCanceled, &now
+	d := r.Download
+	t.notifyLocked()
+	t.mu.Unlock()
+	t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "was canceled"), Data: downloadData(d)})
+}
+
+func downloadData(d Download) map[string]any {
+	m := map[string]any{"id": d.ID, "name": d.Name, "url": d.URL, "state": d.State, "bytes": d.Bytes}
+	if d.Path != "" {
+		m["path"] = d.Path
+	}
+	if d.Error != "" {
+		m["error"] = d.Error
+	}
+	return m
+}
+
+// Downloads lists the session's downloads, oldest first.
+func (t *Tracker) Downloads() []Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]Download, len(t.dl.recs))
+	for i, r := range t.dl.recs {
+		out[i] = r.Download
+	}
+	return out
+}
+
+// GetDownload returns one download.
+func (t *Tracker) GetDownload(id string) (Download, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.dlLocked(id)
+	if r == nil {
+		return Download{}, t.noDownload(id)
+	}
+	return r.Download, nil
+}
+
+func (t *Tracker) dlLocked(id string) *dlRec {
+	for _, r := range t.dl.recs {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+func (t *Tracker) noDownload(id string) error {
+	if t.dl.dir == "" {
+		return action.New(CodeDownloadsOff, "this session does not handle downloads", "Downloads need a session download folder.")
+	}
+	return action.New(CodeDownloadNotFound, fmt.Sprintf("no download %s", id), "downloads(action=list) shows them.")
+}
+
+func (r *dlRec) done() bool { return r.State != DownloadInProgress && !r.finishing }
+
+// WaitDownloads waits for downloads to finish. With an id it waits for that
+// one. Without, it returns every finished download the agent has not been
+// given by an earlier wait, at once if there are any (so a download that
+// finished before the call is not missed), else the next one to finish.
+func (t *Tracker) WaitDownloads(ctx context.Context, id string, timeout time.Duration) ([]Download, error) {
+	if timeout <= 0 {
+		timeout = DefaultDownloadWait
+	}
+	t.mu.Lock()
+	if t.dl.dir == "" {
+		t.mu.Unlock()
+		return nil, t.noDownload(id)
+	}
+	if id != "" && t.dlLocked(id) == nil {
+		err := t.noDownload(id)
+		t.mu.Unlock()
+		return nil, err
+	}
+	t.mu.Unlock()
+	var out []Download
+	ok := t.waitUntil(ctx, time.Now().Add(timeout), func() bool {
+		if t.closed {
+			return false
+		}
+		out = out[:0]
+		for _, r := range t.dl.recs {
+			if (id == "" || r.ID == id) && r.done() && (id != "" || !r.claimed) {
+				out = append(out, r.Download)
+			}
+		}
+		if len(out) == 0 {
+			return false
+		}
+		for _, r := range t.dl.recs {
+			if slices.ContainsFunc(out, func(d Download) bool { return d.ID == r.ID }) {
+				r.claimed = true
+			}
+		}
+		return true
+	})
+	if !ok {
+		if ctx.Err() != nil {
+			return nil, ctxErr(ctx, "waiting for downloads")
+		}
+		return nil, action.New(CodeDownloadTimeout, fmt.Sprintf("no download finished within %s", timeout),
+			"downloads(action=list) shows the downloads still running; wait again with a longer timeout.")
+	}
+	return slices.Clone(out), nil
+}
+
+// CancelDownload stops a running download; its partial file is removed.
+func (t *Tracker) CancelDownload(ctx context.Context, id string) error {
+	t.mu.Lock()
+	r := t.dlLocked(id)
+	if r == nil {
+		err := t.noDownload(id)
+		t.mu.Unlock()
+		return err
+	}
+	guid, running := r.guid, r.State == DownloadInProgress && !r.finishing
+	t.mu.Unlock()
+	if !running {
+		return nil
+	}
+	_, err := cdproto.Call(ctx, t.conn.Browser(), browser.CancelDownload, browser.CancelDownloadParams{GUID: guid})
+	return agentErr(err, CodeDownloadNotFound, "canceling "+id+" failed", "downloads(action=get) shows its state.")
+}
+
+// DownloadsRequest is a `downloads` tool call.
+type DownloadsRequest struct {
+	// Action is list (default), get, wait or cancel.
+	Action    string `json:"action,omitempty"`
+	ID        string `json:"id,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+// DownloadsResult is the answer to a `downloads` call.
+type DownloadsResult struct {
+	Downloads []Download `json:"downloads"`
+	Dir       string     `json:"dir,omitempty"`
+}
+
+// HandleDownloads runs a `downloads` tool call.
+func (t *Tracker) HandleDownloads(ctx context.Context, req DownloadsRequest) (DownloadsResult, error) {
+	t.mu.Lock()
+	dir := t.dl.dir
+	t.mu.Unlock()
+	switch req.Action {
+	case "", "list":
+		return DownloadsResult{Downloads: t.Downloads(), Dir: dir}, nil
+	case "get":
+		d, err := t.GetDownload(req.ID)
+		if err != nil {
+			return DownloadsResult{}, err
+		}
+		return DownloadsResult{Downloads: []Download{d}, Dir: dir}, nil
+	case "wait":
+		ds, err := t.WaitDownloads(ctx, req.ID, time.Duration(req.TimeoutMS)*time.Millisecond)
+		return DownloadsResult{Downloads: ds, Dir: dir}, err
+	case "cancel":
+		if err := t.CancelDownload(ctx, req.ID); err != nil {
+			return DownloadsResult{}, err
+		}
+		d, err := t.GetDownload(req.ID)
+		return DownloadsResult{Downloads: []Download{d}, Dir: dir}, err
+	}
+	return DownloadsResult{}, action.New(CodeInvalidArgs, fmt.Sprintf("unknown downloads action %q", req.Action),
+		"Use list, get, wait or cancel.")
+}

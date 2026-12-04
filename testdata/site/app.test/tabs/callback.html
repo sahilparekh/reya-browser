@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Signing in</title></head>
+<body>
+<p>Signing in…</p>
+<script>
+const p = new URLSearchParams(location.search);
+if (window.opener) {
+  if (p.get('nav')) {
+    window.opener.location = '/tabs/dashboard.html?code=' + encodeURIComponent(p.get('code') || '');
+  } else {
+    window.opener.postMessage({code: p.get('code'), email: p.get('email')}, 'https://app.test');
+  }
+}
+window.close();
+</script>
+</body>
+</html>

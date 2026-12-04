@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in to IdP</title></head>
+<body>
+<h1>IdP</h1>
+<p id="what">Example App wants to sign you in as ana@idp.test</p>
+<button id="allow">Allow</button>
+<script>
+const p = new URLSearchParams(location.search);
+function done() {
+  const back = p.get('redirect_uri');
+  location.href = back + (back.includes('?') ? '&' : '?') + 'code=c-ana&email=ana%40idp.test&state=' + encodeURIComponent(p.get('state'));
+}
+const allow = document.getElementById('allow');
+allow.onclick = done;
+if (p.get('nested')) {
+  allow.onclick = () => window.open('/tabs/second-step.html', 'step', 'width=300,height=300');
+  window.addEventListener('message', (e) => {
+    if (e.origin === 'https://idp.test' && e.data === 'step-ok') {
+      document.getElementById('what').textContent = 'Second step done';
+      allow.onclick = done;
+    }
+  });
+}
+if (p.get('auto')) done();
+</script>
+</body>
+</html>
