@@ -38,6 +38,7 @@ type recCall struct {
 	urlBefore   string
 	urlAfter    string
 	private     bool
+	pre         record.SessionRef // the call's session before it ran, if it named or held one
 	targets     []record.Target
 	before      []byte
 	after       []byte
@@ -111,6 +112,10 @@ func (a *Agent) recordCalls(tool string, h tools.Handler) tools.Handler {
 			return h(ctx, c)
 		}
 		rc := &recCall{tool: tool, start: time.Now()}
+		// The session the call is for, as it is before the call runs: a call that ends its
+		// session (a close) cannot be traced to it afterwards, once the session is gone and its
+		// recording closed.
+		rc.pre = a.sessionOfCall(c, &tools.Result{}, CallerOf(ctx, c).Owner)
 		res, err := h(context.WithValue(ctx, recKey{}, rc), c)
 		r := res
 		if err != nil && (r == nil || r.Error == nil) {
@@ -294,7 +299,13 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 	ref := record.SessionRef{ID: rc.sessionID, Name: rc.sessionName, Profile: rc.profile}
 	if ref.ID == "" {
 		owner := CallerOf(ctx, c).Owner
-		ref = a.sessionOfCall(c, r, owner)
+		ref = a.namedSessionOf(c, r)
+		if ref.ID == "" {
+			ref = rc.pre // the session the call ended, or another that is gone
+		}
+		if ref.ID == "" {
+			ref = a.heldSessionOf(owner)
+		}
 		if ref.ID == "" {
 			return nil // the call never named or reached a session
 		}
@@ -376,8 +387,18 @@ func (a *Agent) logStep(st *record.Store, ref record.SessionRef, parent, owner s
 
 // sessionOfCall finds the session of a call that did not reach a browser through run: the
 // session its result names, its session argument, or the transport's; a session that just
-// closed is found among the recordings.
+// closed is found among the recordings while they are open; else the one session the caller
+// holds.
 func (a *Agent) sessionOfCall(c *tools.Call, r *tools.Result, owner string) record.SessionRef {
+	if ref := a.namedSessionOf(c, r); ref.ID != "" {
+		return ref
+	}
+	return a.heldSessionOf(owner)
+}
+
+// namedSessionOf is the session a call or its result names (or the transport's), if it is
+// still there or its recording still open.
+func (a *Agent) namedSessionOf(c *tools.Call, r *tools.Result) record.SessionRef {
 	var p struct {
 		Session string `json:"session"`
 		Name    string `json:"name"`
@@ -406,8 +427,12 @@ func (a *Agent) sessionOfCall(c *tools.Call, r *tools.Result, owner string) reco
 			}
 		}
 	}
-	// A call that named no session and was refused before reaching one (a pause, a lease): the
-	// session the caller holds, when it holds exactly one.
+	return record.SessionRef{}
+}
+
+// heldSessionOf is the session owner holds, when it holds exactly one: the session of a call that
+// named none and was refused before reaching one (a pause, a lease).
+func (a *Agent) heldSessionOf(owner string) record.SessionRef {
 	var held *session.Session
 	for _, ss := range a.svc.Manager().Sessions() {
 		if owner != "" && a.holds(ss.ID(), owner) {
