@@ -9,7 +9,9 @@ const TypeTransformError = "events.transform_error"
 
 // Transformer rewrites an event before it is stored or delivered. It returns the event to keep and
 // keep=false to drop it. Transformers run synchronously inside Publish, in registration order, on the
-// publisher's goroutine; they must be safe for concurrent use and should be fast.
+// publisher's goroutine; they must be safe for concurrent use and should be fast. Publishers may hold
+// their own locks while they publish, so a transformer must not take a lock a publisher may hold (or wait
+// for anything that does): read shared state lock-free.
 //
 // This is where secret masking plugs in: because transformers run before storage and fan-out, data they
 // remove never reaches a ring buffer, a subscriber or a reader. Seq and TS are assigned after all

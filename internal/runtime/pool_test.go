@@ -224,6 +224,9 @@ func median(ds []time.Duration) time.Duration {
 func TestPoolRealBrowserFasterAndIndistinguishable(t *testing.T) {
 	chrometest.Require(t)
 	browserslot.Acquire(t)
+	// Normally under a minute; a hang fails here, with every goroutine's stack, and frees the
+	// browser slots for the other packages.
+	watchdog(t, 8*time.Minute)
 	const runs = 3
 	const idle = 6 * time.Second
 	site := testsite.Start(t)

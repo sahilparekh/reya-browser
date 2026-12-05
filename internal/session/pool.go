@@ -203,6 +203,8 @@ type resolvedBin struct {
 type pool struct {
 	o PoolOptions
 
+	// mu is a leaf lock: nothing else is taken while it is held (the manager's and the
+	// sessions' locks are taken before or after it, never under it).
 	mu          sync.Mutex
 	ready       []*warmEntry // oldest first
 	starting    int

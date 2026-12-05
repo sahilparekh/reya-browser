@@ -20,6 +20,7 @@ import (
 // downloads root (download folders are decided at launch, which keeps sessions out of the pool).
 func newPoolHarness(t *testing.T, size int, mod func(*Options)) *harness {
 	t.Helper()
+	watchdog(t, 90*time.Second) // a hang fails in seconds, with every goroutine's stack
 	h := newHarness(t, func(o *Options) {
 		o.DownloadsRoot = ""
 		o.Pool = PoolOptions{Size: size, Tick: 20 * time.Millisecond, RefillDelay: time.Millisecond}

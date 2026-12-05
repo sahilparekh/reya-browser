@@ -67,7 +67,10 @@ type Options struct {
 	DownloadsRoot string
 	// RunDir is the daemon's run directory, for the browsers' run records. Empty disables them.
 	RunDir string
-	// Bus receives session.*, lease.* and browser events. Nil drops them.
+	// Bus receives session.*, lease.* and browser events. Nil drops them. Events are published
+	// with the manager's or a session's lock held, and a publish runs the bus's transformers in
+	// place: they must not call a Manager or Session method that locks (use SessionByID and
+	// PrivatelyPaused, which take no lock).
 	Bus events.Bus
 	// Resolve returns the browser binary for an engine ("chrome", "cloak"). Required. The path
 	// comes from the operator's configuration or discovery, never from an agent.
@@ -143,10 +146,17 @@ type Manager struct {
 	now      func() time.Time
 	pidAlive func(int) bool
 
+	// Lock order: mu before any session's s.mu, never the other way round. Code that holds a
+	// session's lock must not take mu, neither directly nor through what it calls: an event it
+	// publishes runs the bus's transformers in place, so they read sessions only through ids
+	// below (see Options.Bus).
 	mu       sync.Mutex
 	byID     map[string]*Session
 	byName   map[string]*Session
 	stopping bool
+	// ids holds the registered sessions by id like byID, for readers that must not take mu
+	// (SessionByID, PrivatelyPaused).
+	ids sync.Map // string → *Session
 	// poolIDs are the session ids reserved by the warm pool's browsers.
 	poolIDs map[string]bool
 	// pool is the warm pool; nil when it is off.
@@ -863,6 +873,7 @@ func (m *Manager) claim(s *Session, c Caller, now time.Time) (victim *Session, e
 	}
 	s.setLeaseLocked(newLease(c, s.leaseTTL(), now))
 	m.byID[s.id] = s
+	m.ids.Store(s.id, s)
 	m.byName[nameKey(s.name)] = s
 	delete(m.poolIDs, s.id) // a pooled browser's id is the session's now
 	if m.o.OnRegister != nil {
@@ -1021,6 +1032,7 @@ func (m *Manager) unregister(s *Session) {
 	if was {
 		delete(m.byID, s.id)
 	}
+	m.ids.CompareAndDelete(s.id, s)
 	if k := nameKey(s.name); m.byName[k] == s {
 		delete(m.byName, k)
 	}

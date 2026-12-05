@@ -176,11 +176,10 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		}
 		// What happens while a person has a session under a private pause stays theirs: the
 		// event is marked when it is stored, and agents' readers never see it (the pause's own
-		// events excepted, which tell agents to wait).
-		if e.Session != "" && !pauseEvent(e.Type) && s.mgr != nil {
-			if ss := s.mgr.Lookup(e.Session); ss != nil && ss.PrivatelyPaused() {
-				e.Private = true
-			}
+		// events excepted, which tell agents to wait). Events are published with the session
+		// manager's or a session's lock held: this must take neither (PrivatelyPaused does not).
+		if e.Session != "" && !pauseEvent(e.Type) && s.mgr != nil && s.mgr.PrivatelyPaused(e.Session) {
+			e.Private = true
 		}
 		return e, true
 	})

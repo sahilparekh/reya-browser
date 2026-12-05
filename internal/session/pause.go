@@ -619,8 +619,25 @@ func (m *Manager) PauseOf(ref string) (PauseInfo, bool) {
 	return s.Paused()
 }
 
-// Lookup returns a session by id or name, or nil.
+// Lookup returns a session by id or name, or nil. It takes the manager's lock: not for event
+// transformers or code that holds a session's lock (see SessionByID).
 func (m *Manager) Lookup(ref string) *Session { return m.lookup(ref) }
+
+// SessionByID returns the registered session with this id, or nil. It takes no lock, so event
+// transformers and capture hooks may call it whatever lock their caller holds.
+func (m *Manager) SessionByID(id string) *Session {
+	if v, ok := m.ids.Load(id); ok {
+		return v.(*Session)
+	}
+	return nil
+}
+
+// PrivatelyPaused reports whether the session with this id is under a private pause. It takes
+// no lock (see SessionByID).
+func (m *Manager) PrivatelyPaused(id string) bool {
+	s := m.SessionByID(id)
+	return s != nil && s.PrivatelyPaused()
+}
 
 // closeRefusalLocked refuses an agent's close of a session that someone else paused: the person
 // is using it. s.mu is held.

@@ -143,8 +143,7 @@ func (rt *Session) ID() string { return rt.id }
 // private reports whether the session is under a private pause now: what is captured then is
 // the person's, and is marked so agents never see it.
 func (rt *Session) private() bool {
-	ss := rt.svc.mgr.Lookup(rt.id)
-	return ss != nil && ss.PrivatelyPaused()
+	return rt.svc.mgr.PrivatelyPaused(rt.id) // takes no lock: capture hooks call it
 }
 
 // Name returns the session name.
