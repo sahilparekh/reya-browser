@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,8 +182,11 @@ func TestRotationAndLimit(t *testing.T) {
 }
 
 func TestEndListAndSweep(t *testing.T) {
-	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	s := openStore(t, func(o *Options) { o.Retention = 7 * 24 * time.Hour; o.Now = func() time.Time { return now } })
+	// The store's sweeper reads the clock from its own goroutine.
+	var clock atomic.Pointer[time.Time]
+	setNow := func(t time.Time) { clock.Store(&t) }
+	setNow(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	s := openStore(t, func(o *Options) { o.Retention = 7 * 24 * time.Hour; o.Now = func() time.Time { return *clock.Load() } })
 	if _, _, err := s.Append(ref, &Entry{Tool: "open"}); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +206,7 @@ func TestEndListAndSweep(t *testing.T) {
 		t.Errorf("late entry not read back: %+v", pg)
 	}
 	// Later, the id gets a new log in a new directory.
-	now = now.Add(2 * lateWindow)
+	setNow(clock.Load().Add(2 * lateWindow))
 	if _, _, err := s.Append(other, &Entry{Tool: "open"}); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +235,7 @@ func TestEndListAndSweep(t *testing.T) {
 			}
 		}
 	}
-	now = time.Now()
+	setNow(time.Now())
 	if n := s.Sweep(); n != 2 {
 		t.Errorf("swept %d, want 2", n)
 	}
