@@ -45,10 +45,12 @@ func (a *Agent) batch(ctx context.Context, c *tools.Call) (*tools.Result, error)
 				break
 			}
 			c.Report(float64(i), float64(len(p.Steps)), fmt.Sprintf("step %d/%d: %s", i+1, len(p.Steps), st.Tool))
-			r, err := a.batchStep(ctx, c, b, st)
+			sctx, rs := a.recStepBegin(ctx, b, i, st)
+			r, err := a.batchStep(sctx, c, b, st)
 			if err != nil {
 				r = errResult(err)
 			}
+			a.recStepEnd(rs, b, r)
 			out.Notices = append(out.Notices, r.Notices...)
 			out.Changed = out.Changed || r.Changed
 			if r.URL != "" {

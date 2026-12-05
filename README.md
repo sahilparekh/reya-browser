@@ -123,6 +123,174 @@ max_viewers = 5         # viewers of one session
 private_takeover = true # events captured while you have a session are kept from agents
 ```
 
+### Webhooks
+
+The service can send selected events to HTTP endpoints you configure, for example to page you when an agent is
+waiting for a person. Endpoints are configuration only: no agent tool, agent route or agent command can add,
+change, list or test them, and the service has no route that changes them.
+
+```toml
+[webhooks]
+urls = ["https://hooks.example.com/reya"]   # https (http only to loopback unless allow_http); no user:pass@
+events = ["session.*", "stealth.wall"]       # names or globs; empty means the default set
+allow_http = false
+timeout = "10s"          # one attempt, answer included (1s-60s)
+max_attempts = 8         # tries per event (1-20)
+queue_size = 1000        # events waiting per endpoint (1-100000)
+```
+
+Events that can be sent: `session.created`, `session.ready`, `session.closed`, `session.crashed`, `session.paused`,
+`session.resumed`, `session.pause_expired`, `stealth.wall` (a CAPTCHA, bot check or sign-in wall), `download.done`,
+`download.failed`, `secret.requested`, `secret.provided`, `display.failed`, `browser.crashed`, `browser.restarted`,
+`browser.unresponsive`, `tab.crashed`, `profile.force_closed`. The default set is `session.ready`,
+`session.closed`, `session.crashed`, `session.paused`, `session.resumed`, `session.pause_expired`,
+`stealth.wall`, `download.done`, `secret.requested`, `display.failed` and `browser.crashed`. High-volume events
+(network, console, tabs, leases) cannot be chosen; a pattern that selects nothing that can be sent is refused.
+
+Each delivery is a `POST` whose body is the event exactly as the event bus stored it
+(`{"seq","session","tab","type","ts","data"}`), with every secret value already replaced by `[secret:NAME]`; it is
+masked once more just before it is sent. Events captured while a person had a session under a private pause are
+never sent. Headers:
+
+| header | value |
+|---|---|
+| `Reya-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` |
+| `Reya-Event-Type` | the event type, or `webhook.test` |
+| `Reya-Event-Id` | `<run>-<seq>`, unique across restarts of the service |
+| `Reya-Delivery` | random id of the delivery, the same on every retry of it |
+| `Reya-Attempt` | attempt number, from 1 |
+| `Reya-Webhook-Id` | the endpoint's id (`wh_…`, derived from its URL) |
+
+To verify, compute the HMAC over the exact body bytes with the endpoint's secret, compare it in constant time with
+every `v1` value, and refuse times more than five minutes from your clock. Every endpoint has its own secret,
+derived from a random key the service keeps in `webhook-key` (mode 0600) in its data directory:
+
+```bash
+reya-browser webhook list          # endpoint ids, scheme and host, events
+reya-browser webhook secret ID     # the endpoint's secret (whsec_…), for its receiver
+reya-browser webhook rotate        # new key: every endpoint's secret changes from its next delivery
+reya-browser webhook test ID       # send a signed webhook.test through the running service
+```
+
+Secrets are printed only by `webhook secret`; they never appear in logs, errors, `doctor` output or any API answer.
+The service shows an endpoint's URL as scheme and host only, since paths and queries often hold tokens;
+`config show` hides a URL's user info and query string.
+
+Delivery:
+
+- **Never in the way:** events go into a bounded queue per endpoint and are sent by one worker per endpoint, in
+  order. A full queue drops the event and counts it; publishing events and agents' calls never wait for a webhook.
+- **Retries:** network errors, timeouts, `408`, `425`, `429` and `5xx` are retried after `1s, 2s, 4s, …` (doubling,
+  at most 5 minutes, ±20%), or after `Retry-After` when the endpoint sends one (also at most 5 minutes), until
+  `max_attempts`. Other answers are final: `2xx` is delivered, any other `4xx` is refused.
+- **Redirects** are never followed: a `3xx` answer is a failed delivery, so an endpoint cannot send deliveries on
+  to another host.
+- **Answers:** at most 64 KiB of an answer is read, then the connection is dropped; `timeout` bounds the whole
+  attempt, so a slow or endless answer cannot hold a worker.
+- **Stopping:** a stopping service stops reading events, sends what is queued for up to five seconds without
+  further retries, then cancels what is in flight and counts the rest as abandoned. Queues live in memory: events
+  not delivered when the service stops are not sent after a restart.
+- **Proxies:** deliveries honour the standard `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` variables of the service.
+
+An operator can see each endpoint's counts and last error with `GET /v1/webhooks`, and send a test with
+`POST /v1/webhooks/{id}/test`; both take the operator token.
+
+### Metrics
+
+`GET /metrics` (also `/v1/metrics`) on the service's listener returns Prometheus text format 0.0.4. It takes the
+**operator token**, like the other operator routes: the agent token is refused, and so are requests without a
+token. Metrics say nothing an agent needs, and the loopback port can also be reached by other local users and by
+pages in the browser. A Prometheus job on this machine can read the token from the token file (`reya-browser paths`
+shows the data directory):
+
+```yaml
+scrape_configs:
+  - job_name: reya-browser
+    static_configs: [{ targets: ["127.0.0.1:9333"] }]
+    authorization: { credentials_file: /path/to/data/operator-token }
+```
+
+Families (label values come only from fixed sets; anything else is counted as `other`, and no label ever holds a
+URL, a session or profile name, or a secret):
+
+| metric | type | labels |
+|---|---|---|
+| `reya_build_info` | gauge | `version`, `goos`, `goarch` |
+| `reya_start_time_seconds` | gauge | |
+| `reya_sessions` | gauge | `state` (`starting`, `ready`, `crashed`, …) |
+| `reya_sessions_paused`, `reya_session_limit`, `reya_browser_processes` | gauge | |
+| `reya_sessions_started_total`, `reya_sessions_crashed_total` | counter | |
+| `reya_sessions_closed_total` | counter | `reason` (`requested`, `idle`, `evicted`, `crashed`, `owner_gone`, `daemon_stop`, `killed`) |
+| `reya_pauses_total` | counter | `by` (`agent`, `operator`, `auto`) |
+| `reya_pauses_expired_total`, `reya_secret_requests_total`, `reya_display_failures_total` | counter | |
+| `reya_walls_total` | counter | `kind` |
+| `reya_downloads_total` | counter | `outcome` (`done`, `failed`) |
+| `reya_browser_crashes_total`, `reya_browser_restarts_total`, `reya_tab_crashes_total` | counter | |
+| `reya_tool_calls_total` | counter | `tool`, `outcome` (`ok`, `error`) |
+| `reya_tool_call_duration_seconds` | histogram (5 ms to 30 s) | `tool` |
+| `reya_errors_total` | counter | `code` (error codes such as `TIMEOUT`) |
+| `reya_webhook_deliveries_total` | counter | `outcome` (`ok`, `retry`, `failed`, `dropped`, `abandoned`) |
+| `reya_webhook_endpoints`, `reya_webhook_queue_depth` | gauge | |
+| `reya_events_total`, `reya_metrics_events_missed_total`, `reya_webhook_events_missed_total` | counter | |
+| `reya_go_goroutines`, `reya_go_heap_bytes` | gauge | |
+
+Tool calls are counted for calls served by the background service's HTTP API; a `reya-browser mcp` process runs its
+own browser service and has no metrics endpoint.
+
+### Action log and traces
+
+Every command an agent sends to a session is written to that session's action log. Each entry holds the tool and
+action, the arguments as sent, a short summary of the result (its notices, the snapshot's size, a little text),
+the time taken, the tab, the address before and after, and how each element it acted on can be found again (test
+id, label, placeholder, name, text, a CSS path, an XPath, its frame and shadow hosts, and its place on the screen).
+Small screenshots before and after each action that changes the page are optional.
+
+Everything in the log goes through the same masking as what agents see, before it is written. A secret typed as
+`<secret>NAME</secret>` is stored as that placeholder, never as its value. Screenshots are taken through the masked
+screenshot path; when it cannot mask a page, the entry says the picture was skipped. While a person has a session
+under a private pause (signing in, or holding a takeover), entries record only the tool, its arguments and that
+the page was private: no address, title, target or picture.
+
+```toml
+[record]
+enabled = true          # write the action log
+thumbs = "off"          # off | after | both: screenshots after (and before) page-changing actions
+locators = true         # find-again data for each element an action targets
+retention_days = 7      # recordings older than this are deleted (0 keeps them)
+max_session_mb = 256    # a session's log stops growing past this; a record.limit event says so
+export_max_mb = 1024    # largest trace archive
+keep_network = "meta"   # off | meta | bodies: the network log saved beside the recording when a session ends
+```
+
+Recordings live under `<data>/recordings/<session-id>/`: `meta.json`, `actions.jsonl` (one entry per line),
+`thumbs/` and, after the session ends, `network.har`. Folders are `0700` and files `0600`.
+
+A trace is one zip of a session's action log, screenshots, network log (HAR, masked) and events, with a
+`manifest.json`:
+
+```bash
+reya-browser trace list
+reya-browser trace log work --last 20
+reya-browser trace export work --out run.reyatrace.zip   # --bodies adds text response bodies; --no-thumbs
+```
+
+With the background service running, `trace export` asks it, so a live session's network log and events are
+included, and every entry is masked again on the way out (a secret added since the entry was written is hidden
+too). Otherwise it reads the files on disk as they are: they were masked when they were written, but without the
+service nothing masks them again. The operator API has the same:
+`GET /v1/recordings`, `GET /v1/sessions/{id}/actions?last=N` (or `?after=SEQ&limit=N`),
+`GET /v1/sessions/{id}/thumbs/{file}` and `POST /v1/sessions/{id}/export` (a zip; `?bodies=true`, `?thumbs=false`).
+All take the operator token. The dashboard's session page shows the log as it grows.
+
+Agents get two actions of the `record` tool: `record` (or `action: "log"`) returns the last entries of their
+session, and `action: "export"` writes a trace into the session's export folder and returns its path. Each logged
+command is also published as an `action.done` event, kept apart from the session's other events: event
+streams carry it only when it is asked for by name (`types: ["action.done"]`). Error codes:
+`RECORDING_UNAVAILABLE` (the log is off or there is no recording), `RECORDING_LIMIT`, `TRACE_TOO_LARGE`,
+`EXPORT_PATH_DENIED`, `EXPORT_FAILED`.
+
+What a person does in the live view during a takeover is not logged.
+
 ## Responsible use
 
 Reya Browser is for automating your own accounts and workflows, testing, research and accessibility. Read the

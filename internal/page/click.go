@@ -86,7 +86,7 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 			if err != nil {
 				return err
 			}
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 			return nil
 		}
 		btn := input.Left
@@ -115,7 +115,7 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, rd.h)
+		p.noteHandle(ctx, r, rd.h)
 		if o.Position != nil {
 			ctx = exact(ctx) // the agent chose the point
 		}
@@ -136,7 +136,7 @@ func (p *Page) Hover(ctx context.Context, o HoverOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, rd.h)
+		p.noteHandle(ctx, r, rd.h)
 		return p.drv.Move(ctx, p.s, rd.point, 0)
 	})
 }
@@ -152,7 +152,7 @@ func (p *Page) Focus(ctx context.Context, o FocusOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, h)
+		p.noteHandle(ctx, r, h)
 		return nil
 	})
 }
@@ -170,11 +170,13 @@ func (p *Page) focus(ctx context.Context, sp spec, timeout time.Duration) (*hand
 	return rd.h, nil
 }
 
-// noteHandle records the element an action used on the result.
-func (p *Page) noteHandle(r *action.Result, h *handle) {
+// noteHandle records the element an action used on the result, and reports it to the context's
+// target sink (see WithTargetSink).
+func (p *Page) noteHandle(ctx context.Context, r *action.Result, h *handle) {
 	if h == nil {
 		return
 	}
+	p.reportTarget(ctx, h)
 	r.Set("target", h.desc())
 	if h.rebound {
 		r.AddNotice("ref_rebound", fmt.Sprintf("%s was re-rendered; the ref now points at the new %s", h.label(), h.desc()),

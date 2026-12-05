@@ -13,10 +13,20 @@ type RecordParams struct {
 	SessionParam
 }
 
+// RecordServedParams are the parameters of the part of `record` that is built: the session's
+// action log and its trace export.
+type RecordServedParams struct {
+	Action string `json:"action,omitempty" jsonschema:"Default log" enum:"log,export"`
+	Last   int    `json:"last,omitempty" jsonschema:"log: entries (default 10)"`
+	SessionParam
+}
+
 func recordTool() *ToolSpec {
 	return &ToolSpec{
 		Name:               "record",
 		Planned:            true,
+		Served:             RecordServedParams{},
+		ServedDescription:  "The session's action log, or a trace zip of its actions, network and screenshots.",
 		Title:              "Record and replay",
 		Description:        "Record the session (DOM, video, actions), export a trace, or save the run as a replay script and run it without a model.",
 		Params:             RecordParams{},
@@ -29,11 +39,11 @@ func recordTool() *ToolSpec {
 		Stream: true,
 		CLI:    CLI{Positionals: []string{"action", "name"}},
 		Examples: []Example{
-			{CLI: "record start --kinds dom,video", Args: `{"action":"start","kinds":["dom","video"]}`},
-			{CLI: "record stop", Args: `{"action":"stop"}`},
-			{CLI: "record status", Args: `{"action":"status"}`},
 			{CLI: "record log", Args: `{"action":"log"}`},
 			{CLI: "record export", Args: `{"action":"export"}`},
+			{CLI: "record status", Args: `{"action":"status"}`},
+			{CLI: "record start --kinds dom,video", Args: `{"action":"start","kinds":["dom","video"]}`},
+			{CLI: "record stop", Args: `{"action":"stop"}`},
 			{CLI: "record save acme/invoices --params '{\"month\":\"2026-11\"}'", Args: `{"action":"save","name":"acme/invoices","params":{"month":"2026-11"}}`},
 			{CLI: "record run acme/invoices --params '{\"month\":\"2026-12\"}'", Args: `{"action":"run","name":"acme/invoices","params":{"month":"2026-12"}}`},
 			{CLI: `record patch acme/invoices --step s4 --op retarget --step-def '{"target":"@e12"}'`, Args: `{"action":"patch","name":"acme/invoices","step":"s4","op":"retarget","step_def":{"target":"@e12"}}`},

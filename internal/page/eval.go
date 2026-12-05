@@ -101,7 +101,7 @@ func (p *Page) Eval(ctx context.Context, o EvalOptions) *action.Result {
 			if herr != nil {
 				return herr
 			}
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 			pin = evalPin{sess: h.sess, frame: cdproto.FrameID(h.key.FrameID), obj: h.obj}
 			if world == "main" {
 				res, rerr := cdproto.Call(ectx, h.sess, dom.ResolveNode, dom.ResolveNodeParams{

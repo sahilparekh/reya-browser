@@ -644,6 +644,24 @@ func (r *Recorder) ExportHAR(ctx context.Context, f *Filter, opts HAROptions) (H
 	return res, nil
 }
 
+// WriteHAR streams a HAR of the entries matching f to w (opts.Path is ignored), with the same
+// masking, redaction and body budget as ExportHAR. Use it to put a HAR inside another file,
+// such as a trace archive.
+func (r *Recorder) WriteHAR(ctx context.Context, w io.Writer, f *Filter, opts HAROptions) (HARResult, error) {
+	switch opts.Bodies {
+	case "", HARBodiesNone, HARBodiesText, HARBodiesAll:
+	default:
+		return HARResult{}, badFilter("bodies %q is not none, text or all", opts.Bodies)
+	}
+	pl := r.planHAR(f, opts)
+	res := HARResult{Bodies: pl.opts.Bodies}
+	if err := r.writeHAR(ctx, w, pl, &res); err != nil {
+		return HARResult{}, err
+	}
+	finishResult(&res, len(pl.entries), len(pl.pages))
+	return res, nil
+}
+
 func safeName(s string) string {
 	b := []byte(s)
 	for i, c := range b {

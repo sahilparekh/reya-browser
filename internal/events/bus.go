@@ -38,6 +38,9 @@ type Event struct {
 	// Private marks an event of a session captured while a person had it under a private pause.
 	// Readers for agents never see it (Filter.Private); it is set when the event is stored.
 	Private bool `json:"private,omitempty"`
+
+	// side is set on an event of a side type while it is fanned out.
+	side bool
 }
 
 // Gap tells a reader that events it asked for are gone because they left retention.
@@ -119,7 +122,16 @@ type Config struct {
 	MaxScan int
 	// Now is the clock; tests inject a fake one.
 	Now func() time.Time
+	// Side are event types kept apart, in a small ring of their own per session (SideMaxEvents):
+	// a stream of them never pushes other events out. Readers and subscribers get them only when
+	// their filter names them; an empty type list, or "*", leaves them out.
+	Side []string
+	// SideMaxEvents caps each side ring (default DefaultSideMaxEvents).
+	SideMaxEvents int
 }
+
+// DefaultSideMaxEvents is the default size of a session's side ring.
+const DefaultSideMaxEvents = 1000
 
 // Broker is the in-memory Bus. All methods are safe for concurrent use. The zero value is not usable; call New.
 type Broker struct {
@@ -133,6 +145,8 @@ type Broker struct {
 	mu       sync.Mutex
 	seq      uint64
 	rings    map[string]*ring
+	side     map[string]*ring // side-type events, by session; released with the session's ring
+	sideSet  map[string]bool
 	closing  int       // rings with closedAt set
 	nextReap time.Time // earliest reap deadline among closing rings
 	dead     []*ring   // released rings, emptied but keeping their loss index; oldest first
@@ -162,7 +176,27 @@ func New(cfg Config) *Broker {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Broker{cfg: cfg, rings: make(map[string]*ring)}
+	if cfg.SideMaxEvents <= 0 {
+		cfg.SideMaxEvents = DefaultSideMaxEvents
+	}
+	b := &Broker{cfg: cfg, rings: make(map[string]*ring), side: make(map[string]*ring), sideSet: map[string]bool{}}
+	for _, t := range cfg.Side {
+		b.sideSet[t] = true
+	}
+	return b
+}
+
+// compile compiles f for this bus: whether it names a side type.
+func (b *Broker) compile(f Filter) matcher {
+	m := f.compile()
+	for _, g := range m.types {
+		for t := range b.sideSet {
+			if g.match(t) {
+				m.side = true
+			}
+		}
+	}
+	return m
 }
 
 // Publish implements Bus. The event's Data is copied, so the caller may reuse its buffer. Publishing after
@@ -196,12 +230,22 @@ func (b *Broker) commitLocked(e Event) uint64 {
 	now := b.cfg.Now()
 	b.seq++
 	e.Seq, e.TS = b.seq, now
-	r := b.rings[e.Session]
-	if r == nil {
-		r = newRing(e.Session, b.cfg.MaxEvents, b.cfg.MaxBytes)
-		b.rings[e.Session] = r
+	if b.sideSet[e.Type] {
+		r := b.side[e.Session]
+		if r == nil {
+			r = newRing(e.Session, b.cfg.SideMaxEvents, b.cfg.MaxBytes/16)
+			b.side[e.Session] = r
+		}
+		r.push(e)
+		e.side = true
+	} else {
+		r := b.rings[e.Session]
+		if r == nil {
+			r = newRing(e.Session, b.cfg.MaxEvents, b.cfg.MaxBytes)
+			b.rings[e.Session] = r
+		}
+		r.push(e)
 	}
-	r.push(e)
 	b.fanOutLocked(&e)
 	if b.wake != nil {
 		close(b.wake)
@@ -228,7 +272,7 @@ func (b *Broker) ReadSince(f Filter, since uint64, limit int) (evs []Event, next
 // Read returns matching events with seq > since, oldest first. limit <= 0 means DefaultReadLimit, and
 // limit is capped at MaxReadLimit. Reads keep working after Close.
 func (b *Broker) Read(f Filter, since uint64, limit int) Page {
-	m := f.compile()
+	m := b.compile(f)
 	limit = clampLimit(limit)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -240,7 +284,7 @@ func (b *Broker) Read(f Filter, since uint64, limit int) Page {
 // it returns an empty page whose Next covers everything seen so far, together with ctx.Err(). When the bus
 // is closed it returns ErrClosed.
 func (b *Broker) Wait(ctx context.Context, f Filter, since uint64, limit int) (Page, error) {
-	m := f.compile()
+	m := b.compile(f)
 	limit = clampLimit(limit)
 	for {
 		b.mu.Lock()
@@ -293,8 +337,18 @@ func (b *Broker) readLocked(m *matcher, since uint64, limit int) Page {
 		for _, r := range b.rings {
 			sel = append(sel, r)
 		}
-	} else if r := b.rings[m.session]; r != nil {
-		sel = []*ring{r}
+		if m.side {
+			for _, r := range b.side {
+				sel = append(sel, r)
+			}
+		}
+	} else {
+		if r := b.rings[m.session]; r != nil {
+			sel = []*ring{r}
+		}
+		if r := b.side[m.session]; r != nil && m.side {
+			sel = append(sel, r)
+		}
 	}
 
 	// A cursor from the future predates a daemon restart: start over and say so with a gap.
@@ -444,6 +498,7 @@ func (b *Broker) reapLocked(now time.Time) {
 			continue
 		}
 		delete(b.rings, id)
+		delete(b.side, id)
 		b.closing--
 		if r.stored == 0 {
 			continue // closed before it ever held an event: nothing to account for

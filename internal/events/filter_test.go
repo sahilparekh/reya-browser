@@ -57,3 +57,14 @@ func TestFilterMatch(t *testing.T) {
 		t.Error("daemon filter should match a daemon event")
 	}
 }
+
+func TestFilterExclude(t *testing.T) {
+	f := Filter{Session: "s", Exclude: []string{"action.*"}}
+	if f.Match(Event{Session: "s", Type: "action.done"}) || !f.Match(Event{Session: "s", Type: "tab.opened"}) {
+		t.Error("exclude with no types")
+	}
+	f = Filter{Session: "s", Types: []string{"*"}, Exclude: []string{"action.done"}}
+	if f.Match(Event{Session: "s", Type: "action.done"}) || !f.Match(Event{Session: "s", Type: "network.request"}) {
+		t.Error("exclude with a star")
+	}
+}

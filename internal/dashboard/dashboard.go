@@ -192,6 +192,8 @@ func (h *Handler) routes() {
 	api("POST "+Prefix+"/api/sessions/{id}/resume", h.resumeSession)
 	api("GET "+Prefix+"/api/sessions/{id}/events", h.sessionEvents)
 	api("GET "+Prefix+"/api/sessions/{id}/thumb", h.thumbnail)
+	api("GET "+Prefix+"/api/sessions/{id}/actions", h.sessionActions)
+	api("GET "+Prefix+"/api/sessions/{id}/actions/thumbs/{file}", h.actionThumb)
 	api("GET "+Prefix+"/api/secret-requests", h.listRequests)
 	api("POST "+Prefix+"/api/secret-requests/{id}", h.provide)
 	api("GET "+Prefix+"/api/vault", h.listVault)

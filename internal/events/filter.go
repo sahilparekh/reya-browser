@@ -20,6 +20,9 @@ type Filter struct {
 	Session string
 	Tab     string
 	Types   []string
+	// Exclude are type globs left out even when Types matches them (an empty Types list
+	// matches all types but these).
+	Exclude []string
 	// Private includes the events captured under a private pause (Event.Private), which are
 	// left out otherwise: only the operator's readers set it.
 	Private bool
@@ -37,7 +40,10 @@ type matcher struct {
 	all     bool
 	tab     string
 	types   []glob
+	exclude []glob
 	private bool
+	// side is set by the bus when the type list names one of its side types.
+	side bool
 }
 
 func (f Filter) compile() matcher {
@@ -50,6 +56,9 @@ func (f Filter) compile() matcher {
 			break
 		}
 		m.types = append(m.types, g)
+	}
+	for _, t := range f.Exclude {
+		m.exclude = append(m.exclude, compileGlob(t))
 	}
 	return m
 }
@@ -69,6 +78,11 @@ func (m *matcher) matchInRing(e *Event) bool {
 	}
 	if m.tab != "" && e.Tab != m.tab {
 		return false
+	}
+	for i := range m.exclude {
+		if m.exclude[i].match(e.Type) {
+			return false
+		}
 	}
 	if len(m.types) == 0 {
 		return true

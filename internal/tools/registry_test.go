@@ -381,9 +381,12 @@ func TestToolListBudget(t *testing.T) {
 	// What a transport serves leaves out tools that are not built, and stays well inside the
 	// budget: real tokenizers count more than chars/4. The target was 4,500 while human and record
 	// were both unbuilt; serving human adds its ~230 tokens, so it is 4,700 now, which keeps 300
-	// tokens under the cap. The cap itself (the whole catalog, above) is unchanged.
-	const served = 4700
-	r, err := Default().Bind(nil)
+	// tokens under the cap. Serving the built part of record (its action log and trace export, on
+	// its own small schema) adds ~100 tokens, so it is 4,800 now, 200 under the cap. The cap
+	// itself (the whole catalog, above) is unchanged. The list is measured with record bound, as
+	// the agent serves it.
+	const served = 4800
+	r, err := Default().Bind(map[string]Handler{"record": NotImplemented})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -93,7 +93,7 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, h)
+		p.noteHandle(ctx, r, h)
 		var f field
 		if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil {
 			return err
@@ -594,7 +594,7 @@ func (p *Page) Select(ctx context.Context, o SelectOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, rd.h)
+		p.noteHandle(ctx, r, rd.h)
 		var f field
 		if err := p.callOn(ctx, rd.h.sess, rd.h.obj, jsField, nil, &f); err != nil {
 			return err
@@ -626,7 +626,7 @@ func (p *Page) Check(ctx context.Context, o CheckOptions) *action.Result {
 		if err != nil {
 			return err
 		}
-		p.noteHandle(r, h)
+		p.noteHandle(ctx, r, h)
 		var f field
 		if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil {
 			return err

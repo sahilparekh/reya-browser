@@ -77,7 +77,7 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 			if err != nil {
 				return err
 			}
-			p.noteHandle(r, rd.h)
+			p.noteHandle(ctx, r, rd.h)
 			return nil
 		}
 		vw, vh := p.viewport(ctx)
@@ -98,7 +98,7 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 				return err
 			}
 			h = rd.h
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 			at = rd.point
 			read = func() (scrollState, error) {
 				var st scrollState

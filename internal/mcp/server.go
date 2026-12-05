@@ -138,7 +138,7 @@ func CheckTools(reg *tools.Registry, list, prefix string) (map[string]bool, erro
 			if !ok || sp.Name != n || !slices.Contains(reg.Listed(), sp) {
 				return nil, fmt.Errorf("mcp: unknown tool %q in the tool list", n)
 			}
-			if sp.Planned {
+			if !sp.Servable() {
 				return nil, fmt.Errorf("mcp: tool %q is not available yet", n)
 			}
 			enabled[n] = true

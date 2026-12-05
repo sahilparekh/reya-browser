@@ -25,7 +25,6 @@ func TestRun(t *testing.T) {
 		{[]string{"mcp", "extra"}, 2, "unexpected argument"},
 		{[]string{"mcp", "--headless", "--headed"}, 2, "contradict"},
 		{[]string{"mcp", "--max-tokens", "0"}, 2, "positive"},
-		{[]string{"mcp", "--tools", "record"}, 1, "not available"},
 		{[]string{"mcp", "--tools", "nope"}, 1, "unknown tool"},
 		{[]string{"mcp", "--tool-prefix", "a.b"}, 1, "tool_prefix"},
 		{[]string{"record", "status"}, 1, "NOT_IMPLEMENTED"},

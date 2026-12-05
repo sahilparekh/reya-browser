@@ -30,6 +30,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/reya-ai/reya-browser/internal/record"
 	"github.com/reya-ai/reya-browser/internal/session"
 	"github.com/reya-ai/reya-browser/internal/stealth/geo"
 	"github.com/reya-ai/reya-browser/internal/stealth/pace"
@@ -128,6 +129,10 @@ type Service struct {
 	displays *display.Manager
 	// hitl is the secret-use log and the open secret requests (see secretreq.go).
 	hitl hitlState
+	// tel is the metrics registry and the webhook sender (see telemetry.go).
+	tel *telemetry
+	// rec is the action log (see recording.go).
+	rec recState
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by session id
@@ -144,7 +149,14 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	s := &Service{o: o, cfg: o.Config, log: log, sessions: map[string]*Session{}}
-	s.bus = events.New(events.Config{})
+	tel, terr := newTelemetry(o)
+	if terr != nil {
+		return nil, fmt.Errorf("runtime: %w", terr)
+	}
+	s.tel = tel
+	// The action log's per-command events are kept apart: they never push other events out of a
+	// session's ring, and only readers that ask for them get them.
+	s.bus = events.New(events.Config{Side: []string{record.EventActionDone}})
 
 	if err := s.openSecrets(); err != nil {
 		s.bus.Close()
@@ -255,6 +267,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		s.bus.Close()
 		return nil, fmt.Errorf("runtime: sessions: %w", err)
 	}
+	s.startTelemetry()
 	if o.SweepOrphans {
 		if res, err := s.mgr.SweepOrphans(ctx); err != nil {
 			log.Warn("sweeping browsers left by an earlier run failed", "err", err)
@@ -262,6 +275,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 			log.Info("ended browsers left by an earlier run", "count", n)
 		}
 	}
+	s.openRecordings()
 	return s, nil
 }
 
@@ -394,16 +408,21 @@ func (s *Service) Close(ctx context.Context) {
 			b.closing()
 		}
 	}
+	s.endRecordings(rts)
 	s.mgr.Shutdown(ctx)
 	for _, rt := range rts {
 		rt.close()
 	}
+	// The action log closes while the masker still knows every secret; anything it is asked to
+	// write afterwards is withheld.
+	s.closeRecordings()
 	if s.host != nil {
 		s.host.Close()
 	}
 	s.displays.Close()
 	s.closeVault()
 	s.closeGeo()
+	s.stopTelemetry(ctx)
 	s.bus.Close()
 }
 
@@ -621,6 +640,7 @@ func (s *Service) supervise(o *supervisor.Options) {
 	}
 	go func() {
 		<-ss.Done()
+		s.endRecordingIfCurrent(ss.ID(), rt)
 		rt.close()
 		s.mu.Lock()
 		if s.sessions[ss.ID()] == rt {

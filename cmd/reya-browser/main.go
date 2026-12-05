@@ -49,6 +49,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
 	case "dashboard":
 		return runDashboard(args[1:], stdout, stderr)
+	case "webhook", "webhooks":
+		return runWebhook(args[1:], stdout, stderr)
+	case "trace":
+		return runTrace(args[1:], stdout, stderr)
 	case "browser":
 		return runBrowser(args[1:], defaultBrowserEnv(), stdout, stderr)
 	case "licenses", "licences":
@@ -124,6 +128,12 @@ Commands:
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
   profile cookies PROFILE [--site HOST] [--name NAME] [--format json|netscape] [--values]
                                    export a kept profile's cookies (values only with --values)
+  webhook list | secret ID | rotate | test ID
+                                   list webhook endpoints, print one's signing secret, replace
+                                   the signing key, or send a signed test event
+  trace list | log SESSION [--last N] | export SESSION [--out FILE]
+                                   the action log of what agents did: list recordings, show
+                                   one, or write a trace archive (actions, network, screenshots)
   help      show this help
 
 Tools (reya-browser <tool> --help for flags):

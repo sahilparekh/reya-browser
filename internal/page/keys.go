@@ -58,7 +58,7 @@ func (p *Page) Press(ctx context.Context, o PressOptions) *action.Result {
 			if err != nil {
 				return err
 			}
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 		}
 		var names []string
 		for _, c := range chords {
@@ -109,7 +109,7 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			if err != nil {
 				return err
 			}
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 			desc = h.desc()
 		}
 		h, fs, err := p.activeElement(ctx)

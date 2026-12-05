@@ -36,7 +36,19 @@ func (s *ToolSpec) Validate(args json.RawMessage) error {
 		return action.New(CodeHumanOnly, fmt.Sprintf("%s %s is for a human operator only", s.Name, a),
 			fmt.Sprintf("ask the user to run `reya-browser %s %s` in a terminal", s.Name, a))
 	}
-	return s.validateObject(obj, "")
+	err = s.validateObject(obj, "")
+	if err != nil && s.full != nil && action.CodeOf(err) == CodeInvalidParams {
+		// Valid for the whole tool, but asks for a part that is not built.
+		if full, ferr := parseArgs(args); ferr == nil && s.full.validateObject(full, "") == nil {
+			what := s.Name
+			if a, ok := full["action"].(string); ok && a != "" {
+				what += " " + a
+			}
+			return action.New(CodeNotImplemented, what+" is not implemented in this build",
+				"available: "+strings.Join(s.actions, ", "))
+		}
+	}
+	return err
 }
 
 // parseArgs decodes the argument object. Empty input and null mean {}.

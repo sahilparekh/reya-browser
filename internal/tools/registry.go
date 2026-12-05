@@ -92,6 +92,14 @@ func (r *Registry) Register(s *ToolSpec) error {
 			s.actions = append(s.actions, fmt.Sprint(v))
 		}
 	}
+	s.served = nil
+	if s.Served != nil {
+		ss, err := servedSchemaOf(s)
+		if err != nil {
+			return err
+		}
+		s.served = ss
+	}
 	for _, a := range s.ReadOnlyActions {
 		if !slices.Contains(s.actions, a) {
 			return fmt.Errorf("tools: %s: read-only action %q is not in the action enum", s.Name, a)
@@ -142,6 +150,39 @@ func (r *Registry) Register(s *ToolSpec) error {
 	r.specs = append(r.specs, s)
 	r.byName[s.Name] = s
 	return nil
+}
+
+// servedSchemaOf builds the schema of a tool's Served params, which must describe every
+// parameter and offer only actions of the full schema.
+func servedSchemaOf(s *ToolSpec) (*servedSchema, error) {
+	if !s.Planned {
+		return nil, fmt.Errorf("tools: %s: Served is only for planned tools", s.Name)
+	}
+	if d := s.ServedDescription; len([]rune(d)) > MaxDescriptionLen {
+		return nil, fmt.Errorf("tools: %s: served description must be at most %d chars", s.Name, MaxDescriptionLen)
+	}
+	schema, err := buildSchema(s.Served)
+	if err != nil {
+		return nil, fmt.Errorf("tools: %s served: %w", s.Name, err)
+	}
+	if missing := undescribed(schema, ""); len(missing) > 0 {
+		return nil, fmt.Errorf("tools: %s served: params without a description: %s", s.Name, strings.Join(missing, ", "))
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, fmt.Errorf("tools: %s served: resolve schema: %w", s.Name, err)
+	}
+	out := &servedSchema{schema: schema, resolved: resolved}
+	if p := schema.Properties["action"]; p != nil {
+		for _, v := range p.Enum {
+			a := fmt.Sprint(v)
+			if !slices.Contains(s.actions, a) {
+				return nil, fmt.Errorf("tools: %s served: action %q is not in the full action enum", s.Name, a)
+			}
+			out.actions = append(out.actions, a)
+		}
+	}
+	return out, nil
 }
 
 // MustRegister is Register that panics on error. Use it for built-in tools.
@@ -257,6 +298,17 @@ func (r *Registry) Bind(handlers map[string]Handler) (*Registry, error) {
 			}
 			c.Handler = h
 			used++
+			if ss := s.served; ss != nil {
+				// The built part of a planned tool is served on its own schema.
+				c.full = s
+				if s.full != nil {
+					c.full = s.full // binding a served registry again
+				}
+				c.schema, c.resolved, c.actions, c.Planned = ss.schema, ss.resolved, ss.actions, false
+				if s.ServedDescription != "" {
+					c.Description = s.ServedDescription
+				}
+			}
 		}
 		out.specs = append(out.specs, &c)
 		out.byName[c.Name] = &c

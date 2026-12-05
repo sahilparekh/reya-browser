@@ -32,7 +32,7 @@ func (b *Broker) Subscribe(f Filter, buf int) Subscription {
 	if buf <= 0 {
 		buf = DefaultSubscriberBuffer
 	}
-	s := &subscription{b: b, m: f.compile(), ch: make(chan Event, buf)}
+	s := &subscription{b: b, m: b.compile(f), ch: make(chan Event, buf)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.start = b.seq
@@ -86,7 +86,7 @@ func (b *Broker) fanOutLocked(e *Event) {
 	}
 	kept := b.subs[:0]
 	for _, s := range b.subs {
-		if s.m.match(e) {
+		if s.m.match(e) && (!e.side || s.m.side) {
 			select {
 			case s.ch <- *e:
 			default:

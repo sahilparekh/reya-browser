@@ -308,10 +308,11 @@
     const banner = el('div');
     const reqs = el('div');
     const log = el('div', { class: 'events' });
+    const acts = el('div', { class: 'events' });
     const live = new LiveView(id);
     main.replaceChildren(head, banner, el('div', { class: 'grid' },
       el('div', {}, live.root),
-      el('div', {}, el('h2', { text: 'Secret requests' }), reqs, el('h2', { text: 'Events' }), log)));
+      el('div', {}, el('h2', { text: 'Secret requests' }), reqs, el('h2', { text: 'Actions' }), acts, el('h2', { text: 'Events' }), log)));
     cleanup.push(() => live.close());
     let reqKey = '';
     every(2500, async () => {
@@ -344,10 +345,30 @@
       try { d = await api('GET', '/sessions/' + encodeURIComponent(id) + '/events' + (since ? '?since=' + since : '')); } catch (_) { return; }
       since = d.next || since;
       for (const e of d.events) {
+        if (e.type === 'action.done') continue; // shown under Actions
         log.prepend(el('div', {}, el('span', { class: 'muted', text: new Date(e.ts).toLocaleTimeString() + ' ' }), el('strong', { text: e.type }),
           e.tab ? el('span', { class: 'muted', text: ' ' + e.tab }) : null, ' ', el('span', { class: 'mono', text: e.data ? JSON.stringify(e.data) : '' })));
       }
       while (log.childNodes.length > 200) log.lastChild.remove();
+    });
+    // The action log: one line per command, newest first, with its stored screenshots.
+    let after = 0;
+    const shot = (rel, label) => rel ? el('a', { href: '/ui/api/sessions/' + encodeURIComponent(id) + '/actions/' + rel.split('/').map(encodeURIComponent).join('/'), target: '_blank', rel: 'noopener', text: ' ' + label }) : null;
+    every(2000, async () => {
+      let d;
+      try { d = await api('GET', '/sessions/' + encodeURIComponent(id) + '/actions' + (after ? '?after=' + after : '')); } catch (_) { return; }
+      after = d.next || after;
+      for (const a of d.entries || []) {
+        const name = a.tool + (a.action ? ' ' + a.action : '') + (a.step != null ? ' (step ' + a.step + ')' : '');
+        const target = (a.targets || []).map(t => t.desc).filter(Boolean).join(', ');
+        acts.prepend(el('div', {}, el('span', { class: 'muted', text: new Date(a.ts).toLocaleTimeString() + ' ' }), el('strong', { text: name }),
+          el('span', { class: 'muted', text: ' ' + a.ms + ' ms ' }), a.ok ? 'ok' : el('strong', { text: a.error ? a.error.code : 'failed' }),
+          target ? el('span', { class: 'mono', text: ' ' + target }) : null,
+          a.url_after ? el('span', { class: 'muted', text: ' ' + a.url_after }) : null,
+          a.private ? el('span', { class: 'muted', text: ' (private: page not recorded)' }) : null,
+          a.thumbs ? shot(a.thumbs.before, 'before') : null, a.thumbs ? shot(a.thumbs.after, 'after') : null));
+      }
+      while (acts.childNodes.length > 200) acts.lastChild.remove();
     });
   }
 

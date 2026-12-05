@@ -85,12 +85,13 @@ func TestOneShotPipedMCP(t *testing.T) {
 		}
 	}
 	list, _ := json.Marshal(got["2"])
-	if strings.Contains(string(list), `"record"`) || !strings.Contains(string(list), `"snapshot"`) {
+	// record is listed with the part that is built (log, export) only.
+	if !strings.Contains(string(list), `"record"`) || strings.Contains(string(list), `"start"`) || !strings.Contains(string(list), `"snapshot"`) {
 		t.Errorf("tools/list = %s", list)
 	}
-	hidden, _ := json.Marshal(got["4"])
-	if !strings.Contains(string(hidden), "NOT_IMPLEMENTED") {
-		t.Errorf("hidden tool = %s", hidden)
+	unbuilt, _ := json.Marshal(got["4"])
+	if !strings.Contains(string(unbuilt), "NOT_IMPLEMENTED") {
+		t.Errorf("unbuilt record action = %s", unbuilt)
 	}
 }
 

@@ -29,6 +29,10 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 	)
 	sn, err := a.svc.Use(ctx, CallerOf(ctx, c), ref, acc, func(ctx context.Context, b *runtime.Browser) error {
 		name = b.Session().Name()
+		rc := recOf(ctx)
+		if rc != nil {
+			ctx = a.recBefore(ctx, c, rc, b)
+		}
 		res, err := fn(ctx, b)
 		if err == nil && res != nil && res.Error != nil {
 			// A step a pause cut short reports why the call stopped (Do adds the pause's details).
@@ -45,6 +49,9 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 		tab = b.Tabs.ActiveTab()
 		background = b.Session().Notices()
 		r = res
+		if rc != nil {
+			a.recAfter(ctx, c, rc, b)
+		}
 		return err
 	})
 	if r != nil && err != nil && action.CodeOf(err) == session.CodePaused {

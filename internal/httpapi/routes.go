@@ -65,6 +65,8 @@ func (s *Server) routes() {
 		http.MethodPost: {classAgent, s.withClient(s.callTool)},
 	})
 	s.hitlRoutes(add)
+	s.telemetryRoutes(add)
+	s.recordingRoutes(add)
 	s.dashboardRoutes(add)
 	add("/v1/admin/shutdown", route{http.MethodPost: {classOperator, s.shutdown}})
 	add("/v1/{tool}", route{http.MethodPost: {classAgent, s.withClient(s.callTool)}})

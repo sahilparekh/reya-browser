@@ -82,6 +82,12 @@ type ToolSpec struct {
 	// a served registry (see [Registry.Bind]) leaves it out of tool lists and help; calling it by
 	// name returns NOT_IMPLEMENTED with a hint.
 	Planned bool
+	// Served, set on a Planned tool, is the parameter struct of the part that is built: a served
+	// registry that binds a handler to the tool lists and validates it with this smaller schema
+	// (and no longer treats it as planned), while the catalog keeps Params.
+	Served any
+	// ServedDescription replaces Description while only the Served part is served.
+	ServedDescription string
 	// CLI holds the command line mapping.
 	CLI CLI
 	// Examples has at least one example per `action` value (or one example if the tool has none).
@@ -92,7 +98,23 @@ type ToolSpec struct {
 	schema   *jsonschema.Schema
 	resolved *jsonschema.Resolved
 	actions  []string
+
+	served *servedSchema
+	// full, on a served copy of a planned tool, is the catalog spec: a call valid for it but not
+	// for the built part is answered NOT_IMPLEMENTED, not INVALID_PARAMS.
+	full *ToolSpec
 }
+
+// servedSchema is the schema of a tool's Served params.
+type servedSchema struct {
+	schema   *jsonschema.Schema
+	resolved *jsonschema.Resolved
+	actions  []string
+}
+
+// Servable reports whether a served registry that binds the tool serves it: it is built, or it
+// has a built part (Served).
+func (s *ToolSpec) Servable() bool { return !s.Planned || s.served != nil }
 
 // Schema returns the tool's input JSON schema. It is nil until the spec is registered.
 // Callers must not modify it.

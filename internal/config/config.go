@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
+	"github.com/reya-ai/reya-browser/internal/webhook"
 )
 
 // Config is the effective configuration. Every leaf field has a dotted key (its TOML path, e.g.
@@ -42,6 +43,7 @@ type Config struct {
 	Walls     Walls     `toml:"walls"`
 	Dashboard Dashboard `toml:"dashboard"`
 	Live      Live      `toml:"live"`
+	Record    Record    `toml:"record"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -342,8 +344,24 @@ type Update struct {
 // Webhooks configures event delivery to HTTP endpoints.
 type Webhooks struct {
 	// URLs receive event notifications. They often embed tokens, so `config show` masks their
-	// userinfo and query strings.
+	// userinfo and query strings. Each must be https, or http to a loopback address (any http
+	// with allow_http); this is checked when the service starts. Each endpoint gets its own
+	// signing secret (`reya-browser webhook secret ID`).
 	URLs []string `toml:"urls" redact:"url"`
+	// Events are the event types sent to every endpoint, as names or globs such as "session.*";
+	// empty means the default set. Only low-volume types can be chosen (see the README); a
+	// pattern that selects none of them is refused.
+	Events []string `toml:"events"`
+	// AllowHTTP lets endpoints use plain http to hosts that are not loopback. Deliveries are
+	// signed but not encrypted then.
+	AllowHTTP bool `toml:"allow_http"`
+	// Timeout bounds one delivery attempt (1s to 60s).
+	Timeout Duration `toml:"timeout"`
+	// MaxAttempts is how often one event is tried before it is given up (1 to 20).
+	MaxAttempts int `toml:"max_attempts"`
+	// QueueSize bounds the events waiting per endpoint (1 to 100000); more are dropped and
+	// counted.
+	QueueSize int `toml:"queue_size"`
 }
 
 // Stealth configures how sessions present themselves to sites.
@@ -472,6 +490,33 @@ type Live struct {
 	PrivateTakeover bool `toml:"private_takeover"`
 }
 
+// Record configures the action log: one entry per agent command in each session (arguments,
+// result summary, timing, tab, addresses before and after, and how each target element can be
+// found again), kept under <data>/recordings and exported as a trace archive. Everything stored
+// is masked like the agent channel.
+type Record struct {
+	// Enabled keeps the action log.
+	Enabled bool `toml:"enabled"`
+	// Thumbs takes small masked screenshots: off, after (each page action) or both (before
+	// and after). Each costs one masked screenshot on the action's path, so it is off by default.
+	Thumbs string `toml:"thumbs"`
+	// Locators records, for each element an action targets, the ways a later run could find it
+	// again (test id, label, text, CSS path, XPath …). It costs one call in our isolated world
+	// per targeted action.
+	Locators bool `toml:"locators"`
+	// RetentionDays removes recordings this many days after their last write; 0 keeps them.
+	RetentionDays int `toml:"retention_days"`
+	// MaxSessionMB caps one session's log and screenshots; later commands are not logged.
+	MaxSessionMB int `toml:"max_session_mb"`
+	// ExportMaxMB caps a trace archive.
+	ExportMaxMB int `toml:"export_max_mb"`
+	// KeepNetwork saves the session's network log beside its recording when the session ends,
+	// so a later trace export includes it: off, meta (requests, headers, timings) or bodies
+	// (also text bodies, within the network layer's limits). It is masked and redacted like a
+	// HAR export.
+	KeepNetwork string `toml:"keep_network"`
+}
+
 // MaxNetworkEntries is the largest network.max_entries.
 const MaxNetworkEntries = 50_000
 
@@ -519,7 +564,7 @@ func Default(d Dirs) Config {
 		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto"},
 		MCP:       MCP{Tools: "all", MaxTokens: 3000},
 		Update:    Update{Check: true, Channel: "stable"},
-		Webhooks:  Webhooks{URLs: []string{}},
+		Webhooks:  Webhooks{URLs: []string{}, Events: []string{}, Timeout: Duration(10 * time.Second), MaxAttempts: 8, QueueSize: 1000},
 		Stealth:   Stealth{Identity: true},
 		Input:     Input{Mode: "fast"},
 		Proxy:     Proxy{Check: "on", CheckURL: DefaultProxyCheckURL},
@@ -529,6 +574,8 @@ func Default(d Dirs) Config {
 		Shots:     Shots{MaxDim: 1568, MaxBytes: 5 << 20},
 		Dashboard: Dashboard{Enabled: true},
 		Live:      Live{FPS: 10, Quality: 60, MaxWidth: 1280, MaxHeight: 800, MaxViewers: 5, PrivateTakeover: true},
+		Record: Record{Enabled: true, Thumbs: "off", Locators: true, RetentionDays: 7, MaxSessionMB: 256, ExportMaxMB: 1024,
+			KeepNetwork: "meta"},
 	}
 }
 
@@ -639,6 +686,20 @@ func (c *Config) Validate() error {
 		bad("mcp.tools", `must be "all" or a comma-separated list of tool names`)
 	}
 	oneOf("update.channel", c.Update.Channel, "stable", "beta")
+	if len(c.Webhooks.Events) > 0 {
+		if _, err := webhook.ExpandEvents(c.Webhooks.Events); err != nil {
+			bad("webhooks.events", "%v", err)
+		}
+	}
+	if t := c.Webhooks.Timeout.Std(); t < time.Second || t > time.Minute {
+		bad("webhooks.timeout", "%s must be between 1s and 60s", c.Webhooks.Timeout)
+	}
+	if n := c.Webhooks.MaxAttempts; n < 1 || n > 20 {
+		bad("webhooks.max_attempts", "%d must be between 1 and 20", n)
+	}
+	if n := c.Webhooks.QueueSize; n < 1 || n > 100_000 {
+		bad("webhooks.queue_size", "%d must be between 1 and 100000", n)
+	}
 	if strings.TrimSpace(c.Downloads.Dir) == "" {
 		bad("downloads.dir", "must not be empty")
 	}
@@ -724,6 +785,19 @@ func (c *Config) Validate() error {
 	}
 	if d := c.Display.Depth; d != 24 && d != 30 {
 		bad("display.depth", "%d must be 24 or 30", d)
+	}
+	c.Record.Thumbs = strings.ToLower(strings.TrimSpace(c.Record.Thumbs))
+	oneOf("record.thumbs", c.Record.Thumbs, "off", "after", "both")
+	c.Record.KeepNetwork = strings.ToLower(strings.TrimSpace(c.Record.KeepNetwork))
+	oneOf("record.keep_network", c.Record.KeepNetwork, "off", "meta", "bodies")
+	if v := c.Record.RetentionDays; v < 0 || v > 3650 {
+		bad("record.retention_days", "%d must be between 0 (keep) and 3650", v)
+	}
+	if v := c.Record.MaxSessionMB; v < 1 || v > 65536 {
+		bad("record.max_session_mb", "%d must be between 1 and 65536", v)
+	}
+	if v := c.Record.ExportMaxMB; v < 1 || v > 65536 {
+		bad("record.export_max_mb", "%d must be between 1 and 65536", v)
 	}
 	return errors.Join(errs...)
 }

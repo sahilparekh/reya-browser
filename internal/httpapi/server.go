@@ -120,8 +120,14 @@ type Options struct {
 	// HITL serves the operator routes that pause, take over and hand back sessions, check
 	// profiles and answer secret requests. Nil answers them with NOT_IMPLEMENTED.
 	HITL HITL
+	// Telemetry serves /metrics and the operator's webhook routes, and counts tool calls. Nil
+	// answers them with NOT_IMPLEMENTED.
+	Telemetry Telemetry
 	// Events is the event bus for event streams. Nil answers them with NOT_IMPLEMENTED.
 	Events EventSource
+	// Recordings serves the operator's action log and trace export routes. Nil answers them
+	// with NOT_IMPLEMENTED.
+	Recordings Recordings
 	// Dashboard is the web dashboard served under /ui on TCP listeners, nil for none. Its
 	// routes take no bearer token; a browser signs in with a code from POST /v1/dashboard/login.
 	Dashboard Dashboard
@@ -270,7 +276,12 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 		o.Secrets = h
 	}
 	o.Events = svc.Bus()
+	o.Recordings = svc
 	o.HITL = serviceHITL{svc}
+	o.Telemetry = svc
+	if o.Registry, err = instrumentTools(o.Registry, svc); err != nil {
+		return nil, err
+	}
 	if o.Dashboard == nil {
 		o.Dashboard = newDashboard(svc, o)
 	}

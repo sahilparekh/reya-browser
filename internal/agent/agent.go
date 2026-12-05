@@ -47,11 +47,11 @@ func New(svc *runtime.Service) *Agent {
 		"session": a.session, "profile": a.profile, "secret": a.secret,
 		"screenshot": a.screenshot,
 		"human":      a.human,
-		"record": tools.NotImplementedWith(
-			"use events for what happened in the session, and network har to export traffic"),
+		"record":     a.record,
 	}
 	for name, h := range a.handlers {
-		a.handlers[name] = a.guardPlaceholders(name, h)
+		// Every call is logged in the session's action log, refusals included.
+		a.handlers[name] = a.recordCalls(name, a.guardPlaceholders(name, h))
 	}
 	return a
 }

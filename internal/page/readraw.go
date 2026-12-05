@@ -70,7 +70,7 @@ func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *act
 			if err != nil {
 				return err
 			}
-			p.noteHandle(r, h)
+			p.noteHandle(ctx, r, h)
 			res, err := cdproto.Call(ctx, h.sess, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: hold,
 				ObjectID: h.obj, Arguments: []*runtime.CallArgument{{ObjectID: h.obj}}, ObjectGroup: p.group})
 			if err != nil {
