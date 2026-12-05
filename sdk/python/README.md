@@ -2,7 +2,7 @@
 
 Python client for the [Reya Browser](https://github.com/sahilparekh/reya-browser) agent API: a
 synchronous `Client` and an asyncio `AsyncClient`, standard library only, typed (`py.typed`),
-Python 3.9 or later.
+Python 3.10 or later.
 
 > **Not on PyPI yet.** Nothing is published, and the package carries the
 > `Private :: Do Not Upload` classifier, which PyPI refuses, so it cannot be uploaded by accident.

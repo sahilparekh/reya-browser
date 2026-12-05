@@ -111,7 +111,7 @@ jobs:
         with:
           # The oldest supported version first; the last one is the default python.
           python-version: |
-            3.9
+            3.10
             3.13
       - uses: actions/setup-node@v4
         with:
@@ -128,7 +128,7 @@ jobs:
         env:
           REYA_BROWSER_BIN: ${{ runner.temp }}/reya-browser
         run: |
-          python3.9 -m venv .venv
+          python3.10 -m venv .venv
           .venv/bin/pip install --disable-pip-version-check -q mypy==1.19.1 build==1.4.4
           .venv/bin/mypy
           .venv/bin/python -m unittest discover -v -s tests -p 'test_*.py'
