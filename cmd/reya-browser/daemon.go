@@ -156,6 +156,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	logFile := fs.String("log-file", "", "write diagnostics to this file instead of stderr")
 	verbose := fs.Bool("verbose", false, "log debug details")
+	okIfRunning := fs.Bool("exit-ok-if-running", false, "exit 0 instead of 3 when another daemon already serves this directory (for service managers that restart any failed job)")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `Usage: reya-browser daemon [flags]
 
@@ -223,7 +224,12 @@ Flags:
 		case <-force.Done():
 		}
 	}()
-	return serveDaemon(ctx, daemonSetup{Config: loaded.Config, Dirs: dirs, Log: log, Force: force, Started: scrubSecretEnv}, stderr)
+	code = serveDaemon(ctx, daemonSetup{Config: loaded.Config, Dirs: dirs, Log: log, Force: force, Started: scrubSecretEnv}, stderr)
+	if code == daemonExitRunning && *okIfRunning {
+		log.Info("not starting: another daemon already serves this directory; exiting 0 (--exit-ok-if-running)")
+		return 0
+	}
+	return code
 }
 
 // scrubSecretEnv removes our token, key and password variables from this process's

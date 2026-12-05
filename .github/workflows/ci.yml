@@ -70,9 +70,28 @@ jobs:
           echo "binary size: $size bytes"
           test "$size" -le 20971520
 
+  image:
+    # The container image is built here and smoke-tested; it is never pushed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the image
+        run: docker build --build-arg VERSION=ci --build-arg COMMIT="${GITHUB_SHA::7}" -t reya-browser:ci .
+      - name: allow user namespaces for Chrome's sandbox
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, inside containers
+        # too. The image keeps Chrome's sandbox, so the runner must allow them (README: Docker).
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: smoke test
+        run: docker/smoke-test.sh reya-browser:ci
+      - name: compose files
+        run: |
+          mkdir -p secrets && (umask 077 && head -c 32 /dev/urandom | base64 > secrets/vault-key)
+          docker compose -f compose.yaml -f compose.expose.yaml config --quiet
+
   install-script:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck install.sh
-        run: shellcheck install.sh
+        run: shellcheck install.sh docker/entrypoint.sh docker/smoke-test.sh

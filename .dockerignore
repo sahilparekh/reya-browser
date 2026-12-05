@@ -1,0 +1,11 @@
+# Only what the image build needs is sent to the builder; everything else stays out.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!docker/
+!LICENSE
+**/*_test.go
+**/testdata/
+!internal/stealth/detect/testdata/

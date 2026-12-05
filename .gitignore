@@ -10,3 +10,6 @@ ROADMAP.md
 *.out
 .DS_Store
 /cmd/reya-browser/reya-browser
+
+# Local secrets for compose.yaml (the vault key file)
+/secrets/

@@ -290,6 +290,11 @@ func TestDaemonLifecycle(t *testing.T) {
 		!strings.Contains(second.String(), "already running") {
 		t.Errorf("second daemon: %d %q", code, second.String())
 	}
+	// The LaunchAgent's flag turns that refusal into exit 0, so launchd does not restart it.
+	var okOut, okErr bytes.Buffer
+	if code := run([]string{"daemon", "--exit-ok-if-running"}, &okOut, &okErr); code != 0 || !strings.Contains(okErr.String(), "already running") {
+		t.Errorf("second daemon with --exit-ok-if-running: %d %q", code, okErr.String())
+	}
 	out.Reset()
 	errb.Reset()
 	if code := startWith(nil, &out, &errb, p.spawn); code != 0 || !strings.Contains(out.String(), "already running") || len(p.runs) != 1 {

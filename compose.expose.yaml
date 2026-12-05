@@ -1,0 +1,46 @@
+# Opt-in: let agents outside the container reach the API (see "Docker" in README.md).
+#
+#   docker compose -f compose.yaml -f compose.expose.yaml up -d
+#
+# The service then listens on the container's network interface (server.allow_remote), which
+# it does only with both tokens set explicitly: they are kept in files, created on first start
+# with mode 0600. Every request still needs a token, and the Host header must be a loopback
+# name or one listed in server.allowed_hosts. The port is published on the host's loopback
+# only; agents on other machines cannot reach it.
+services:
+  reya-browser:
+    environment:
+      REYA_BROWSER_SERVER_BIND: 0.0.0.0
+      REYA_BROWSER_SERVER_ALLOW_REMOTE: "true"
+      # Agents on the compose network call http://reya-browser:9333; that Host is accepted.
+      REYA_BROWSER_SERVER_ALLOWED_HOSTS: reya-browser
+      REYA_BROWSER_SERVER_API_TOKEN_FILE: /agent-token/agent-token
+      REYA_BROWSER_SERVER_OPERATOR_TOKEN_FILE: /data/operator-token
+    ports:
+      - "127.0.0.1:9333:9333"
+    volumes:
+      # The agent token alone, in its own volume, so an agent container can mount it without
+      # seeing the operator token, the vault or the profiles in /data.
+      - agent-token:/agent-token
+
+  # An example agent: it gets the agent token (read-only) and nothing else. It runs as the
+  # same user id as the service, because the token file is readable by that user only. The
+  # token reaches curl on stdin, not on its command line. Replace it with your agent:
+  #   docker compose -f compose.yaml -f compose.expose.yaml run --rm agent
+  agent:
+    image: curlimages/curl:8.11.1
+    profiles: [example-agent]
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        printf 'header = "Authorization: Bearer %s"\n' "$$(cat /agent-token/agent-token)"
+        | curl -sS -K - http://reya-browser:9333/v1/health
+    volumes:
+      - agent-token:/agent-token:ro
+    depends_on:
+      reya-browser:
+        condition: service_healthy
+
+volumes:
+  agent-token:

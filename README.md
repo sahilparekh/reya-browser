@@ -61,6 +61,132 @@ like the session's persona screen, and stops it when the last session using it e
 `display.depth` (24) and `display.share` (true) tune it; `reya-browser doctor` shows what headed sessions would use
 and `reya-browser status` lists running virtual displays. No window manager is run.
 
+### Running as a service
+
+`reya-browser start` runs the background service until it is stopped or the machine restarts. To have it start at
+login and come back after a crash, let your own service manager run it:
+
+```bash
+reya-browser service install     # macOS: a LaunchAgent; Linux: a systemd user unit
+reya-browser service status      # installed, up to date, running (--json)
+reya-browser service uninstall   # stop it (closing its sessions) and remove the job
+```
+
+- **macOS:** `~/Library/LaunchAgents/ai.reya.browser.plist`, loaded into your login session (`launchctl bootstrap
+  gui/<uid>`), so headed browsers can open windows. It needs a login at the screen; over SSH alone, use `start`.
+- **Linux:** `~/.config/systemd/user/reya-browser.service`, enabled and started with `systemctl --user`. A user unit
+  stops when your last login session ends; `loginctl enable-linger $USER` keeps it running without one. Where
+  `systemctl --user` cannot reach a user manager (logged in through `su`, many containers), install says so and
+  changes nothing.
+- The job runs `reya-browser daemon` from the path you ran `reya-browser` by (a package manager's link in `bin`
+  is kept, not resolved to the versioned file behind it). Install warns when that path is in a temporary
+  directory or looks versioned, and `service status` says when the job's binary no longer exists.
+- The job restarts the service when it fails, not when it stops normally: `reya-browser stop` stops it until the
+  next login or `service install`. When a service started by hand already runs, the job does not keep retrying
+  (systemd: `RestartPreventExitStatus`; launchd: the daemon's `--exit-ok-if-running` exits 0). Its log is
+  `daemon.log` in the log directory (`reya-browser paths`); on macOS the process's own output goes to
+  `service.log` beside it.
+- The job file holds no token, key or password. Only the variables that move the data, config and cache
+  directories (`REYA_BROWSER_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`) are copied into it; put
+  other settings in `config.toml`.
+- `service install` is safe to repeat: an unchanged job is left alone (and started if it was stopped), a changed
+  one is reloaded and restarted, also when an earlier install wrote the file but failed before the service
+  manager took it up. It refuses to run as root, where the browser would have to run without its sandbox, unless you
+  pass `--allow-root`, and it refuses while a service started with `reya-browser start` is running.
+
+### Docker
+
+The image holds the binary, Debian's Chromium (the same package on amd64 and arm64), Xvfb for headed sessions,
+fonts (Latin, CJK, colour emoji) and `tini` as process 1, which forwards signals and reaps orphaned browser
+processes. The service runs as the unprivileged user `rb` (uid 10001). Everything it keeps is in the volume `/data`
+(`REYA_BROWSER_HOME`): `config.toml`, the token files, the vault, profiles, recordings and logs, in a `0700`
+directory. Nothing secret is in the image.
+
+```bash
+mkdir -p secrets && (umask 077 && head -c 32 /dev/urandom | base64 > secrets/vault-key)
+sudo chown 10001:10001 secrets/vault-key       # Linux hosts only; see "Vault key" below
+docker compose up -d --build                   # compose.yaml: nothing published
+docker compose exec reya-browser reya-browser status
+docker compose exec reya-browser reya-browser doctor
+```
+
+A container started with `docker run` needs the same settings as `compose.yaml`: `--shm-size=1g`,
+`--security-opt seccomp=docker/seccomp-chrome.json` (Docker reads the profile on the client, so give a path on the
+machine where you run `docker`; in `compose.yaml` the relative path is resolved by the compose client against the
+compose file's directory), a volume on `/data` (a host directory mounted there must belong to uid 10001; the
+entrypoint stops with a message saying so otherwise), and `--stop-timeout 90` so sessions can
+close before Docker kills the service. Stop it with `docker compose stop`, which asks the service to close its
+sessions and stop. `reya-browser stop` inside the container also ends the service and the container with it, but
+the compose file's `restart: unless-stopped` then starts it again. The health check runs `reya-browser status`.
+
+**Reaching the API.** The service listens on loopback and checks the `Host` header, and in a container that
+loopback is the container's own: a port published with `-p` arrives on the container's network interface, not on
+its loopback, so with the defaults nothing outside the container reaches the API. Three ways in:
+
+1. **Inside the container (the default).** `docker compose exec reya-browser reya-browser …` runs any command,
+   and `docker compose exec -T reya-browser reya-browser mcp` serves MCP on stdin and stdout to a client on the
+   host (`claude mcp add reya-browser -- docker compose -f /path/to/compose.yaml exec -T reya-browser reya-browser mcp`).
+   Like `reya-browser mcp` anywhere, it runs its own browser sessions in that process.
+2. **Published to the host's loopback (opt-in).** `docker compose -f compose.yaml -f compose.expose.yaml up -d`
+   makes the service listen on the container's interface (`server.bind = 0.0.0.0`, `server.allow_remote = true`)
+   and publishes it as `127.0.0.1:9333` on the host only. The service accepts that only with both tokens set
+   explicitly, so the opt-in names two token files, which the image's entrypoint creates on first start (random,
+   `0600`, never printed). Every request still needs a token. The `Host` header must be a loopback name, which is
+   what a client on the host sends, or `reya-browser`, which `server.allowed_hosts` adds for agents on the compose
+   network (`http://reya-browser:9333`). Any container on that network can connect and try; none gets in without
+   the agent token. The dashboard stays refused on this listener unless you also set
+   `REYA_BROWSER_DASHBOARD_ALLOW_REMOTE=true`. Publishing on `0.0.0.0` or on another machine's network is possible
+   with the same settings, and it puts a browser that holds your sign-ins one token away from that network.
+3. **Host networking (Linux).** With `network_mode: host` the container's loopback is the host's, and the
+   defaults work unchanged: the same exposure as installing the binary on the host.
+
+**Tokens.** Without the opt-in, the service creates `api-token` (the agent token) and `operator-token` in `/data`
+on first start, `0600`, owned by `rb`. With it, the agent token is `/agent-token/agent-token`, in a volume of its
+own that an agent container can mount read-only without seeing `/data` (it must run as uid 10001 to read the
+file; see the example `agent` service in `compose.expose.yaml`), and the operator token is `/data/operator-token`.
+The operator rarely needs the operator token itself: `stop`, `dashboard`, `secret provide`, `session …` and
+`webhook …` run inside the container read it there (`docker compose exec reya-browser reya-browser stop`). To copy a
+token to a client on the host, `docker compose exec reya-browser cat /agent-token/agent-token` prints it to your
+terminal only. Tokens are never build arguments, environment variables or image layers, and the service never
+writes them to its log (`docker logs`). Passing a token as `REYA_BROWSER_API_TOKEN` also works, but environment
+variables show in `docker inspect`; prefer the files.
+
+**Vault key.** Without an OS keyring, the vault takes its key from `REYA_BROWSER_VAULT_KEY_FILE`, which
+`compose.yaml` points at a secret mounted from `secrets/vault-key`. Keep the key off the data volume (the vault
+refuses a key file inside it): a backup of `/data` alone then holds only ciphertext. The service accepts the file
+only when it belongs to `rb` with mode `0600` or `0400`, or to root without write access for others. Without
+Swarm, Compose mounts a file-backed secret straight from the host file, and the `uid`, `gid` and `mode` given in
+`compose.yaml` may be ignored: on Linux the file in the container keeps the host file's owner and mode. So on
+Linux give the host file to uid 10001 yourself (`sudo chown 10001:10001 secrets/vault-key`, mode `0600` or
+`0400`). Docker Desktop shows a bind-mounted file as the container user's. Store secrets with
+`docker compose exec reya-browser reya-browser secret add NAME --domains SITE`.
+
+**Chrome's sandbox.** Chrome isolates its renderers with user, PID and network namespaces. Docker's default
+seccomp profile refuses the calls that create them, and Chrome then does not start (`its sandbox could not
+start`). `docker/seccomp-chrome.json` is Docker's default profile (from moby, Apache-2.0) with one rule added that
+allows `clone` and `unshare` with namespace flags; nothing else changes. The trade-off: every process in the
+container may create user namespaces, which exposes more of the kernel to code running there, in return for
+keeping Chrome's renderer sandbox, so that a compromised page is still confined inside the container. Hosts that
+restrict unprivileged user namespaces further (Ubuntu 23.10 and later, with
+`kernel.apparmor_restrict_unprivileged_userns=1`) also refuse them inside containers; allow them with that sysctl
+set to 0 or with an AppArmor profile for the container that permits `userns`. The alternatives are worse:
+`seccomp=unconfined` lifts every seccomp restriction, and running the container as root makes the service add
+`--no-sandbox` (it warns, and pages can detect it). The project has no setting that turns the sandbox off for a
+normal user.
+
+**Shared memory.** Docker gives a container 64 MB of `/dev/shm`. Below 512 MiB the service adds
+`--disable-dev-shm-usage`, which works but is one more thing pages can notice, so the compose file sets
+`shm_size: 1gb`.
+
+**Headed sessions.** Sessions are headless unless asked otherwise (there is no display in the container). With
+`REYA_BROWSER_BROWSER_HEADLESS=false` or `REYA_BROWSER_DISPLAY_MODE=virtual`, the service starts Xvfb itself, as
+on any Linux server.
+
+**Building.** `docker build -t reya-browser .` builds for the machine's architecture;
+`docker buildx build --platform linux/amd64,linux/arm64 .` builds both. `VERSION`, `COMMIT` and `DATE` build
+arguments stamp the version; never pass a secret as a build argument, since build arguments stay in the image's
+history. `docker/smoke-test.sh IMAGE` starts an image with the network opt-in and checks it end to end; CI runs it.
+
 ### Dashboard and live view
 
 The background service serves a small web dashboard on its loopback listener (`/ui` on the service's TCP port).

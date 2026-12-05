@@ -45,6 +45,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStop(args[1:], stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
+	case "service":
+		return runService(args[1:], defaultServiceEnv(), stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
 	case "dashboard":
@@ -108,6 +110,8 @@ Commands:
   stop      stop the background service, closing its sessions (--force kills it)
   status    show whether the background service runs, where it listens, its sessions
   daemon    run the background service in the foreground
+  service install|uninstall|status
+            run the background service under launchd (macOS) or systemd --user (Linux)
   dashboard [SESSION] [--open]     sign this machine's browser in to the service's dashboard
                                    (sessions, live view and takeover, secret requests, vault)
   version   print version information

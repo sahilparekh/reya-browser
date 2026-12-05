@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by reya-browser service install; reya-browser service uninstall removes it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.reya.browser</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/reya-browser</string>
+		<string>daemon</string>
+		<string>--log-file</string>
+		<string>/home/ada/.local/share/reya-browser/logs/daemon.log</string>
+		<string>--exit-ok-if-running</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>90</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>/home/ada/.local/share/reya-browser/logs/service.log</string>
+	<key>StandardErrorPath</key>
+	<string>/home/ada/.local/share/reya-browser/logs/service.log</string>
+</dict>
+</plist>

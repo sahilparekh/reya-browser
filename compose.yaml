@@ -1,0 +1,46 @@
+# Reya Browser in a container (see "Docker" in README.md).
+#
+#   mkdir -p secrets && (umask 077 && head -c 32 /dev/urandom | base64 > secrets/vault-key)
+#   docker compose up -d --build
+#   docker compose exec reya-browser reya-browser status
+#
+# As written, nothing is published: the API listens on the container's own loopback, as on a
+# desktop. To let agents on the host or in other containers reach it, add the opt-in file:
+#
+#   docker compose -f compose.yaml -f compose.expose.yaml up -d
+name: reya-browser
+
+services:
+  reya-browser:
+    build: .
+    image: reya-browser:local
+    restart: unless-stopped
+    # Closing sessions cleanly can take a while; Docker's default of 10 s would cut it short.
+    stop_grace_period: 90s
+    # Chrome keeps its renderers' shared memory here; the 64 MB default is too small (the
+    # service would add --disable-dev-shm-usage, which pages can notice).
+    shm_size: 1gb
+    # Chrome's sandbox needs user namespaces, which Docker's default seccomp profile refuses.
+    # This profile is Docker's default plus those calls; see README.md before changing it.
+    security_opt:
+      - seccomp=./docker/seccomp-chrome.json
+    environment:
+      # The vault's key comes from a mounted secret file, never from the image or a variable.
+      REYA_BROWSER_VAULT_KEY_FILE: /run/secrets/reya_vault_key
+    secrets:
+      # Readable by the image's user only. Without Swarm the uid/gid/mode below may be ignored
+      # for a file-backed secret, so on Linux the host file itself must belong to uid 10001
+      # (see README.md); Docker Desktop maps the owner by itself.
+      - source: reya_vault_key
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+    volumes:
+      - reya-data:/data
+
+secrets:
+  reya_vault_key:
+    file: ./secrets/vault-key
+
+volumes:
+  reya-data:

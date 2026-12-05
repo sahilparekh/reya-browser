@@ -1,0 +1,19 @@
+# Written by reya-browser service install; reya-browser service uninstall removes it.
+[Unit]
+Description=Reya Browser background service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart="/Users/ada/My Tools/r&d <x> 100%%/$HOME/reya-browser" "daemon" "--log-file" "/Users/ada/Library/Logs/re\"ya\" 5%% $$x\\/daemon.log"
+Environment="REYA_BROWSER_HOME=/Users/ada/Reya Data/50%% & more"
+Environment="XDG_DATA_HOME=/srv/\"d\"$x"
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2 3
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
