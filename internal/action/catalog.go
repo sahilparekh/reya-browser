@@ -220,6 +220,8 @@ func NavigationFailed(url, netErr string) *Error {
 	switch {
 	case strings.Contains(netErr, "NAME_NOT_RESOLVED"):
 		hint = "Check the host name; it does not resolve."
+	case strings.Contains(netErr, "CERT_VERIFIER_CHANGED"):
+		hint = "The browser was reconfiguring its certificate checks (it does this shortly after starting) and dropped the request before any response; nothing loaded. Open the URL again."
 	case strings.Contains(netErr, "CERT"):
 		hint = "The site's certificate is invalid."
 	case strings.Contains(netErr, "ABORTED"):

@@ -80,19 +80,51 @@ func (p *Page) Navigate(ctx context.Context, o NavigateOptions) *action.Result {
 	return r
 }
 
+// Retries of a navigation the browser aborted itself (see retryNavError).
+const (
+	navRetries    = 2
+	navRetryDelay = 200 * time.Millisecond
+)
+
+// retryNavError reports whether a main-frame navigation that failed with errText may be sent
+// again unchanged. Only net::ERR_CERT_VERIFIER_CHANGED qualifies: the browser raises it on
+// requests still waiting for a connection when its certificate verifier is reconfigured (it
+// does so once on its own shortly after start-up), so the request never got a response and
+// nothing reached the page. Only a GET is ever retried; a navigation carrying a body, such as
+// a form POST, never is.
+func retryNavError(method, errText string) bool {
+	return method == "GET" && strings.Contains(errText, "ERR_CERT_VERIFIER_CHANGED")
+}
+
 func (p *Page) navigate(ctx context.Context, r *action.Result, u string, nl *navLimit) error {
 	timeout := nl.timeout
 	nctx, cancel := context.WithDeadline(ctx, nl.deadline)
 	defer cancel()
-	res, err := cdproto.Call(nctx, p.s, page.Navigate, page.NavigateParams{URL: u})
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = cdproto.Call(sctx, p.s, page.StopLoading, cdproto.Empty{})
-			scancel()
-			return action.NavigationTimeout(u, timeout.Seconds())
+	var res page.NavigateResult
+	for attempt := 0; ; attempt++ {
+		var err error
+		// Page.navigate always loads the URL with a GET.
+		res, err = cdproto.Call(nctx, p.s, page.Navigate, page.NavigateParams{URL: u})
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				_, _ = cdproto.Call(sctx, p.s, page.StopLoading, cdproto.Empty{})
+				scancel()
+				return action.NavigationTimeout(u, timeout.Seconds())
+			}
+			return err
 		}
-		return err
+		if attempt >= navRetries || !retryNavError("GET", res.ErrorText) || time.Until(nl.deadline) <= navRetryDelay {
+			break
+		}
+		p.log.Debug("navigation aborted by the browser; retrying", "error", res.ErrorText, "attempt", attempt+1)
+		t := time.NewTimer(navRetryDelay)
+		select {
+		case <-t.C:
+		case <-nctx.Done():
+			t.Stop()
+			return nctx.Err()
+		}
 	}
 	if res.ErrorText != "" {
 		if strings.Contains(res.ErrorText, "TOO_MANY_REDIRECTS") {
