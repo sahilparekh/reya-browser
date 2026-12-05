@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"os"
+	"runtime"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -139,17 +140,22 @@ func TestPoolServesOnlyItsOwnLaunch(t *testing.T) {
 	ids, _ := h.pooled()
 	headed := false
 	c, _ := caller("a")
-	for _, tc := range []struct {
+	type miss struct {
 		cfg  Config
 		miss string
-	}{
+	}
+	cases := []miss{
 		{Config{Profile: "p1", CreateProfile: true}, PoolMissProfile},
 		{Config{Viewport: &Viewport{Width: 1000, Height: 700}}, PoolMissSettings},
-		{Config{Headless: &headed}, PoolMissSettings},
 		{Config{Locale: "de-DE"}, PoolMissSettings},
 		{Config{Timezone: "Asia/Tokyo"}, PoolMissSettings},
 		{Config{Proxy: "http://proxy.test:8080"}, PoolMissSettings},
-	} {
+	}
+	// A headed launch needs a display, which a Linux machine without one cannot give.
+	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+		cases = append(cases, miss{Config{Headless: &headed}, PoolMissSettings})
+	}
+	for _, tc := range cases {
 		s, _, err := h.m.Create(ctxT(t), c, tc.cfg)
 		if err != nil {
 			t.Fatalf("%+v: %v", tc.cfg, err)
