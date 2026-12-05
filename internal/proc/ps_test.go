@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestParsePSLongArgv is 01-KILL-05: `ps -axww` output whose command line is over 4 KB is parsed
+// TestParsePSLongArgv: `ps -axww` output whose command line is over 4 KB is parsed
 // whole, so a --user-data-dir at the very end still matches, including a dir with spaces, and a
 // prefix neighbor does not.
 func TestParsePSLongArgv(t *testing.T) {

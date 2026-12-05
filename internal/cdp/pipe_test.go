@@ -158,7 +158,7 @@ func TestPipeCloseUnblocksReadAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-05: a peer that sends a message larger than the maximum size
+// A peer that sends a message larger than the maximum size
 // closes the connection with CDP_PROTOCOL_ERROR, fails pending calls, and
 // stops every goroutine. The limit is scaled down (1 MiB limit, 3 MiB message)
 // so the test stays fast under -race; TestPipeOversizeFullScale runs the
@@ -197,7 +197,7 @@ func TestPipeOversizeMessageClosesConn(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-05 at full scale: a 300 MiB message against the default 256 MiB
+// At full scale: a 300 MiB message against the default 256 MiB
 // limit. It buffers up to the limit, so it only runs when
 // REYA_CDP_FULLSCALE=1.
 func TestPipeOversizeFullScale(t *testing.T) {

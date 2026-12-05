@@ -329,7 +329,7 @@ var (
 // globals, the chromedriver cdc_ prefix).
 var jsMarkers = regexp.MustCompile(`(?i)sourceURL|reya|__playwright|__puppeteer|cdc_`)
 
-// Test 01-POL-03: no embedded script carries a banned marker. JavaScript
+// No embedded script carries a banned marker. JavaScript
 // files under internal/ are the scripts we inject (the dashboard and API UI
 // are served to people, not injected, and are skipped); Go string literals
 // outside tests must not carry a sourceURL comment either, since inline

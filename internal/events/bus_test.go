@@ -32,7 +32,7 @@ func seqRange(from, to uint64) []uint64 {
 	return out
 }
 
-// TestPublishThroughputAndLatency is 01-BUS-01: publishing sustains at least 300 000 events/s on one
+// TestPublishThroughputAndLatency: publishing sustains at least 300 000 events/s on one
 // goroutine, and p99 publish latency stays under 20 µs while subscribers are stalled. The numeric
 // thresholds are only enforced without -race and -short, since the race detector slows everything down.
 func TestPublishThroughputAndLatency(t *testing.T) {
@@ -86,7 +86,7 @@ func TestPublishThroughputAndLatency(t *testing.T) {
 	}
 }
 
-// BenchmarkPublish is the benchmark half of 01-BUS-01.
+// BenchmarkPublish is the benchmark half of TestPublishThroughputAndLatency.
 func BenchmarkPublish(b *testing.B) {
 	bus := New(Config{})
 	defer bus.Close()
@@ -99,7 +99,7 @@ func BenchmarkPublish(b *testing.B) {
 	}
 }
 
-// BenchmarkPublishParallel measures publishing from many goroutines into several sessions (01-BUS-01).
+// BenchmarkPublishParallel measures publishing from many goroutines into several sessions.
 func BenchmarkPublishParallel(b *testing.B) {
 	bus := New(Config{})
 	defer bus.Close()
@@ -114,7 +114,7 @@ func BenchmarkPublishParallel(b *testing.B) {
 	})
 }
 
-// TestReadSinceRandomCursors is 01-BUS-02: with three sessions interleaved, paging with ReadSince from random
+// TestReadSinceRandomCursors: with three sessions interleaved, paging with ReadSince from random
 // cursors, under several filters and random limits, returns exactly the expected events: no loss, no
 // duplicates, no gap while everything is retained.
 func TestReadSinceRandomCursors(t *testing.T) {
@@ -189,7 +189,7 @@ func TestReadSinceRandomCursors(t *testing.T) {
 	}
 }
 
-// TestConcurrentPublishAndRead is 01-BUS-02 under concurrency: three sessions publish at once while readers
+// TestConcurrentPublishAndRead under concurrency: three sessions publish at once while readers
 // follow with Wait. Every reader sees every event of its view exactly once and in seq order.
 func TestConcurrentPublishAndRead(t *testing.T) {
 	b := New(Config{})
@@ -270,7 +270,7 @@ func TestConcurrentPublishAndRead(t *testing.T) {
 	}
 }
 
-// TestGapAfterOverflow is 01-BUS-03: once a ring overflows, a cursor older than its retention gets
+// TestGapAfterOverflow: once a ring overflows, a cursor older than its retention gets
 // gap{oldest, dropped} along with everything still retained, and a cursor within retention gets no gap.
 func TestGapAfterOverflow(t *testing.T) {
 	b := New(Config{MaxEvents: 10})
@@ -308,7 +308,7 @@ func TestGapAfterOverflow(t *testing.T) {
 	}
 }
 
-// TestGapIsolatedPerSession is 01-BUS-03: a chatty session overflowing its ring does not evict a quiet
+// TestGapIsolatedPerSession: a chatty session overflowing its ring does not evict a quiet
 // session's events; the all-sessions view reports a gap only for what was actually lost.
 func TestGapIsolatedPerSession(t *testing.T) {
 	b := New(Config{MaxEvents: 5})
@@ -333,7 +333,7 @@ func TestGapIsolatedPerSession(t *testing.T) {
 	}
 }
 
-// TestGapByteCap is 01-BUS-03 for the byte cap: big events evict old ones before the count cap is reached,
+// TestGapByteCap for the byte cap: big events evict old ones before the count cap is reached,
 // and a single event larger than the cap is still kept as the newest.
 func TestGapByteCap(t *testing.T) {
 	big := json.RawMessage(`"` + string(bytes.Repeat([]byte("x"), 1000)) + `"`)
@@ -353,7 +353,7 @@ func TestGapByteCap(t *testing.T) {
 	}
 }
 
-// TestSubscriberLagResume is 01-BUS-03 for live consumers: a full subscriber is dropped with a lagged error
+// TestSubscriberLagResume for live consumers: a full subscriber is dropped with a lagged error
 // whose Next lets ReadSince pick up exactly where the channel stopped.
 func TestSubscriberLagResume(t *testing.T) {
 	b := New(Config{})
@@ -384,7 +384,7 @@ func TestSubscriberLagResume(t *testing.T) {
 	sub.Close() // closing an ended subscription is a no-op
 }
 
-// TestGapAfterSessionReaped is 01-BUS-03 for closed sessions: their ring stays readable for the retention
+// TestGapAfterSessionReaped for closed sessions: their ring stays readable for the retention
 // window, then is released, and old cursors get a gap instead of silently missing events.
 func TestGapAfterSessionReaped(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -425,7 +425,7 @@ func TestGapAfterSessionReaped(t *testing.T) {
 	}
 }
 
-// TestCursorFromFuture is 01-BUS-03: a cursor ahead of the bus (from before a daemon restart) restarts the
+// TestCursorFromFuture: a cursor ahead of the bus (from before a daemon restart) restarts the
 // read from the beginning and is flagged with a gap.
 func TestCursorFromFuture(t *testing.T) {
 	b := New(Config{})
@@ -437,7 +437,7 @@ func TestCursorFromFuture(t *testing.T) {
 	}
 }
 
-// TestLossIndexLongRing is 01-BUS-03 for long-lived rings: the eviction index stays bounded; cs(x) bounds
+// TestLossIndexLongRing for long-lived rings: the eviction index stays bounded; cs(x) bounds
 // always contain the exact value and are exact for cursors the ring handed out; and loss counts never
 // undercount.
 func TestLossIndexLongRing(t *testing.T) {
@@ -528,7 +528,7 @@ func TestScanCap(t *testing.T) {
 	}
 }
 
-// TestGapSumWhileFollowingAllSessions is 01-BUS-03: a follower of the all-sessions view over interleaved,
+// TestGapSumWhileFollowingAllSessions: a follower of the all-sessions view over interleaved,
 // overflowing rings accounts for every event exactly once: received + summed Dropped == published.
 func TestGapSumWhileFollowingAllSessions(t *testing.T) {
 	b := New(Config{MaxEvents: 8})
@@ -622,7 +622,7 @@ func masker(e Event) (Event, bool) {
 	return e, true
 }
 
-// TestMaskingTransformer is 01-BUS-04: with a masking transformer registered, a secret value published in
+// TestMaskingTransformer: with a masking transformer registered, a secret value published in
 // event data is never found in any ring, subscriber, ReadSince or Wait result. A transformer that panics
 // (with the secret in its panic value) drops the event and publishes events.transform_error without it.
 func TestMaskingTransformer(t *testing.T) {

@@ -26,7 +26,7 @@ func findPID(t *testing.T, rep Report, pid int) KilledProcess {
 	return KilledProcess{}
 }
 
-// TestKillProfileAndChild is 01-KILL-01: a fake browser with a child process is killed with its
+// TestKillProfileAndChild: a fake browser with a child process is killed with its
 // child, the report says confirmed_gone, and the stale lock is cleared afterwards.
 func TestKillProfileAndChild(t *testing.T) {
 	root := t.TempDir()
@@ -79,7 +79,7 @@ func TestKillProfileAndChild(t *testing.T) {
 	t.Log(rep.Summary())
 }
 
-// TestKillEscalatesToSIGKILL is 01-KILL-02: a fake that ignores SIGTERM ends by SIGKILL.
+// TestKillEscalatesToSIGKILL: a fake that ignores SIGTERM ends by SIGKILL.
 func TestKillEscalatesToSIGKILL(t *testing.T) {
 	root := t.TempDir()
 	dir := profileDir(t, root, "stubborn")
@@ -106,7 +106,7 @@ func TestKillEscalatesToSIGKILL(t *testing.T) {
 	}
 }
 
-// TestKillLeavesPrefixNeighbor is 01-KILL-03: killing "work" leaves a browser on "work2" alone,
+// TestKillLeavesPrefixNeighbor: killing "work" leaves a browser on "work2" alone,
 // while spellings of the same dir (trailing slash, symlink-resolved path) are matched.
 func TestKillLeavesPrefixNeighbor(t *testing.T) {
 	root := t.TempDir()
@@ -191,7 +191,7 @@ func (s *reuseSys) signal(pid int, sig syscall.Signal) error {
 	return s.osSys.signal(pid, sig)
 }
 
-// TestKillSkipsReusedPID is 01-KILL-04: when a pid's identity changes between listing and
+// TestKillSkipsReusedPID: when a pid's identity changes between listing and
 // signalling (pid reuse), that pid is not signalled.
 func TestKillSkipsReusedPID(t *testing.T) {
 	root := t.TempDir()

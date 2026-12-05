@@ -130,7 +130,7 @@ func TestPolicyThroughConnDenies(t *testing.T) {
 	}
 }
 
-// Test 01-POL-05 (audit half): a granted main-world call is sent, audited
+// (audit half) a granted main-world call is sent, audited
 // with the grant and its reason, and reported as detectable; strict mode
 // refuses it and writes nothing.
 func TestPolicyThroughConnGrants(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 
 const udd = "/data/profiles/work/user-data"
 
-// TestBuildFlagsExact is 01-FLAG-01 (exact argv): representative hosts produce exactly the
+// TestBuildFlagsExact (exact argv): representative hosts produce exactly the
 // documented command line, in order.
 func TestBuildFlagsExact(t *testing.T) {
 	base := []string{
@@ -71,7 +71,7 @@ func TestBuildFlagsExact(t *testing.T) {
 	}
 }
 
-// TestBuildFlagsMatrix is 01-FLAG-01 (matrix): for every OS × headless × root × /dev/shm size,
+// TestBuildFlagsMatrix (matrix): for every OS × headless × root × /dev/shm size,
 // the never-add switches are absent (except the host-managed ones exactly when the host needs
 // them), required switches are present, and every switch appears once.
 func TestBuildFlagsMatrix(t *testing.T) {
@@ -138,7 +138,7 @@ func checkArgv(t *testing.T, name string, f Flags, goos string, headless, root b
 	}
 }
 
-// TestExtraArgsValidator is 01-FLAG-02: a never-add switch in extra args is refused before launch
+// TestExtraArgsValidator: a never-add switch in extra args is refused before launch
 // unless allow_unsafe_args; managed switches are always refused; TLS bypass switches are refused
 // outside test builds even with allow_unsafe_args.
 func TestExtraArgsValidator(t *testing.T) {
@@ -194,7 +194,7 @@ func TestExtraArgsValidator(t *testing.T) {
 	}
 }
 
-// TestTLSFlagsTestOnly is part of 01-FLAG-02: certificate-bypass switches work in test binaries
+// TestTLSFlagsTestOnly: certificate-bypass switches work in test binaries
 // (the fixture server needs them) and are refused in release builds, even with allow_unsafe_args.
 func TestTLSFlagsTestOnly(t *testing.T) {
 	tls := []string{"--ignore-certificate-errors-spki-list=AAAA", "--ignore-certificate-errors", "--allow-insecure-localhost"}

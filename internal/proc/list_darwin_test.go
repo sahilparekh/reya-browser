@@ -10,7 +10,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
-// TestPSFallbackLongArgv complements 01-KILL-05 against the real `ps -axww`: a fake whose argv is
+// TestPSFallbackLongArgv complements TestParsePSLongArgv against the real `ps -axww`: a fake whose argv is
 // over 4 KB is listed in full and matched.
 func TestPSFallbackLongArgv(t *testing.T) {
 	dir := t.TempDir() + "/work"

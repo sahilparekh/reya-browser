@@ -148,7 +148,7 @@ func runDiscCases(t *testing.T, cases []discCase) {
 	}
 }
 
-// TestDiscoverDarwinTables is 01-DISC-01: on a fake macOS file system the resolver follows the
+// TestDiscoverDarwinTables: on a fake macOS file system the resolver follows the
 // documented order (explicit path, Chrome stable, beta, Chromium, Edge only if allowed, cached
 // Chrome for Testing, download), checks ~/Applications, and skips binaries that are too old.
 func TestDiscoverDarwinTables(t *testing.T) {
@@ -202,7 +202,7 @@ const (
 	optChrome   = "/opt/google/chrome/chrome"
 )
 
-// TestDiscoverLinuxTables is 01-DISC-02: the Linux table is followed in order, symlinked
+// TestDiscoverLinuxTables: the Linux table is followed in order, symlinked
 // duplicates are probed once, and snap Chromium is ranked below Chrome for Testing with a warning.
 func TestDiscoverLinuxTables(t *testing.T) {
 	runDiscCases(t, []discCase{
@@ -277,7 +277,7 @@ func TestDiscoverChannelFromVersion(t *testing.T) {
 	}
 }
 
-// TestDiscoverRejectsOldVersion is 01-DISC-03: a binary whose --version reports Chrome 120 is
+// TestDiscoverRejectsOldVersion: a binary whose --version reports Chrome 120 is
 // refused with BROWSER_VERSION_UNSUPPORTED, both as an explicit path and as the only installed
 // browser. The probe really executes a fake Chrome.
 func TestDiscoverRejectsOldVersion(t *testing.T) {
@@ -337,7 +337,7 @@ func TestVersionProbeCache(t *testing.T) {
 	}
 }
 
-// TestDiscoverRealHost is 01-DISC-04: on a host with Google Chrome installed, discovery selects
+// TestDiscoverRealHost: on a host with Google Chrome installed, discovery selects
 // it with source=system. It runs `<chrome> --version` only (no browser window, no profile).
 func TestDiscoverRealHost(t *testing.T) {
 	if testing.Short() {

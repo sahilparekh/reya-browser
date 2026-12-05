@@ -38,7 +38,7 @@ func attach(t *testing.T, conn *cdp.Conn, fake *cdptest.Browser, parent, id targ
 	return s
 }
 
-// Test 01-CDP-01: 10 000 concurrent calls across 50 sessions all resolve with
+// 10 000 concurrent calls across 50 sessions all resolve with
 // the reply to their own request.
 func TestConcurrentCallsCorrelate(t *testing.T) {
 	cdp.CheckNoLeaks(t)
@@ -95,7 +95,7 @@ func TestConcurrentCallsCorrelate(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-02: a call whose context is cancelled returns within 10 ms even
+// A call whose context is cancelled returns within 10 ms even
 // though the browser answers much later; the late reply is dropped and
 // counted.
 func TestCancelledCallReturnsFast(t *testing.T) {
@@ -135,7 +135,7 @@ func TestCancelledCallReturnsFast(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-02 (deadline form): a deadline on the context, or the default
+// (deadline form) a deadline on the context, or the default
 // call timeout when there is none, gives CDP_TIMEOUT.
 func TestCallTimeouts(t *testing.T) {
 	cdp.CheckNoLeaks(t)
@@ -162,7 +162,7 @@ func TestCallTimeouts(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-03: a subscriber that never reads, on a session flooded with
+// A subscriber that never reads, on a session flooded with
 // 100 000 events, does not slow calls on another session, and is dropped with
 // ErrSubscriberLagged.
 func TestStalledSubscriberDoesNotBlock(t *testing.T) {
@@ -237,7 +237,7 @@ func TestStalledSubscriberDoesNotBlock(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-04: when the peer closes, every pending call fails with
+// When the peer closes, every pending call fails with
 // ErrDisconnected within 50 ms.
 func TestPeerCloseFailsPendingCalls(t *testing.T) {
 	cdp.CheckNoLeaks(t)
@@ -290,7 +290,7 @@ func TestPeerCloseFailsPendingCalls(t *testing.T) {
 	}
 }
 
-// Test 01-CDP-06: a detach event for session X fails X's pending calls with
+// A detach event for session X fails X's pending calls with
 // ErrSessionDetached, ends sessions attached through X, and leaves other
 // sessions working.
 func TestDetachFailsSessionCalls(t *testing.T) {

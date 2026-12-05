@@ -48,7 +48,7 @@ func hostname(t *testing.T) string {
 	return h
 }
 
-// TestClearStaleLockDeadPID is 01-LOCK-01: a lock naming this host and a dead pid is cleared,
+// TestClearStaleLockDeadPID: a lock naming this host and a dead pid is cleared,
 // with every lock file removed.
 func TestClearStaleLockDeadPID(t *testing.T) {
 	dir := t.TempDir()
@@ -73,7 +73,7 @@ func TestClearStaleLockDeadPID(t *testing.T) {
 	}
 }
 
-// TestClearStaleLockLivePID is 01-LOCK-02: a lock held by a live process running with this
+// TestClearStaleLockLivePID: a lock held by a live process running with this
 // user-data-dir is kept. A live pid whose argv lacks the dir (pid reuse) is stale and cleared.
 func TestClearStaleLockLivePID(t *testing.T) {
 	dir := t.TempDir()
@@ -107,7 +107,7 @@ func TestClearStaleLockLivePID(t *testing.T) {
 	}
 }
 
-// TestClearStaleLockOtherHost is 01-LOCK-03: a lock naming another hostname is kept and reported
+// TestClearStaleLockOtherHost: a lock naming another hostname is kept and reported
 // as locked_by_other_host, unless the caller allows clearing it.
 func TestClearStaleLockOtherHost(t *testing.T) {
 	dir := t.TempDir()

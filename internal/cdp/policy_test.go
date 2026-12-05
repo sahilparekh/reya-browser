@@ -20,7 +20,7 @@ func check(p *Policy, ctx context.Context, method, params, targetType string) De
 
 var allModes = []Mode{ModeStandard, ModeStrict, ModeOff}
 
-// Test 01-POL-05: every restricted method is denied without its grant and
+// Every restricted method is denied without its grant and
 // allowed with it, per mode; the grant that let a call through is reported
 // (and audited by the connection, see TestPolicyThroughConn).
 func TestRestrictedMethodsNeedGrants(t *testing.T) {
