@@ -282,6 +282,27 @@ func TestWallPausesTheSession(t *testing.T) {
 	}
 }
 
+// The wall that pauses a session is in the event log before the pause, so a pause that hides
+// the page from agents does not hide the wall that caused it: once the session is handed back,
+// the agent reads it.
+func TestWallEventPrecedesItsPrivatePause(t *testing.T) {
+	r := start(t, func(c *config.Config) { c.Walls.OnDetect = "pause"; c.HITL.AgentReadsWhilePaused = false })
+	if text, res := r.call("open", `{"url":"https://app.test/hitl/wall"}`); res.IsError() || !strings.Contains(text, "paused") {
+		t.Fatalf("open of the wall:\n%s", text)
+	}
+	id := r.sessionID()
+	all := r.svc.Bus().Read(events.Filter{Session: id, Private: true, Types: []string{runtime.EventWall, session.EventPaused}}, 0, 0).Events
+	if len(all) != 2 || all[0].Type != runtime.EventWall || all[1].Type != session.EventPaused || all[0].Private {
+		t.Fatalf("events = %+v", all)
+	}
+	if _, err := r.svc.Manager().Resume(context.Background(), operator, id); err != nil {
+		t.Fatal(err)
+	}
+	if ev := r.must("events", `{"since":0,"types":["stealth.wall"]}`); !strings.Contains(ev, "stealth.wall") {
+		t.Errorf("the agent does not see the wall that paused its session:\n%s", ev)
+	}
+}
+
 // human login opens the page, pauses, and returns once the condition holds: never with a cookie
 // value or the page's one-time code. A login that times out leaves the pause in place.
 func TestLoginConditions(t *testing.T) {

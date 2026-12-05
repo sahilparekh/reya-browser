@@ -113,6 +113,14 @@ func (a *Agent) checkWall(ctx context.Context, b *runtime.Browser, r *tools.Resu
 	data := maskData(maps.Clone(n.Data), mask)
 	data["next"] = string(v.Next)
 	data["action"] = next
+	// The wall goes into the session's event log before anything else happens and before the
+	// call returns: an agent told about it here finds it in the log, and a pause that follows
+	// (which may hide what comes after it from agents) cannot hide the wall that caused it.
+	evSeq := b.ReportWall(tab, data)
+	out := maps.Clone(data)
+	if evSeq > 0 {
+		out["event_seq"] = evSeq
+	}
 	if v.Next == pace.NextHandoff && a.svc.Config().Walls.OnDetect == "pause" {
 		// walls.on_detect = pause: the service hands the session to a person. The call that found
 		// the wall finishes; the next driving call is refused, and the agent is told (a
@@ -121,17 +129,16 @@ func (a *Agent) checkWall(ctx context.Context, b *runtime.Browser, r *tools.Resu
 		info, _, err := a.svc.Manager().Pause(ctx, session.Caller{Owner: "service"}, b.Session().ID(),
 			session.PauseRequest{By: session.PauseByAuto, Kind: session.PauseWall, Reason: mask(reason), Leave: true})
 		if err == nil {
-			data["paused"] = info.ID
-			data["action"] = "the session is paused for a person; wait for session.resumed"
+			out["paused"] = info.ID
+			out["action"] = "the session is paused for a person; wait for session.resumed"
 		}
 	}
 	switch m := r.Data.(type) {
 	case nil:
-		r.Data = map[string]any{"wall": data}
+		r.Data = map[string]any{"wall": out}
 	case map[string]any:
-		m["wall"] = data
+		m["wall"] = out
 	}
-	b.ReportWall(tab, data)
 }
 
 // maskData masks every string in d, in nested maps and lists too.

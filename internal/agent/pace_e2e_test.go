@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,8 +72,19 @@ func TestWallNoticeOnChallengePage(t *testing.T) {
 	if wall["kind"] != "captcha" || wall["next"] != "handoff" || wall["vendor"] != "datadome" {
 		t.Errorf("wall data: %v", wall)
 	}
-	if ev := r.must("events", `{"since":0}`); !strings.Contains(ev, "stealth.wall") {
-		t.Errorf("no stealth.wall event:\n%s", ev)
+	// The wall is in the event log when the call returns, and the result names its seq. (A plain
+	// since=0 read pages through the oldest 100 events first; the browser's own background
+	// traffic decides how many come before the wall, so the read asks for walls only.)
+	seq, _ := strconv.ParseUint(fmt.Sprint(wall["event_seq"]), 10, 64)
+	if seq == 0 {
+		t.Errorf("the wall data names no event: %v", wall)
+	}
+	line := fmt.Sprintf("\n%d ", seq)
+	if ev := r.must("events", `{"since":0,"types":["stealth.wall"]}`); !strings.Contains(ev, line) {
+		t.Errorf("no stealth.wall event %d:\n%s", seq, ev)
+	}
+	if ev := r.must("events", fmt.Sprintf(`{"since":%d,"types":["stealth.wall"]}`, seq-1)); !strings.Contains(ev, line) || !strings.Contains(ev, "stealth.wall") {
+		t.Errorf("reading from event_seq does not find the wall:\n%s", ev)
 	}
 	// A rate-limit page in a new tab.
 	text, res = r.call("open", `{"url":"https://evil.test/wall/slow-down","new_tab":true}`)

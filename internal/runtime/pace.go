@@ -175,13 +175,14 @@ func (b *Browser) DocumentSeq() uint64 { return b.rt.pace.docSeq() }
 // LastDocument returns the latest main-frame document answer of a tab.
 func (b *Browser) LastDocument(tab string) (Document, bool) { return b.rt.pace.doc(tab) }
 
-// ReportWall publishes a recognised wall on the session's bus. data is the wall notice's data.
-func (b *Browser) ReportWall(tab string, data map[string]any) {
+// ReportWall publishes a recognised wall on the session's bus, synchronously, and returns the
+// event's seq (0 when it was not stored). data is the wall notice's data.
+func (b *Browser) ReportWall(tab string, data map[string]any) uint64 {
 	raw, err := json.Marshal(data)
 	if err != nil || b.rt.svc.bus == nil {
-		return
+		return 0
 	}
-	b.rt.svc.bus.Publish(events.Event{Session: b.rt.id, Tab: tab, Type: EventWall, Data: raw})
+	return b.rt.svc.bus.Publish(events.Event{Session: b.rt.id, Tab: tab, Type: EventWall, Data: raw})
 }
 
 // paceLevel maps the configured pace.mode onto a level.
