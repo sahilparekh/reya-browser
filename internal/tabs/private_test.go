@@ -37,6 +37,12 @@ func TestPrivateDialogsAndDownloads(t *testing.T) {
 	env.emitOn(top, "Page.javascriptDialogOpening", map[string]any{"url": "https://app.test/", "frameId": top,
 		"message": "Transfer 4711 to account?", "type": "confirm", "hasBrowserHandler": true, "defaultPrompt": ""})
 	env.waitNotice(EventDialogOpened, nil)
+	// The tag is set when the start is handled, so wait for that before the pause ends.
+	env.waitFor("the private download's start", func() bool {
+		env.tr.mu.Lock()
+		defer env.tr.mu.Unlock()
+		return len(env.tr.dl.recs) == 2
+	})
 	private.Store(false)
 	time.Sleep(200 * time.Millisecond) // the private download's completion is handled
 	for _, d := range env.tr.Downloads() {
