@@ -523,6 +523,15 @@ Events: `replay.started`, `replay.step`, `replay.healed`, `replay.failed`, `repl
 `REPLAY_LOCATOR_NOT_FOUND`, `REPLAY_LOCATOR_AMBIGUOUS`, `REPLAY_UNEXPECTED_PAGE`, `REPLAY_SECRET_DENIED`,
 `REPLAY_PAUSED`, `REPLAY_WALL`, `REPLAY_STEP_FAILED`.
 
+## SDKs
+
+Client libraries for the agent API live in [`sdk/`](sdk): [Python](sdk/python) (sync and asyncio, standard
+library only, Python 3.9+) and [TypeScript](sdk/typescript) (ESM with types, Node.js 18+, no runtime
+dependencies). Both are named `reya-browser` but are **not on PyPI or npm yet**: install them from this
+repository. Each tool the service serves is a typed method, generated from the service's tool catalog
+(`go generate ./sdk/...`; CI fails when the generated code is stale). They cover what the agent token may do;
+operator functions stay with the CLI.
+
 ## Responsible use
 
 Reya Browser is for automating your own accounts and workflows, testing, research and accessibility. Read the

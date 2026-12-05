@@ -95,3 +95,51 @@ jobs:
       - uses: actions/checkout@v4
       - name: shellcheck install.sh
         run: shellcheck install.sh docker/entrypoint.sh docker/smoke-test.sh
+
+  sdk:
+    # The Python and TypeScript clients in sdk/: their generated code matches the tool registry,
+    # unit tests and type checks, and one integration test each against the service built from
+    # this commit, on the runner's Chrome. Nothing is published.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          # The oldest supported version first; the last one is the default python.
+          python-version: |
+            3.9
+            3.13
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+      - name: generated code is up to date
+        run: go run ./sdk/gen -check
+      - name: build the service
+        run: go build -o "$RUNNER_TEMP/reya-browser" ./cmd/reya-browser
+      - name: allow user namespaces for Chrome's sandbox
+        # As for the image: Ubuntu 24.04 restricts them, and the service keeps Chrome's sandbox.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: python
+        working-directory: sdk/python
+        env:
+          REYA_BROWSER_BIN: ${{ runner.temp }}/reya-browser
+        run: |
+          python3.9 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q mypy==1.19.1 build==1.4.4
+          .venv/bin/mypy
+          .venv/bin/python -m unittest discover -v -s tests -p 'test_*.py'
+          REYA_SDK_SKIP_INTEGRATION=1 python3.13 -m unittest discover -s tests -p 'test_*.py'
+          .venv/bin/python -m build --outdir "$RUNNER_TEMP/pydist"
+      - name: typescript
+        working-directory: sdk/typescript
+        env:
+          REYA_BROWSER_BIN: ${{ runner.temp }}/reya-browser
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm pack --dry-run

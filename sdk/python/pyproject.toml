@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reya-browser"
+version = "0.0.0"
+description = "Python client for the Reya Browser agent API (sync and asyncio, standard library only)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["browser", "automation", "agents", "chrome", "mcp"]
+classifiers = [
+    # PyPI refuses any upload carrying this classifier: remove it deliberately to publish.
+    "Private :: Do Not Upload",
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/sahilparekh/reya-browser"
+Source = "https://github.com/sahilparekh/reya-browser/tree/main/sdk/python"
+Issues = "https://github.com/sahilparekh/reya-browser/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+reya_browser = ["py.typed"]
+
+[tool.mypy]
+strict = true
+warn_unused_ignores = true
+mypy_path = "src"
+files = ["src/reya_browser", "tests/typing_usage.py"]

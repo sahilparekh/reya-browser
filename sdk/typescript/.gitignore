@@ -1,0 +1,5 @@
+# Local tooling and build output; never committed.
+node_modules/
+dist/
+build-test/
+*.tgz

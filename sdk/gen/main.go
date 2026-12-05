@@ -1,0 +1,219 @@
+// Command gen writes the client SDKs' generated code from the service's own tool catalog, so the
+// SDKs cannot drift from the tools the service serves.
+//
+// It writes, from the repository root:
+//
+//	sdk/catalog.json                              the served tools' schemas and the error codes
+//	sdk/python/src/reya_browser/_generated.py     typed tool methods and result types (Python)
+//	sdk/typescript/src/generated.ts               typed tool methods and result types (TypeScript)
+//	sdk/python/LICENSE, sdk/typescript/LICENSE    copies of the repository's licence
+//
+// Run it with `go generate ./sdk/...` or `go run ./sdk/gen`. With -check it changes nothing and
+// exits 1 when a file differs from what it would write (CI runs it that way).
+package main
+
+//go:generate go run .
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/sahilparekh/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("gen", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	check := fl.Bool("check", false, "change nothing; exit 1 if a generated file is out of date")
+	rootFlag := fl.String("root", "", "repository root (default: found from the working directory)")
+	if err := fl.Parse(args); err != nil {
+		return 2
+	}
+	root := *rootFlag
+	if root == "" {
+		var err error
+		if root, err = findRoot(); err != nil {
+			fmt.Fprintln(stderr, "gen:", err)
+			return 1
+		}
+	}
+	files, err := generate(root)
+	if err != nil {
+		fmt.Fprintln(stderr, "gen:", err)
+		return 1
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	stale := 0
+	for _, rel := range paths {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		old, err := os.ReadFile(abs)
+		if err == nil && bytes.Equal(old, files[rel]) {
+			continue
+		}
+		if *check {
+			fmt.Fprintf(stderr, "gen: %s is out of date\n", rel)
+			stale++
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			fmt.Fprintln(stderr, "gen:", err)
+			return 1
+		}
+		if err := os.WriteFile(abs, files[rel], 0o644); err != nil {
+			fmt.Fprintln(stderr, "gen:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "wrote %s\n", rel)
+	}
+	if stale > 0 {
+		fmt.Fprintln(stderr, "gen: run `go generate ./sdk/...` and commit the result")
+		return 1
+	}
+	return 0
+}
+
+// findRoot walks up from the working directory to the directory holding go.mod.
+func findRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("no go.mod above the working directory; pass -root")
+		}
+		dir = parent
+	}
+}
+
+// spec is everything the language generators need.
+type spec struct {
+	API          int
+	ClientHeader string
+	Tools        []*tool
+	Envelope     []*object
+	Codes        []errorCode
+}
+
+// generate returns every generated file by its slash-separated path under root.
+func generate(root string) (map[string][]byte, error) {
+	specs, err := served()
+	if err != nil {
+		return nil, err
+	}
+	sp := &spec{API: httpapi.API, ClientHeader: httpapi.ClientHeader}
+	for _, s := range specs {
+		t, err := buildTool(s)
+		if err != nil {
+			return nil, err
+		}
+		sp.Tools = append(sp.Tools, t)
+	}
+	if sp.Envelope, err = envelope(root); err != nil {
+		return nil, err
+	}
+	if sp.Codes, err = errorCodes(root); err != nil {
+		return nil, err
+	}
+	catalog, err := catalogJSON(sp, specs)
+	if err != nil {
+		return nil, err
+	}
+	py, err := python(sp)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := typescript(sp)
+	if err != nil {
+		return nil, err
+	}
+	license, err := os.ReadFile(filepath.Join(root, "LICENSE"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{
+		"sdk/catalog.json":                          catalog,
+		"sdk/python/src/reya_browser/_generated.py": py,
+		"sdk/typescript/src/generated.ts":           ts,
+		"sdk/python/LICENSE":                        license,
+		"sdk/typescript/LICENSE":                    license,
+	}, nil
+}
+
+// catalogJSON is the machine-readable catalog: the served tools exactly as GET /v1/tools lists
+// them with the default tool filter, plus the error codes.
+func catalogJSON(sp *spec, specs []*tools.ToolSpec) ([]byte, error) {
+	list := make([]tools.MCPTool, 0, len(specs))
+	for _, s := range specs {
+		list = append(list, tools.MCPTool{Name: s.Name, Description: s.Description, InputSchema: s.Schema(),
+			Annotations: s.MCPAnnotations()})
+	}
+	v := struct {
+		Comment      string          `json:"$comment"`
+		API          int             `json:"api"`
+		ClientHeader string          `json:"client_header"`
+		Tools        []tools.MCPTool `json:"tools"`
+		ErrorCodes   []string        `json:"error_codes"`
+	}{
+		Comment:      "Generated by sdk/gen from the service's tool registry; do not edit.",
+		API:          sp.API,
+		ClientHeader: sp.ClientHeader,
+		Tools:        list,
+		ErrorCodes:   make([]string, 0, len(sp.Codes)),
+	}
+	for _, c := range sp.Codes {
+		v.ErrorCodes = append(v.ErrorCodes, c.Code)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	// The schema library escapes <, > and & itself; undo that for readable placeholders.
+	return unescapeHTML(buf.Bytes()), nil
+}
+
+// unescapeHTML undoes encoding/json's escaping of <, > and & inside strings, leaving every other
+// escape (an escaped backslash followed by "u003c" included) as it is.
+func unescapeHTML(b []byte) []byte {
+	repl := map[string]byte{"003c": '<', "003e": '>', "0026": '&'}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' || i+1 >= len(b) {
+			out = append(out, b[i])
+			continue
+		}
+		if b[i+1] == 'u' && i+5 < len(b) {
+			if r, ok := repl[string(b[i+2:i+6])]; ok {
+				out = append(out, r)
+				i += 5
+				continue
+			}
+		}
+		out = append(out, b[i], b[i+1])
+		i++
+	}
+	return out
+}
