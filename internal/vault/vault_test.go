@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 func TestResolvePolicy(t *testing.T) {

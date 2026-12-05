@@ -7,7 +7,7 @@ import (
 	"github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 )
 
 // TestChromeHeadlessSessionTabNotCovered: a headless session's tab is never hidden by another

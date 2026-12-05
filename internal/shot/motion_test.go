@@ -12,9 +12,9 @@ import (
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // motionHead styles a magenta password field on a green page and keeps the

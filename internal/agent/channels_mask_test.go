@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // chanPass is typed into the page of the channel tests (15 characters).

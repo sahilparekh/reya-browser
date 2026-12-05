@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/profile"
-	"github.com/reya-ai/reya-browser/internal/secretlog"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/secretlog"
 )
 
 func TestIsHITLCommand(t *testing.T) {

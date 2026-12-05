@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/hitl"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/hitl"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // fakeHITL records what the operator routes asked for.

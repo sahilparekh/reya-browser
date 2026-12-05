@@ -14,9 +14,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/cookiestore"
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/cookiestore"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // isCookiesCommand reports `profile cookies …`, an operator command: the agent's profile tool

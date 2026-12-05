@@ -12,9 +12,9 @@ import (
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/page"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/input"
-	"github.com/reya-ai/reya-browser/internal/snapshot"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
 
 // FillOptions are the parameters of Fill.

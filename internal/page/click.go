@@ -8,8 +8,8 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 // Locator names the element an action works on.

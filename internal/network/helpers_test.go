@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
-	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
 const testDeadline = 10 * time.Second

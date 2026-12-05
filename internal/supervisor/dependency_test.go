@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
 )
 
 // fakeDep is a dependency the test loses at will.

@@ -13,12 +13,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cookiestore"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/secretlog"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cookiestore"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/secretlog"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Secret requests: an agent asks the person for a secret it does not have, and its call blocks

@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/chromedp/cdproto/page"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // Refs of a document restored from the back/forward cache come back to

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // fakeClock advances only when something sleeps on it.

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/input"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // reviewDrivers are the drivers a session can run a page with.

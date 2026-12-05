@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
 // outerProbe is a page whose first inline script records the window's outer size as the page

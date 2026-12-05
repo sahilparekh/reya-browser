@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/record"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // recVaultValue is typed from the vault; it has characters that URL and base64 encodings change.

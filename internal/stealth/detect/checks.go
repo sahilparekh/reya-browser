@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
 )
 
 // checker collects checks.

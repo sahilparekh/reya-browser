@@ -3,7 +3,7 @@ package network
 import (
 	"fmt"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Error codes owned by the network package. They are carried in *action.Error.

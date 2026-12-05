@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // ConnRef is a transport connection (an MCP session, a WebSocket) a caller speaks through. A

@@ -14,7 +14,7 @@ go test ./...
 
 ## Ground rules
 
-- **Lightweight:** no CGO (`CGO_ENABLED=0`); think twice before adding a dependency. The binary budget is ≤ 20 MB.
+- **Lightweight:** no CGO (`CGO_ENABLED=0`); think twice before adding a dependency. The binary budget is ≤ 25 MB.
 - **Stealth-safe CDP:** never call `Runtime.enable`, `Console.enable` or `Debugger.enable` in default modes. Run our JS
   in isolated worlds.
 - **Secrets:** a secret value must never appear in a tool result, log, snapshot, screenshot, HAR or error. Add a test

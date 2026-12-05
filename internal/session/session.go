@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/launcher"
-	"github.com/reya-ai/reya-browser/internal/profile"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
 )
 
 // State is a session's state.

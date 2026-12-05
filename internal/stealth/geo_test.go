@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 func TestGeoNormalize(t *testing.T) {

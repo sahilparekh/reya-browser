@@ -39,14 +39,14 @@ import (
 
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/launcher"
-	"github.com/reya-ai/reya-browser/internal/proc"
-	"github.com/reya-ai/reya-browser/internal/targets"
-	"github.com/reya-ai/reya-browser/internal/worlds"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/worlds"
 )
 
 // RestartPolicy says what happens after a crash.

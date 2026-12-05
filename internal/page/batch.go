@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Step is one action of a batch. Run calls one of the Page's actions with

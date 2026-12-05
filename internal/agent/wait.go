@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/network"
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/network"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // defaultWait is the wait tool's default timeout.

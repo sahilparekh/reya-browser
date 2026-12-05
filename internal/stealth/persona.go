@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // PersonaVersion is the persona.json format this package writes.

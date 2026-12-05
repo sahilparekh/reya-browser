@@ -5,11 +5,11 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/tools"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // putSecrets replaces the host secrets of one session. Only the operator token reaches it, so

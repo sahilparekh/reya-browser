@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Secret sources (the secrets.source setting).

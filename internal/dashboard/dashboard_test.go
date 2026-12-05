@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/hitl/live"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/vault"
-	"github.com/reya-ai/reya-browser/internal/wsock"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/hitl/live"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/wsock"
 )
 
 // fakeBackend is a service with one session and no browser.

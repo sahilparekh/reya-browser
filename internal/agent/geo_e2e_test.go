@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/stealth/geo"
-	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
-	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
+	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
 // A session behind a proxy takes the time zone and language of the country its proxy exits in,

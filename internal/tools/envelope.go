@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Result is the envelope every tool returns. REST and `--json` output are exactly its JSON form;

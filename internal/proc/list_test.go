@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 // TestListSeesFake checks the real listing: a fake browser and its child appear with exact argv,

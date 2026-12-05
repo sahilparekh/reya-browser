@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/agent"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/record"
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/agent"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 func replayFixture(t *testing.T) (*fixture, *runtime.Service) {

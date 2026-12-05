@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/stealth/pace"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
 )
 
 func TestPaceOverrideAndObservation(t *testing.T) {

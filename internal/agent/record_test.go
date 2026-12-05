@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/record"
 )
 
 // The agent's log keeps the newest entries within its budget and says how many it left out.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // A FIFO in place of a file is refused without waiting for a writer, both

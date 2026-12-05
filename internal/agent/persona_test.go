@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
 // A profile whose persona cannot be loaded refuses the session with a clear error and hint while

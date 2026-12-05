@@ -6,8 +6,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/worlds"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/worlds"
 )
 
 // cspPage is a page whose Content-Security-Policy forbids eval (no

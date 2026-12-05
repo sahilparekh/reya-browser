@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // A secret is authorised for a field in one document of one frame, whose

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // guardPages adds the pages these tests use to the rig's site.

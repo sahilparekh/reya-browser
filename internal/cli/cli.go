@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // Options are the command line settings that are not tool arguments.

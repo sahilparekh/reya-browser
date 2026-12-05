@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cft"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cft"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // fakeCfTZip is a Chrome for Testing archive for p whose browser is a script printing version.

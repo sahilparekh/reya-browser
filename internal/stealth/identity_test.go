@@ -10,10 +10,10 @@ import (
 
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 var chrome158 = BrowserInfo{Version: "158.0.8127.108", Brand: BrandChrome}

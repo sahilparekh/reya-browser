@@ -1,6 +1,6 @@
 package cdp
 
-import "github.com/reya-ai/reya-browser/internal/action"
+import "github.com/sahilparekh/reya-browser/internal/action"
 
 // Error codes returned by this package. Every error that leaves a Session or a
 // Conn is an *action.Error carrying one of these codes, so the action layer can

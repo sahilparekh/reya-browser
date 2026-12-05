@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // SecretSegment is one piece of expanded text: a literal, or a secret value to type in one go.

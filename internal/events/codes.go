@@ -3,7 +3,7 @@ package events
 import (
 	"fmt"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Error codes returned by the event bus.

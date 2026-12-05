@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // maxSocketPath is the longest Unix socket path every supported system takes (macOS allows 103

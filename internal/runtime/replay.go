@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/record"
-	"github.com/reya-ai/reya-browser/internal/record/replay"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/record/replay"
 )
 
 // maxReplayLog bounds the action log read for one save.

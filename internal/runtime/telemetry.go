@@ -12,12 +12,12 @@ import (
 	goruntime "runtime"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/metrics"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/metrics"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 // webhookDrain bounds how long a stopping service keeps sending queued webhook deliveries.

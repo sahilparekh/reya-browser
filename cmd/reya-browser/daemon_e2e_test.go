@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
-	"github.com/reya-ai/reya-browser/internal/httpapi"
-	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
-	"github.com/reya-ai/reya-browser/internal/proc"
-	"github.com/reya-ai/reya-browser/internal/profile"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/browserslot"
+	"github.com/sahilparekh/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
 // daemonPass is handed over by the operator; it may appear in nothing printed or logged.

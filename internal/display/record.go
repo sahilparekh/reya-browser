@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // recordFile is the name of an instance's record in its directory.

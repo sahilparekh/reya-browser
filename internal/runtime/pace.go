@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/network"
-	"github.com/reya-ai/reya-browser/internal/stealth/pace"
-	"github.com/reya-ai/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/network"
+	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 )
 
 // EventWall is published on the session's bus when a page turns out to be a wall (a bot check, a

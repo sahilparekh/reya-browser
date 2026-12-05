@@ -15,10 +15,10 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/shot"
-	"github.com/reya-ai/reya-browser/internal/snapshot"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/shot"
+	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
 
 // ScreenshotOptions are the parameters of Screenshot.

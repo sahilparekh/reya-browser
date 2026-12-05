@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // HumanOptions configures a Human driver.

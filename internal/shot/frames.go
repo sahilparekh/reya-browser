@@ -1,6 +1,6 @@
 package shot
 
-import "github.com/reya-ai/reya-browser/internal/cdp"
+import "github.com/sahilparekh/reya-browser/internal/cdp"
 
 // children returns the attached cross-site frame sessions whose parent is s.
 func children(s *cdp.Session) []*cdp.Session {

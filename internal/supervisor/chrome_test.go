@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
-	"github.com/reya-ai/reya-browser/internal/proc"
-	"github.com/reya-ai/reya-browser/internal/targets"
-	"github.com/reya-ai/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
 func TestChromeCrashRestartsAndRestoresTabs(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Ext is the extension of a script file.

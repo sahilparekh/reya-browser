@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/stealth"
-	"github.com/reya-ai/reya-browser/internal/stealth/geo"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
 )
 
 // A profile's persona follows the proxy's country only when it never had a location, or its

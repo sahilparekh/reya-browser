@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/stealth/pace"
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // wallGraceMax bounds how long one call waits for a bot check that often clears by itself.

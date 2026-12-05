@@ -8,7 +8,7 @@ import (
 	cdproto "github.com/chromedp/cdproto/cdp"
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
 	cdpinput "github.com/chromedp/cdproto/input"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // Plain is the direct driver: trusted events through Input.dispatchMouseEvent,

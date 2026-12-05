@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/hitl/live"
-	"github.com/reya-ai/reya-browser/internal/wsock"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/hitl/live"
+	"github.com/sahilparekh/reya-browser/internal/wsock"
 )
 
 // livePage logs what reaches it, and whether the browser marked it as trusted (real) input.

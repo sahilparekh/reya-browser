@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // Profile names that point outside the profiles directory are refused, and nothing is made

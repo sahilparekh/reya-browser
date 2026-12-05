@@ -9,7 +9,7 @@ import (
 	"image/png"
 	"math"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 	xdraw "golang.org/x/image/draw"
 )
 

@@ -6,10 +6,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/reya-ai/reya-browser/internal/cli"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/stealth/geo"
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/cli"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // Set by the release build via -ldflags.

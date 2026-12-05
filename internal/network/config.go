@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
 // BodyPolicy decides which response bodies are fetched as soon as a request

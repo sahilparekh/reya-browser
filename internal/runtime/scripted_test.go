@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // What an operator types is a site, or an error; nothing else is read as one.

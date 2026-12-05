@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 const hopSecret = "HOP-SECRET-9921"

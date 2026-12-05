@@ -5,7 +5,7 @@ package proc
 import (
 	"runtime"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 func errUnsupported() error {

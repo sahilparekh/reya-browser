@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 func TestMain(m *testing.M) {

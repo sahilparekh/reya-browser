@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/vault"
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 func telemetryDirs(t *testing.T) config.Dirs {

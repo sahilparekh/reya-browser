@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // TestRenderSuccess checks the compact text form of a successful action.

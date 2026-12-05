@@ -13,12 +13,12 @@ import (
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/profile"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Scripted sites: what happens to a secret on a site the agent's code ran on (secrets.scripted_sites).

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // Independent review tests: each pins a property found broken or missing in

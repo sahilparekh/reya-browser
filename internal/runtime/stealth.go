@@ -12,17 +12,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/display"
-	"github.com/reya-ai/reya-browser/internal/input"
-	"github.com/reya-ai/reya-browser/internal/profile"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/stealth"
-	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // NoticeIdentity and NoticeProxy are the notice types of a session's persona and proxy.

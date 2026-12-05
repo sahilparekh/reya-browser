@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/metrics"
-	"github.com/reya-ai/reya-browser/internal/tools"
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/metrics"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 // Telemetry is the service's metrics and webhooks (*runtime.Service).

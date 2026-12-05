@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 func TestRunRecordsRoundTrip(t *testing.T) {

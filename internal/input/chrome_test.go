@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/browserslot"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
-	"github.com/reya-ai/reya-browser/internal/targets"
-	"github.com/reya-ai/reya-browser/internal/testsite"
-	"github.com/reya-ai/reya-browser/internal/worlds"
+	"github.com/sahilparekh/reya-browser/internal/browserslot"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/worlds"
 )
 
 // eventsPage records every input event it sees, with what a detection

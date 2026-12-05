@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // auditMark is a point in the audit log; a run covers the entries after

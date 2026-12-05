@@ -3,7 +3,7 @@ package vault
 import (
 	"errors"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Error codes owned by the vault. Messages built with these codes carry secret

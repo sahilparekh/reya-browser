@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // derive, save, load, save: the file is byte-for-byte stable, private, and

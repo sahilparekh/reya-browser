@@ -3,7 +3,7 @@ package runtime
 import (
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
 // A wall is in the session's event log the moment it is reported (publishing is synchronous,

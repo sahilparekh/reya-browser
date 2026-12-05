@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/network"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/network"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Taint: the sites on which code the agent wrote has run in this session (see guard.go).

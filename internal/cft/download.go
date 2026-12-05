@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // partialMeta sits beside a partial download and lets a later attempt resume

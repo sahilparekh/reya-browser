@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Error codes owned by this package. DISPLAY_UNAVAILABLE (browser.CodeDisplayUnavailable) is

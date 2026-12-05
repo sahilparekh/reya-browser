@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/agent"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/agent"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // rawDo sends a request without following redirects and without the fixture's defaults.

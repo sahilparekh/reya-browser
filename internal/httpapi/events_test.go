@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // sse reads Server-Sent Events from a response.

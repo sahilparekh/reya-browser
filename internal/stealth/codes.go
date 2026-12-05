@@ -1,6 +1,6 @@
 package stealth
 
-import "github.com/reya-ai/reya-browser/internal/action"
+import "github.com/sahilparekh/reya-browser/internal/action"
 
 // Error codes returned by this package. They are carried in *action.Error.
 const (

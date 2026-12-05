@@ -14,7 +14,7 @@ func TestRunningInTestBinary(t *testing.T) {
 
 // The product's import graph does not contain the testing package.
 func TestProductDoesNotLinkTesting(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", "github.com/reya-ai/reya-browser/cmd/reya-browser").Output()
+	out, err := exec.Command("go", "list", "-deps", "github.com/sahilparekh/reya-browser/cmd/reya-browser").Output()
 	if err != nil {
 		t.Skipf("go list: %v", err)
 	}

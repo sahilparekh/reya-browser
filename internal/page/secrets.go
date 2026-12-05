@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/snapshot"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
 
 // minScrub is the shortest secret scrubbed from text by value. Shorter ones

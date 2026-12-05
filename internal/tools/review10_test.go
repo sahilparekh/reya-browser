@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // An agent that tries the operator's secret commands (answering a request, reading the

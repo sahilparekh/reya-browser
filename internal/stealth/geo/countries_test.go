@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
 )
 
 func TestCountryTableInvariants(t *testing.T) {

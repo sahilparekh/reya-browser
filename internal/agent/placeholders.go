@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/tools"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Secret placeholders are expanded only in text that is typed into a field: fill values and

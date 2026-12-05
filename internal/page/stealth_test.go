@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // TestPageSeesOnlyTrustedInput runs every kind of action against a page

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/secretlog"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/secretlog"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // review10Service starts an engine whose secrets come from a scratch vault. No browser starts.

@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // The stealth call policy. Every Session.Call passes Policy.Check before a

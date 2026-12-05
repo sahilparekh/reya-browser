@@ -12,15 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/input"
-	"github.com/reya-ai/reya-browser/internal/network"
-	"github.com/reya-ai/reya-browser/internal/network/console"
-	"github.com/reya-ai/reya-browser/internal/page"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/network"
+	"github.com/sahilparekh/reya-browser/internal/network/console"
+	"github.com/sahilparekh/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // Session is the runtime of one browser session: what outlives a browser restart (network

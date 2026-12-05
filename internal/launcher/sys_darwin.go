@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 	"golang.org/x/sys/unix"
 )
 

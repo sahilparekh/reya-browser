@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
 )
 
 // defaultDirEnv describes the host for DefaultChromeDirs, so tests can

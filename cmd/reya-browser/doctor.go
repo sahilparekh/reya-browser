@@ -15,14 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cft"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/display"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/stealth/detect"
-	"github.com/reya-ai/reya-browser/internal/stealth/geo"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cft"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/stealth/detect"
+	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Check statuses.

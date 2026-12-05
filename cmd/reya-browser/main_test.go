@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 func TestRun(t *testing.T) {

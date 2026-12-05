@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/display"
-	"github.com/reya-ai/reya-browser/internal/input"
-	"github.com/reya-ai/reya-browser/internal/stealth"
-	"github.com/reya-ai/reya-browser/internal/stealth/detect"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth/detect"
 )
 
 // defaultStealthTimeout bounds a whole `doctor --stealth` run: start, probes and shutdown. A run

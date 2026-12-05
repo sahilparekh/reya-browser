@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/launcher/fakebrowser"
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 func TestMain(m *testing.M) {

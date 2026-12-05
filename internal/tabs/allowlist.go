@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Upload limits used when UploadPolicy leaves them zero.

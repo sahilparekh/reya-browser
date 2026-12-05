@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/reya-ai/reya-browser/internal/snapshot"
+	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
 
 // ResolvedTarget is an element an action resolved its target to, reported to a target sink.

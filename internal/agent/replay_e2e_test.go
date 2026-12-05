@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/record"
-	"github.com/reya-ai/reya-browser/internal/record/replay"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/record/replay"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // The sign-in page in its variants: base as recorded; attrs with every id renamed to a generated

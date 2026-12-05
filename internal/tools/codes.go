@@ -1,6 +1,6 @@
 package tools
 
-import "github.com/reya-ai/reya-browser/internal/action"
+import "github.com/sahilparekh/reya-browser/internal/action"
 
 // Error codes owned by the tool layer. They are stable: agents and scripts branch on them.
 const (

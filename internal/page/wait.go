@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // WaitOptions are the parameters of Wait. Exactly one condition is given.

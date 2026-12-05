@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // `profile unmark` clears marks of a profile no session holds; the agent's profile tool has no

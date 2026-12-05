@@ -10,7 +10,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	cdpinput "github.com/chromedp/cdproto/input"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // shiftRight is the right-hand Shift key. It is not a key name of its own

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/launcher/fakebrowser"
-	"github.com/reya-ai/reya-browser/internal/proc"
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 func TestSweepOrphans(t *testing.T) {

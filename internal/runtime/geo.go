@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/stealth"
-	"github.com/reya-ai/reya-browser/internal/stealth/geo"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
 )
 
 // NoticeGeo is the notice type of the location a proxied session's persona takes on.

@@ -12,8 +12,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // ClearStaleSingleton removes the browser's Singleton* lock files from userData when they are

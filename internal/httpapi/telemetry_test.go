@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 type fakeTelemetry struct {

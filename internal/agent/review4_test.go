@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
-	"github.com/reya-ai/reya-browser/internal/runtime"
-	"github.com/reya-ai/reya-browser/internal/session"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
-	"github.com/reya-ai/reya-browser/internal/testsite"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // review4: frames whose origin is opaque or inherited, and the session's guard state across a

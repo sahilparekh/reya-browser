@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // plainTarget hides the debug methods of a session, like a target that

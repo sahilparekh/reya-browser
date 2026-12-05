@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 )
 
 // headedEnv opts in to tests that open a visible browser window.

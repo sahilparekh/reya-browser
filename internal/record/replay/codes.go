@@ -1,6 +1,6 @@
 package replay
 
-import "github.com/reya-ai/reya-browser/internal/action"
+import "github.com/sahilparekh/reya-browser/internal/action"
 
 // Error codes of replay scripts. They are carried in *action.Error.
 const (

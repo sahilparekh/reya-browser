@@ -13,8 +13,8 @@ import (
 	"github.com/chromedp/cdproto/fedcm"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // watch installs the event handlers on a page or frame session and

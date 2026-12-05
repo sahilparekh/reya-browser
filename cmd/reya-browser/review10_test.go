@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // What an agent wrote in a secret request (purpose and sites) is shown on its own lines and

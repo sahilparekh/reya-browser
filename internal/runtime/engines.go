@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/cft"
-	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cft"
+	"github.com/sahilparekh/reya-browser/internal/config"
 )
 
 // CfTDir returns where Chrome for Testing builds are cached.

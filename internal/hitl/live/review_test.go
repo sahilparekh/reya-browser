@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // freeLeakedInputLock unlocks the session's input lock when a defect left it held, so the hub

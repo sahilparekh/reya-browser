@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/cookiestore"
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/cookiestore"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 const cookieSecret = "Cookie-Value-Secret-4471"

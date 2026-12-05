@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 // Config is the effective configuration. Every leaf field has a dotted key (its TOML path, e.g.

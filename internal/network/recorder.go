@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
 // Recorder captures and indexes one session's network traffic. All methods

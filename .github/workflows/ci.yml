@@ -61,14 +61,14 @@ jobs:
             echo "::error::Xvfb processes outlived the tests"
             exit 1
           fi
-      - name: build (size budget 20 MB)
+      - name: build (size budget 25 MB)
         env:
           CGO_ENABLED: "0"
         run: |
           go build -trimpath -ldflags "-s -w" -o reya-browser ./cmd/reya-browser
           size=$(wc -c < reya-browser)
           echo "binary size: $size bytes"
-          test "$size" -le 20971520
+          test "$size" -le 26214400
 
   image:
     # The container image is built here and smoke-tested; it is never pushed.

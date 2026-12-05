@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 // fakeHost is an in-memory file system and PATH for discovery tables.

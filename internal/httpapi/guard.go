@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // minTokenLen keeps guessable tokens out.

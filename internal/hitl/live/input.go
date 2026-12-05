@@ -11,8 +11,8 @@ import (
 	cdpinput "github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 // MaxInsertBytes bounds the text of one paste or composition.

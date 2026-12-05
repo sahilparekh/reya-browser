@@ -3,7 +3,7 @@ package cft
 import (
 	"context"
 
-	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/browser"
 )
 
 // Source adapts a Manager to browser.CfTSource, the hook discovery calls

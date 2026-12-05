@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // Engine is what the page-interaction engine needs from the tab layer. A

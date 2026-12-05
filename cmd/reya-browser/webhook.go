@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/webhook"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
 )
 
 // The operator's webhook commands. Endpoints are configuration (webhooks.urls); these commands

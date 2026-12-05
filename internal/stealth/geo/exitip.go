@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
 )
 
 // DefaultEchoEndpoints answer a GET with the caller's public IP as plain

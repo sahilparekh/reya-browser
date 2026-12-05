@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 func putVault(t testing.TB, v *vault.Vault, name, value string, domains, embed []string) {

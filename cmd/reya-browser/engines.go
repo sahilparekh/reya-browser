@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/cft"
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/cft"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // browserEnv is what the browser command needs; tests point it at a fake index.

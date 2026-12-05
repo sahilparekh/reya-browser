@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/record"
 )
 
 type plainMasker struct{}

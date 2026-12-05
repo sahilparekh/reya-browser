@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 func TestTrustedChoices(t *testing.T) {

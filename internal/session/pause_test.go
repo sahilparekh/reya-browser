@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
 )
 
 func (h *harness) read(t *testing.T, c Caller, ref string) error {

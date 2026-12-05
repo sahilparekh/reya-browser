@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 // seedLocks creates Chrome's lock files in dir with the given SingletonLock target.

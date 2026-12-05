@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // FuzzParse feeds arbitrary words and stdin to the argument parser: it must not panic, and what

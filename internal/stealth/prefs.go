@@ -3,8 +3,8 @@ package stealth
 import (
 	"errors"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
 // WritePrefs merges prefs (dotted keys, as in Launch.Prefs) into the

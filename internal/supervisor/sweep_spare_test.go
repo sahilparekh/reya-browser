@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // A stray in a spared directory is left running.

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
 )
 
 // vclock is a virtual clock: sleeping advances it at once, so timed event

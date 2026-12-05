@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 // review6: what of a typed secret a page can put in front of the agent.

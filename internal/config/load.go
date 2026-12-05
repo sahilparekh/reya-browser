@@ -18,7 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
 )
 
 // EnvPrefix starts every configuration environment variable.

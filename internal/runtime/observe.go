@@ -5,8 +5,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/reya-ai/reya-browser/internal/tabs"
-	"github.com/reya-ai/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // observeTypes are the targets whose traffic and log are captured.

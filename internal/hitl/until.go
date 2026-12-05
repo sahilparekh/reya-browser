@@ -12,8 +12,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/cookiestore"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cookiestore"
 )
 
 // Error codes of this package.

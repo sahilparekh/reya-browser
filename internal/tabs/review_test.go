@@ -15,14 +15,14 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
-	"github.com/reya-ai/reya-browser/internal/cdp"
-	"github.com/reya-ai/reya-browser/internal/cdp/cdptest"
-	"github.com/reya-ai/reya-browser/internal/launcher"
-	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
-	"github.com/reya-ai/reya-browser/internal/targets"
-	"github.com/reya-ai/reya-browser/internal/testsite"
-	"github.com/reya-ai/reya-browser/internal/worlds"
+	"github.com/sahilparekh/reya-browser/internal/browserslot"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/targets"
+	"github.com/sahilparekh/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/worlds"
 )
 
 // longExtName is a 199-byte name that SafeName keeps as is: a one-byte stem

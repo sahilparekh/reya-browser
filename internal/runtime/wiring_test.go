@@ -3,8 +3,8 @@ package runtime
 import (
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/page"
 )
 
 func TestActivation(t *testing.T) {

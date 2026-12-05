@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // echoUpstream stands in for the session's proxy: every dial, whatever the

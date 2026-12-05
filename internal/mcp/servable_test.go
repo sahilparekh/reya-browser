@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // A planned tool with a built part can be named in the tool filter.

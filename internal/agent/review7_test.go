@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // review7: the starts of a typed secret on the agent's output channels, end to end.

@@ -12,8 +12,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/service"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/service"
 )
 
 // serviceEnv is what `service` needs from the system; tests fill it with a fake runner and

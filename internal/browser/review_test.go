@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // TestReviewValidatorBypasses tries spellings of forbidden switches that Chrome still honours.

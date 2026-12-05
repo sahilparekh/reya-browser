@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 // SecretArmed is called once the field's document is recorded as holding the secret and before

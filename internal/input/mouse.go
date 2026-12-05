@@ -7,7 +7,7 @@ import (
 	"time"
 
 	cdpinput "github.com/chromedp/cdproto/input"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // pathPoint is one mouseMoved event of a planned move: where, and when

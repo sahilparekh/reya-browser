@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // stoppingMasker is fakeMasker that can stop working, as the service's does once its secret

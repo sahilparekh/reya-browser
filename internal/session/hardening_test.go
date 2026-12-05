@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/supervisor"
 )
 
 // The reaper goroutine runs on its own ticker and closes an idle, unowned session.

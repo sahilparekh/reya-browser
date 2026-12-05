@@ -1,4 +1,4 @@
-module github.com/reya-ai/reya-browser
+module github.com/sahilparekh/reya-browser
 
 go 1.26.2
 

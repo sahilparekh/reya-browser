@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // disconnectTimeout bounds closing what an ended client leaves behind.

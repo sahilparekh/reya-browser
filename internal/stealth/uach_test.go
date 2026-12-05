@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Brand lists Chrome is known to send, from real browsers; 158 was checked

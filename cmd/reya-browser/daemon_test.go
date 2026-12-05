@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/config"
-	"github.com/reya-ai/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/httpapi"
 )
 
 // daemonChildEnv makes the test binary act as reya-browser, so `start` can spawn it as the

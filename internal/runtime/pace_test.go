@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/network"
-	"github.com/reya-ai/reya-browser/internal/stealth/pace"
-	"github.com/reya-ai/reya-browser/internal/tabs"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/network"
+	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 )
 
 // A call's override adds slower levels on top of the session's; it never removes the session's.

@@ -17,7 +17,7 @@ import (
 	"context"
 	"math"
 
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // Point is a position in CSS pixels relative to the top-level viewport.

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/wsock"
+	"github.com/sahilparekh/reya-browser/internal/wsock"
 )
 
 // echoPage shows what is typed into its field as page text.

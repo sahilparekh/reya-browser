@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Type aimed at something that is not a text field sends nothing.

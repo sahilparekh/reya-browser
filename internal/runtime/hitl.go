@@ -9,9 +9,9 @@ import (
 	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/cdproto/target"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/hitl"
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/hitl"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // CookieNames lists the browser's cookies by name and domain. Values are dropped as soon as the

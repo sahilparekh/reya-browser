@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // A paused session says so in session get and list, and whether the page is hidden.

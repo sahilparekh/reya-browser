@@ -3,7 +3,7 @@ package page
 import (
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 func TestParseTarget(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // spawnFake starts the fake Xvfb directly, the way a crashed process would have left one: in

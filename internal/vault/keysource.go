@@ -11,7 +11,7 @@ import (
 
 	"github.com/zalando/go-keyring"
 
-	"github.com/reya-ai/reya-browser/internal/testbin"
+	"github.com/sahilparekh/reya-browser/internal/testbin"
 )
 
 // Environment variables read by DefaultKeySources.

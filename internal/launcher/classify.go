@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
 )
 
 var missingLibRE = regexp.MustCompile(`error while loading shared libraries: ([^\s:]+)`)

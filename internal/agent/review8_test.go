@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/events"
-	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // review8Pages adds the pages of the screenshot reviews. Every page draws whatever must not show

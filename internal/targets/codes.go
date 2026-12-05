@@ -1,6 +1,6 @@
 package targets
 
-import "github.com/reya-ai/reya-browser/internal/action"
+import "github.com/sahilparekh/reya-browser/internal/action"
 
 // Error codes returned by Manager.Check.
 const (

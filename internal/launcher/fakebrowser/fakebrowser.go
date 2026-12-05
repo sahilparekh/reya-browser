@@ -42,7 +42,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // EnvConfig names the environment variable that carries the JSON Config.

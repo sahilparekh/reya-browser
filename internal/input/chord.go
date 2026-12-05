@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // Mods is the CDP modifier bit field.

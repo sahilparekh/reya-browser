@@ -6,9 +6,9 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/reya-ai/reya-browser/internal/action"
-	"github.com/reya-ai/reya-browser/internal/record"
-	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // ActionLog is implemented by a Backend that keeps an action log of its sessions; the session

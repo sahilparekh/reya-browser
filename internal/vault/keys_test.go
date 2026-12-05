@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // TestOSKeyringRefusedInTests proves the host keyring is unreachable from tests.

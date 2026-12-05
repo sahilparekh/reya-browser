@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/reya-ai/reya-browser/internal/page"
+	"github.com/sahilparekh/reya-browser/internal/page"
 )
 
 // review7: the service's output masker (whole values of the sources, then the starts and ends of

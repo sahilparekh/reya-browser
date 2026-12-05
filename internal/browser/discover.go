@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/action"
 )
 
 // MinChromeMajor is the oldest Chrome major version Reya Browser drives.

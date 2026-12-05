@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/input"
 )
 
 // cancelAt cancels the caller's context just before the first event of a

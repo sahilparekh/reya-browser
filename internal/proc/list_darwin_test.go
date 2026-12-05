@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reya-ai/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
 // TestPSFallbackLongArgv complements 01-KILL-05 against the real `ps -axww`: a fake whose argv is

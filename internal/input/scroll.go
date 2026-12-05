@@ -6,7 +6,7 @@ import (
 	"time"
 
 	cdpinput "github.com/chromedp/cdproto/input"
-	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 )
 
 // wheelStep is one mouseWheel event of a planned gesture.

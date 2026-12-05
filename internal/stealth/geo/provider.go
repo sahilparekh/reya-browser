@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/reya-ai/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/stealth"
 )
 
 // Mode says whether the provider may fetch the database.
