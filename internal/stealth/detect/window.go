@@ -66,16 +66,17 @@ func winURL(host, query string) string {
 	return "https://" + host + "/probe/win.html?" + query
 }
 
-// sessionTab is how a session opens a tab it then works in (package tabs):
-// its first tab makes the session's window, later ones join it; a visible
-// browser is never raised, a headless one is left to the browser.
+// sessionTab is how a session opens a tab it then works in (package tabs,
+// Tracker.Open): a headless browser keeps to the window it has and leaves
+// the focus to the browser; a visible one is never raised, so the tab is
+// opened without focus, which gives it a window of its own (the session's
+// first tab makes the session's window).
 func (h *Harness) sessionTab(first bool) targets.OpenOptions {
-	o := targets.OpenOptions{NewWindow: first}
-	if !h.opts.Headless {
-		no := false
-		o.Focus = &no
+	if h.opts.Headless {
+		return targets.OpenOptions{}
 	}
-	return o
+	no := false
+	return targets.OpenOptions{Focus: &no, NewWindow: first}
 }
 
 // observeWindows mirrors how a session's tabs and a page's popups come to

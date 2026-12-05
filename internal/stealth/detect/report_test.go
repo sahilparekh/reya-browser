@@ -358,3 +358,74 @@ func TestWindowChecks(t *testing.T) {
 		})
 	}
 }
+
+// TestPlatformVersionRule checks the platform-version rule against values
+// recorded from real browsers and against the ones an override can get
+// wrong.
+func TestPlatformVersionRule(t *testing.T) {
+	cases := []struct {
+		platform, v string
+		ok          bool
+	}{
+		// Recorded: headed Chrome 158 on Ubuntu (CI, under a virtual
+		// display) reports the empty string, as Chromium's source and the
+		// specification say it must.
+		{"Linux", "", true},
+		// What the headless identity presents on Linux: the kernel release.
+		{"Linux", "6.8.0", false},
+		{"Linux", "6.11.0-1018-azure", false},
+		// Recorded: Chrome 158 on macOS 26.
+		{"macOS", "26.6.2", true},
+		{"macOS", "15.1.0", true},
+		{"macOS", "10.15.7", true},
+		{"macOS", "", false},
+		{"macOS", "26.6", false},
+		// Windows: the Universal API contract version.
+		{"Windows", "15.0.0", true},
+		{"Windows", "19.0.0", true},
+		{"Windows", "10.0.0", true},
+		{"Windows", "0.3.0", true},
+		{"Windows", "14.1.0", true},
+		{"Windows", "15.0.3", false},
+		{"Windows", "", false},
+		{"Windows", "10.0.22631", false},
+	}
+	for _, tc := range cases {
+		prob, covered := platformVersionRule(tc.platform, tc.v)
+		if !covered || (prob == "") != tc.ok {
+			t.Errorf("%s %q: problem %q covered %v, want ok %v", tc.platform, tc.v, prob, covered, tc.ok)
+		}
+	}
+	if _, covered := platformVersionRule("Chrome OS", "1.0.0"); covered {
+		t.Error("a platform without a rule is covered")
+	}
+
+	// The check over contexts and requests, with the values the headed CI
+	// run recorded on Linux and with the headless override's.
+	run := func(platform, pv, header, model string) Status {
+		hi := &highEntropy{Architecture: "x86", Bitness: "64", Model: model, PlatformVersion: pv, UAFullVersion: "158.0.8127.88"}
+		v := &identityView{UAPlatform: platform, High: hi, Headers: map[string]string{"Sec-Ch-Ua-Platform-Version": header}}
+		c := &checker{}
+		platformVersionCheck(c, nil, []ctxView{{"page", v}, {"worker", &identityView{UAPlatform: platform, High: hi}}})
+		return statusOf(c, "identity.platform-version")
+	}
+	for _, tc := range []struct {
+		name                        string
+		platform, pv, header, model string
+		want                        Status
+	}{
+		{"linux headed", "Linux", "", `""`, "", Pass},
+		{"linux headless override", "Linux", "6.8.0", `"6.8.0"`, "", Fail},
+		{"linux header only", "Linux", "", `"6.8.0"`, "", Fail},
+		{"mac", "macOS", "26.6.2", `"26.6.2"`, "", Pass},
+		{"mac empty", "macOS", "", `""`, "", Fail},
+		{"windows contract", "Windows", "15.0.0", `"15.0.0"`, "", Pass},
+		{"windows empty", "Windows", "", "", "", Fail},
+		{"desktop model", "Linux", "", `""`, "Pixel 9", Fail},
+		{"header never sent", "Linux", "", "", "", Fail},
+	} {
+		if got := run(tc.platform, tc.pv, tc.header, tc.model); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}

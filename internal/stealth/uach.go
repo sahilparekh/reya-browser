@@ -162,6 +162,11 @@ func BuildUserAgent(host Host, b BrowserInfo) (UserAgent, error) {
 		ua += fmt.Sprintf(" Edg/%d.0.0.0", major)
 	}
 	arch, bitness := uaArch(host.Arch)
+	// A real Chrome on Linux reports an empty platform version; the kernel release would be a tell.
+	platformVersion := host.OSVersion
+	if platform == "Linux" {
+		platformVersion = ""
+	}
 	return UserAgent{
 		String: ua,
 		Metadata: UAMetadata{
@@ -169,7 +174,7 @@ func BuildUserAgent(host Host, b BrowserInfo) (UserAgent, error) {
 			FullVersionList: fullVersionList(major, b),
 			FullVersion:     b.Version,
 			Platform:        platform,
-			PlatformVersion: host.OSVersion,
+			PlatformVersion: platformVersion,
 			Architecture:    arch,
 			Model:           "",
 			Mobile:          false,

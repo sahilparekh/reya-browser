@@ -23,7 +23,7 @@
 //
 // Run also checks that new windows have their size from their document's
 // first script, the way a session's tabs and a page's popups come to be:
-// the session's window, DefaultWindowOpens tabs opened in it as a session
+// the session's window, DefaultWindowOpens tabs opened as a session
 // opens them (environment.window-size-new-tab), as many same-site
 // window.open popups (environment.window-size, with the probe page), and
 // tabs opened behind the active one, compared with a tab Chrome opens in

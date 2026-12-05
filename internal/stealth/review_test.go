@@ -183,7 +183,9 @@ func TestReviewReducedUAFrozenOnEveryArch(t *testing.T) {
 			t.Errorf("%+v: %s", h, ua.String)
 		}
 		wantArch := map[string]string{"arm64": "arm", "amd64": "x86"}[h.Arch]
-		if ua.Metadata.Architecture != wantArch || ua.Metadata.Bitness != "64" || ua.Metadata.PlatformVersion != h.OSVersion {
+		// Linux reports an empty platform version, as a real Chrome there does.
+		wantVersion := map[string]string{OSMacOS: h.OSVersion, OSLinux: ""}[h.OS]
+		if ua.Metadata.Architecture != wantArch || ua.Metadata.Bitness != "64" || ua.Metadata.PlatformVersion != wantVersion {
 			t.Errorf("%+v: %+v", h, ua.Metadata)
 		}
 	}

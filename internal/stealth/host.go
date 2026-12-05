@@ -23,9 +23,10 @@ type Host struct {
 	// amd64 build translated on Apple silicon still reports arm64, as Chrome
 	// does.
 	Arch string `json:"arch"`
-	// OSVersion is the version the browser reports as its platform version:
-	// the product version on macOS (26.6.2), the kernel release on Linux
-	// (6.8.0). Empty when unknown.
+	// OSVersion is the system's version: the product version on macOS
+	// (26.6.2), the kernel release on Linux (6.8.0). Empty when unknown. On
+	// macOS the browser reports it as its platform version; on Linux a real
+	// browser reports none, so it is not presented there.
 	OSVersion string `json:"os_version,omitempty"`
 }
 

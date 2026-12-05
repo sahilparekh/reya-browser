@@ -18,7 +18,12 @@ import (
 var probeFiles embed.FS
 
 // probeHeaders are the request headers the fixture echoes back.
-var probeHeaders = []string{"User-Agent", "Accept-Language", "Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"}
+var probeHeaders = []string{"User-Agent", "Accept-Language", "Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform",
+	"Sec-Ch-Ua-Platform-Version", "Sec-Ch-Ua-Model"}
+
+// acceptCH asks for the high-entropy hints the platform-version check reads
+// from requests; the browser sends them on the origin's later requests.
+const acceptCH = "Sec-CH-UA-Platform-Version, Sec-CH-UA-Model"
 
 // pageCSP forbids eval and inline script on every probe page, so a browser
 // whose policy is bypassed shows it.
@@ -72,6 +77,7 @@ func probeHandler(files fs.FS) http.Handler {
 			body = bytes.ReplaceAll(body, []byte("{{NAV}}"), []byte(html.EscapeString(string(nav))))
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Content-Security-Policy", pageCSP)
+			w.Header().Set("Accept-CH", acceptCH)
 		case ".js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		case ".css":

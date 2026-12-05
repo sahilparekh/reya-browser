@@ -460,7 +460,9 @@ func (h *Harness) identityChecks(c *checker, obs *observation, ctxs []ctxView, e
 	switch {
 	case hi == nil:
 		cp = append(cp, "no high-entropy client hints ("+pg.HighError+")")
-	case hi.UAFullVersion == "" || hi.PlatformVersion == "" || hi.Architecture == "" || len(hi.FullVersionList) == 0:
+	case hi.UAFullVersion == "" || hi.Architecture == "" || hi.Bitness == "" || len(hi.FullVersionList) == 0:
+		// platformVersion is judged by identity.platform-version: it is
+		// empty on Linux in every real browser.
 		cp = append(cp, fmt.Sprintf("high-entropy client hints are empty: %+v", *hi))
 	}
 	for _, x := range ctxs[1:] {
@@ -517,6 +519,9 @@ func (h *Harness) identityChecks(c *checker, obs *observation, ctxs []ctxView, e
 		if hd["Sec-Ch-Ua-Platform"] != strconv.Quote(v.UAPlatform) {
 			rp = append(rp, fmt.Sprintf("%s Sec-CH-UA-Platform %q, userAgentData says %q", where, hd["Sec-Ch-Ua-Platform"], v.UAPlatform))
 		}
+		if pv, ok := hd["Sec-Ch-Ua-Platform-Version"]; ok && pv != "" && v.High != nil && pv != strconv.Quote(v.High.PlatformVersion) {
+			rp = append(rp, fmt.Sprintf("%s Sec-CH-UA-Platform-Version %s, userAgentData says %q", where, pv, v.High.PlatformVersion))
+		}
 	}
 	hdr("page document", r.Nav, pg, true)
 	for _, x := range ctxs {
@@ -526,6 +531,7 @@ func (h *Harness) identityChecks(c *checker, obs *observation, ctxs []ctxView, e
 			hdr(x.name+" document", x.v.Nav, x.v, true)
 		}
 	}
+	platformVersionCheck(c, r.Nav, ctxs)
 	c.add("identity", "identity.request-headers", rp, orNone(rp, fmt.Sprintf("document and fetch headers agree in %d contexts", len(ctxs))))
 
 	// Platform.
