@@ -207,10 +207,11 @@ func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInf
 		if t.o.Headless && !background {
 			oo.Focus = nil
 		}
-		if t.o.OwnWindow {
+		if t.o.OwnWindow && !t.o.Headless {
 			// The session's first tab (or the first after all of its own
 			// closed) makes the session's window; later background tabs join
-			// it.
+			// it. A headless browser keeps to the window it has: see
+			// Options.OwnWindow.
 			mine := false
 			for _, r := range t.tabs {
 				if !r.closed && r.origin == OriginAgent {

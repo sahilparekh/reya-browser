@@ -291,8 +291,9 @@ func (t *Tracker) Start(ctx context.Context) error {
 	var ntp *tabRec
 	t.locked(func() {
 		t.started = true
-		// With a window of its own the session opens its first tab there
-		// and leaves the tabs already open to their owner.
+		// With a window of its own the session opens a first tab of its
+		// own (there, unless headless) and leaves the tabs already open to
+		// their owner.
 		open = t.liveCountLocked() == 0 || t.o.OwnWindow
 		if t.active == "" && !open {
 			t.active = t.mruLocked("")

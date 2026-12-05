@@ -1140,6 +1140,52 @@ func TestOwnWindow(t *testing.T) {
 	}
 }
 
+// In a headless browser the session's tabs open in the window it has, never in a second one: a
+// new window can get exactly the bounds of the one there, and the browser then counts it as
+// covered and keeps its tab hidden. The tab already open is still left alone.
+func TestOwnWindowHeadlessKeepsOneWindow(t *testing.T) {
+	conn, fake := cdptest.Start(t, cdp.Options{})
+	env := &fakeEnv{t: t, fake: fake, conn: conn}
+	fake.Handle("Target.createTarget", func(r cdptest.Request) (any, error) {
+		id := target.ID(fmt.Sprintf("NEW%d", env.n.Add(1)))
+		env.emitPage(id, nil)
+		return map[string]any{"targetId": id}, nil
+	})
+	env.m = targets.New(conn, targets.Options{})
+	t.Cleanup(env.m.Close)
+	env.tr = New(conn, env.m, Options{OwnWindow: true, Headless: true, SettleWindow: 30 * time.Millisecond})
+	t.Cleanup(env.tr.Close)
+	ctx := ctxT(t, 10*time.Second)
+	if err := env.m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.page("STARTUP", map[string]any{"url": "chrome://newtab/"})
+	if err := env.tr.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.tr.Open(ctx, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.tr.Open(ctx, "", true); err != nil {
+		t.Fatal(err)
+	}
+	var created []string
+	for _, r := range fake.Requests() {
+		if r.Method == "Target.createTarget" {
+			created = append(created, string(r.Params))
+		}
+	}
+	if len(created) != 3 || strings.Contains(strings.Join(created, " "), "newWindow") ||
+		strings.Contains(created[0], `"focus"`) || strings.Contains(created[1], `"focus"`) ||
+		!strings.Contains(created[2], `"background":true`) {
+		t.Errorf("createTarget calls %v", created)
+	}
+	startup, _ := env.tr.Tab("t1")
+	if startup.Origin == OriginAgent || env.tr.ActiveTab() != "t3" {
+		t.Errorf("startup tab %+v; active %s", startup, env.tr.ActiveTab())
+	}
+}
+
 // The browser's new-tab page counts as blank, and the first tab leaves it.
 func TestNewTabPageIsBlank(t *testing.T) {
 	conn, fake := cdptest.Start(t, cdp.Options{})

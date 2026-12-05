@@ -120,6 +120,17 @@ type Options struct {
 	// normally the session's). Set it for a browser the session shares,
 	// such as one it attached to; a browser launched for the session
 	// already gives it a window of its own.
+	//
+	// With Headless set, the session's tabs open in the browser's existing
+	// window instead (the tabs already open stay there, in the background):
+	// no person shares a headless browser, and a second window can hide the
+	// session's tab for good. A headless browser places a new window over the
+	// last one, offset only where the screen leaves room, so a window that
+	// fills the screen's available area gets exactly the bounds of the one
+	// already there. The browser then counts the new window as covered (seen
+	// on macOS): its shown tab reads document.visibilityState "hidden" while
+	// it has the focus, draws nothing, holds pointer input, and neither
+	// Target.activateTarget nor Page.bringToFront changes that.
 	OwnWindow bool
 	// Headless says the browser draws no windows. There, a tab created
 	// without focus stays hidden: the page reads document.visibilityState
