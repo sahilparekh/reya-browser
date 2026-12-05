@@ -467,6 +467,10 @@ func TestInputNeedsControlOfAPausedSession(t *testing.T) {
 	// Hand back resumes the session.
 	a.send(map[string]any{"t": "control", "action": "handback"})
 	a.next(func(m map[string]any) bool { return m["t"] == "status" && m["control"] == "" && m["paused"] == nil })
+	// An earlier status (from the resume above) can match first, so give the hand-back time.
+	for end := time.Now().Add(5 * time.Second); r.src.handbackCount() != 1 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if r.src.handbackCount() != 1 {
 		t.Fatalf("handbacks %d", r.src.handbackCount())
 	}

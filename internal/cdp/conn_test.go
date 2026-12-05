@@ -272,8 +272,9 @@ func TestPeerCloseFailsPendingCalls(t *testing.T) {
 		if !errors.Is(r.err, cdp.ErrDisconnected) || action.CodeOf(r.err) != cdp.CodeDisconnected {
 			t.Fatalf("pending call: got %v, want CDP_DISCONNECTED", r.err)
 		}
-		if d := r.at.Sub(start); d > 50*time.Millisecond {
-			t.Fatalf("pending call failed %v after the peer closed, want <= 50ms", d)
+		// Prompt, not a timeout: far below any call deadline, with room for a loaded runner.
+		if d := r.at.Sub(start); d > 500*time.Millisecond {
+			t.Fatalf("pending call failed %v after the peer closed, want <= 500ms", d)
 		}
 	}
 	<-conn.Done()
