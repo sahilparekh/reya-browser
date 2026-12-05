@@ -36,8 +36,19 @@ claude mcp add reya-browser -- reya-browser mcp
 go build ./cmd/reya-browser
 go test ./...
 ./reya-browser doctor            # check the browser, caches, configuration and vault
+./reya-browser doctor --stealth  # can pages tell the browser is automated? (about half a minute)
 ./reya-browser browser install   # only on hosts without Chrome: cache Chrome for Testing
 ```
+
+`doctor --stealth` starts the browser your configuration would give a session (the same binary, launch flags,
+persona, identity hook, input driver and protocol policy) in a temporary profile it removes afterwards, and runs the
+built-in detection suite against it. The probe pages are served by a local test site inside the command; nothing
+is fetched from other sites, and your profiles are not touched. It runs headless unless you pass `--headed`,
+which opens a window instead (on Linux without a display, on a virtual display as configured under `display.*`,
+or it says why it cannot). It prints a line per check group with its counts, then every failed check with what the
+page observed and whether it is a known limitation; `--json` prints the full report. Exit status: 0 when no check
+fails apart from known limitations, 1 when one does, 2 when the browser cannot be started or the run does not
+finish within `--timeout` (5 minutes by default). A configured `proxy.default` is not used for the run.
 
 ### Headed browsers on Linux servers
 

@@ -106,7 +106,8 @@ Commands:
                                    (sessions, live view and takeover, secret requests, vault)
   version   print version information
   paths     print data, config, cache, run and log directories
-  doctor    check the browser, caches, configuration, vault, profiles and service (--json)
+  doctor    check the browser, caches, configuration, vault, profiles and service (--json);
+            --stealth runs the built-in detection suite against the browser sessions get
   licenses  print the notices of the data the program uses
   browser install [CHANNEL|VERSION]  download Chrome for Testing into the cache (default stable)
   browser list | prune [--keep N]    list or remove cached Chrome for Testing builds

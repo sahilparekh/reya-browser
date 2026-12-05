@@ -3,7 +3,6 @@ package detect
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,24 +21,6 @@ import (
 // it: the probes, the audit of the whole run, then the regression guards,
 // which break one thing each and must be noticed. They skip without Chrome
 // and in -short mode.
-
-// expectedFailures are checks that fail today: product findings, each with
-// its cause, by mode and by mode/GOOS. Such a check may fail without failing the test (it is logged
-// as an expected failure); every other check must pass, be known or not
-// apply. When the product is fixed, the entry goes; a listed check that
-// passes is logged so that it is noticed.
-var expectedFailures = map[string]map[string]string{
-	"headless": {},
-	"headed":   {},
-	// The headless identity takes the platform version from the host: the
-	// kernel release on Linux, nothing on Windows. A real browser reports
-	// the empty string on Linux and its Universal API contract version on
-	// Windows.
-	"headless/windows": {
-		"identity.platform-version": "the headless identity presents an empty Windows platform version; " +
-			"a real Windows Chrome reports its Universal API contract version",
-	},
-}
 
 // testGeo puts the persona far from this host's own settings (unless the
 // host is in Tokyo with a German locale), so values a page reads prove the
@@ -86,10 +67,10 @@ func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 // expected failure, and prints the table when it does.
 func assertReport(t *testing.T, rep *Report, mode string) {
 	t.Helper()
-	xf := map[string]string{}
-	for _, key := range []string{mode, mode + "/" + runtime.GOOS} {
-		maps.Copy(xf, expectedFailures[key])
-	}
+	// The expected failures (ExpectedFailures) are product findings, each with its cause: such a
+	// check may fail without failing the test, and a listed check that passes is logged so that
+	// the entry is removed.
+	xf := ExpectedFailures(mode, runtime.GOOS)
 	for id := range xf {
 		if _, ok := rep.Check(id); !ok {
 			t.Errorf("expected failure %s names no check of the report", id)

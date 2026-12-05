@@ -40,6 +40,9 @@
 // status (pass, fail, known for a documented tell of the mode, n/a) and the
 // evidence, a score, and an audit of every protocol call made during the run.
 // Report.JSON gives a stable form; Report.Table a text table.
+// ExpectedFailures lists the checks known to fail in a mode on an OS, with
+// their causes; the real-browser tests and `reya-browser doctor --stealth`
+// both read it.
 //
 //	h, err := detect.Start(ctx, detect.Options{BrowserPath: path, Headless: true, Persona: persona})
 //	if err != nil { ... }

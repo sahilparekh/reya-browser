@@ -180,10 +180,15 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 		ManagedRoots:      []string{h.workDir},
 		Headless:          o.Headless,
 		Window:            l.Window,
-		ExtraArgs:         h.site.ChromeFlags(),
-		Env:               l.Env,
-		StartTimeout:      90 * time.Second,
-		Logger:            log,
+		// The fixture site's switches are the harness's own, not an operator's, so they go with
+		// the trusted engine switches: the proxy refuses every host but the two fixture hosts,
+		// and the key pin names a certificate key made in this process, kept in memory only and
+		// discarded with the site. This is what lets a release build (doctor --stealth) run the
+		// probes; an operator's extra args still may not carry certificate switches.
+		EngineArgs:   h.site.ChromeFlags(),
+		Env:          l.Env,
+		StartTimeout: 90 * time.Second,
+		Logger:       log,
 	}
 	if !o.Headless {
 		lo.Position = l.Position
