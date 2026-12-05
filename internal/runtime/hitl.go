@@ -75,8 +75,8 @@ func (s *Service) Takeover(ctx context.Context, c session.Caller, ref, reason st
 	if ss.Info().Headless {
 		return session.PauseInfo{}, action.New(session.CodeHeadless,
 			fmt.Sprintf("session %q runs without a window, so there is nothing to bring to the front", ss.Name()),
-			"Pause it instead (`reya-browser session pause`) and start a session with a window (--headed) for work a person must do. "+
-				"Watching a windowless session live is not available in this version.")
+			"Take it over in the dashboard's live view instead (`reya-browser dashboard "+ss.Name()+" --open`), "+
+				"or pause it (`reya-browser session pause`).")
 	}
 	if reason == "" {
 		reason = "a person took the browser over"

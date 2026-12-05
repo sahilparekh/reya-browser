@@ -238,6 +238,12 @@ Flags:
 	switch {
 	case d.Paused != nil:
 		fmt.Fprintf(stdout, "session %s is paused (%s, %s): %s\n", pos[0], d.Paused.ID, d.Paused.Kind, oneLine(d.Paused.Reason, 200))
+		switch d.Paused.Person {
+		case session.PersonInControl:
+			fmt.Fprintln(stdout, "A person is in control of it in the dashboard's live view.")
+		case session.PersonAway:
+			fmt.Fprintln(stdout, "A person took it over in the dashboard's live view; nobody is in control now.")
+		}
 		if verb == "takeover" {
 			fmt.Fprintf(stdout, "The window is in front. Hand it back with `reya-browser session handback %s`.\n", pos[0])
 		} else {

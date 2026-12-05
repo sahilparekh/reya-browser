@@ -47,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
+	case "dashboard":
+		return runDashboard(args[1:], stdout, stderr)
 	case "browser":
 		return runBrowser(args[1:], defaultBrowserEnv(), stdout, stderr)
 	case "licenses", "licences":
@@ -100,6 +102,8 @@ Commands:
   stop      stop the background service, closing its sessions (--force kills it)
   status    show whether the background service runs, where it listens, its sessions
   daemon    run the background service in the foreground
+  dashboard [SESSION] [--open]     sign this machine's browser in to the service's dashboard
+                                   (sessions, live view and takeover, secret requests, vault)
   version   print version information
   paths     print data, config, cache, run and log directories
   doctor    check the browser, caches, configuration, vault, profiles and service (--json)

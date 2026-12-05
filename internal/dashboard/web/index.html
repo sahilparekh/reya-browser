@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Reya Browser</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/assets/app.css">
+<script src="/ui/assets/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">Reya Browser</a>
+  <nav>
+    <a href="#/" data-nav="sessions">Sessions</a>
+    <a href="#/requests" data-nav="requests">Secret requests <span id="req-badge" class="badge" hidden></span></a>
+    <a href="#/vault" data-nav="vault">Vault</a>
+  </nav>
+  <button id="signout" class="link" type="button">Sign out</button>
+</header>
+<main id="main"><p class="muted">Loading…</p></main>
+<div id="toast" class="toast" hidden></div>
+</body>
+</html>

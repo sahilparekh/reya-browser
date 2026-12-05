@@ -29,6 +29,12 @@ import (
 //
 // Who may resume: the operator resumes any pause; an agent resumes only a pause it started
 // itself. An operator pausing a session an agent paused takes the pause over.
+//
+// A person who takes control of a pause in the dashboard's live view holds it (HoldPause): from
+// then until the pause ends, only the operator resumes it, the agent that started it cannot
+// resume it, cancel it or close the session under the person, and the pause may become private.
+// The pause stays the same pause (same id, same kind), so whoever waits on it sees it end the
+// usual way.
 
 // PauseBy says who paused a session.
 type PauseBy string
@@ -47,6 +53,15 @@ const (
 	PauseLogin    = "login"
 	PauseWall     = "wall"
 	PauseTakeover = "takeover"
+)
+
+// What a person does with a pause they took control of in the live view (PauseInfo.Person).
+const (
+	// PersonInControl: a person is in control of the session in the live view.
+	PersonInControl = "in_control"
+	// PersonAway: a person took control in the live view and let go without ending the pause;
+	// nobody is in control. Only the operator resumes it.
+	PersonAway = "away"
 )
 
 // maxReason bounds a pause's reason.
@@ -80,9 +95,13 @@ type PauseInfo struct {
 	Kind   string  `json:"kind"`
 	Reason string  `json:"reason,omitempty"`
 	// Owner is the agent that started an agent pause; only it (or the operator) resumes it.
-	Owner   string    `json:"owner,omitempty"`
-	Private bool      `json:"private,omitempty"`
-	Since   time.Time `json:"since"`
+	Owner   string `json:"owner,omitempty"`
+	Private bool   `json:"private,omitempty"`
+	// Person is set once a person took control of the pause in the dashboard's live view:
+	// PersonInControl while they hold it, PersonAway once they let go of it (nobody is in
+	// control). Either way only the operator resumes it.
+	Person string    `json:"person,omitempty"`
+	Since  time.Time `json:"since"`
 	// AgeS is how long the session has been paused.
 	AgeS int `json:"age_s"`
 }
@@ -296,6 +315,12 @@ func pausedErr(label string, p PauseInfo, c Caller, read bool) error {
 	case PauseTakeover:
 		what = " while a person uses the browser window"
 	}
+	switch p.Person {
+	case PersonInControl:
+		what += ", and a person is working in it from the dashboard's live view"
+	case PersonAway:
+		what += ", and a person took it over from the dashboard's live view (nobody is in control now)"
+	}
 	msg := fmt.Sprintf("session %q was paused by %s%s %s ago", label, who, what, roundDur(time.Duration(p.AgeS)*time.Second))
 	if p.Reason != "" {
 		msg += ": " + p.Reason
@@ -303,6 +328,8 @@ func pausedErr(label string, p PauseInfo, c Caller, read bool) error {
 	msg += "; nothing that drives or changes the page is accepted until it is resumed"
 	var hint string
 	switch {
+	case p.Person != "" && p.Owner == c.Owner:
+		hint = `A person has taken it over: only they or the operator can resume it now. Call human(action="wait") to block until it is resumed.`
 	case p.By == PauseByAgent && p.Owner == c.Owner:
 		hint = `Resume it with human(action="resume") once the person is done.`
 	case p.Kind == PauseLogin && p.Owner == c.Owner:
@@ -498,12 +525,18 @@ func (m *Manager) resume(s *Session, c Caller, only string, cancelled bool, as P
 			"Nothing to resume; carry on.")
 	}
 	info := s.pauseInfoLocked(now)
-	if as == "" && !c.Human && !(info.By == PauseByAgent && info.Owner == c.Owner) {
+	if as == "" && !c.Human && !(info.By == PauseByAgent && info.Owner == c.Owner && info.Person == "") {
 		err := pausedErr(s.label(), info, c, false)
 		s.mu.Unlock()
 		var ae *action.Error
 		if errors.As(err, &ae) {
 			ae.Message = fmt.Sprintf("only the operator can resume session %q: it was paused by %s", s.label(), pauserName(info.By))
+			switch info.Person {
+			case PersonInControl:
+				ae.Message = fmt.Sprintf("only the operator can resume session %q: a person is working in it from the dashboard's live view", s.label())
+			case PersonAway:
+				ae.Message = fmt.Sprintf("only the operator can resume session %q: a person took it over in the dashboard's live view (nobody is in control now)", s.label())
+			}
 			ae.Hint = "Wait for the session.resumed event, or call human(action=\"wait\") to block until then."
 		}
 		return PauseInfo{}, err
@@ -564,7 +597,7 @@ func (m *Manager) Lookup(ref string) *Session { return m.lookup(ref) }
 // is using it. s.mu is held.
 func (s *Session) closeRefusalLocked(c Caller, now time.Time) error {
 	p := s.pause
-	if p == nil || c.Human || (p.info.By == PauseByAgent && p.info.Owner == c.Owner) {
+	if p == nil || c.Human || (p.info.By == PauseByAgent && p.info.Owner == c.Owner && p.info.Person == "") {
 		return nil
 	}
 	err := pausedErr(s.label(), s.pauseInfoLocked(now), c, false)
@@ -628,6 +661,10 @@ func (m *Manager) EndLogin(c Caller, s *Session, pauseID string, how LoginEnd, c
 	if ok && how == LoginAbandon && !p.abandonable {
 		ok = false
 	}
+	if ok && how != LoginMet && p.info.Person != "" {
+		// A person took the sign-in over: its agent no longer gives it up under them.
+		ok = false
+	}
 	s.mu.Unlock()
 	if !ok {
 		if p == nil || p.info.ID != pauseID {
@@ -642,4 +679,46 @@ func (m *Manager) EndLogin(c Caller, s *Session, pauseID string, how LoginEnd, c
 		}
 	}
 	return m.resume(s, c, pauseID, how != LoginMet, PauseByAuto)
+}
+
+// HoldPause records what a person does with pause pauseID of session ref ("" means whichever
+// pause the session has) from the dashboard's live view: inControl when they take control of
+// it, false when they let go of it without ending it. Once held, the pause stays held until it
+// ends: only the operator resumes it, and the agent that started it can no longer resume it,
+// cancel it or close the session. private makes the pause private (agents' reads are refused
+// and the events captured meanwhile are kept from them); it stays private until the pause ends,
+// since what the person typed is still on the page. It returns the pause as it is now.
+func (m *Manager) HoldPause(ref, pauseID string, inControl, private bool) (PauseInfo, error) {
+	s := m.lookup(ref)
+	if s == nil {
+		return PauseInfo{}, action.New(CodeNotFound, fmt.Sprintf("there is no session %q", ref), "List the sessions.")
+	}
+	now := m.now()
+	s.mu.Lock()
+	p := s.pause
+	if p == nil || (pauseID != "" && p.info.ID != pauseID) {
+		s.mu.Unlock()
+		return PauseInfo{}, action.New(CodeNotPaused, fmt.Sprintf("session %q is not paused", s.label()),
+			"Take it over again.")
+	}
+	want := PersonAway
+	if inControl {
+		want = PersonInControl
+	}
+	changed := false
+	if p.info.Person != want {
+		p.info.Person = want
+		changed = true
+	}
+	if inControl && private && !p.info.Private {
+		p.info.Private = true
+		changed = true
+	}
+	if changed {
+		s.pauseChangedLocked()
+		s.stopReadsLocked()
+	}
+	info := s.pauseInfoLocked(now)
+	s.mu.Unlock()
+	return info, nil
 }

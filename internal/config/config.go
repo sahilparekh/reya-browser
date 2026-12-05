@@ -40,6 +40,8 @@ type Config struct {
 	Geo       Geo       `toml:"geo"`
 	Shots     Shots     `toml:"screenshot"`
 	Walls     Walls     `toml:"walls"`
+	Dashboard Dashboard `toml:"dashboard"`
+	Live      Live      `toml:"live"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -443,6 +445,33 @@ type Shots struct {
 	MaxBytes int `toml:"max_bytes"`
 }
 
+// Dashboard configures the web dashboard the background service serves on its loopback HTTP
+// listener, for the person at this machine. It is opened with a one-time link from
+// `reya-browser dashboard`; agents' tokens never open it.
+type Dashboard struct {
+	// Enabled serves the dashboard.
+	Enabled bool `toml:"enabled"`
+	// AllowRemote serves it on a listener that is not loopback (server.allow_remote). It is
+	// plain HTTP: use it only behind a network you trust, or reach it through an SSH tunnel.
+	AllowRemote bool `toml:"allow_remote"`
+}
+
+// Live configures the dashboard's live view of a session's tab.
+type Live struct {
+	// FPS caps the frames per second sent to viewers (1..30).
+	FPS int `toml:"fps"`
+	// Quality is the JPEG quality of frames (10..95).
+	Quality int `toml:"quality"`
+	// MaxWidth and MaxHeight bound the size of frames in pixels.
+	MaxWidth  int `toml:"max_width"`
+	MaxHeight int `toml:"max_height"`
+	// MaxViewers bounds the live viewers of one session (1..20).
+	MaxViewers int `toml:"max_viewers"`
+	// PrivateTakeover hides the page from agents while a person who took a session over in the
+	// live view works in it (no snapshots, reads or screenshots until it is handed back).
+	PrivateTakeover bool `toml:"private_takeover"`
+}
+
 // MaxNetworkEntries is the largest network.max_entries.
 const MaxNetworkEntries = 50_000
 
@@ -487,17 +516,19 @@ func Default(d Dirs) Config {
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
 			RedactHeaders: []string{}, RedactKeys: []string{}},
-		Secrets:  Secrets{Source: "vault", ScriptedSites: "auto"},
-		MCP:      MCP{Tools: "all", MaxTokens: 3000},
-		Update:   Update{Check: true, Channel: "stable"},
-		Webhooks: Webhooks{URLs: []string{}},
-		Stealth:  Stealth{Identity: true},
-		Input:    Input{Mode: "fast"},
-		Proxy:    Proxy{Check: "on", CheckURL: DefaultProxyCheckURL},
-		Pace:     Pace{Mode: "standard"},
-		Walls:    Walls{OnDetect: "notice"},
-		Geo:      Geo{Mode: "auto"},
-		Shots:    Shots{MaxDim: 1568, MaxBytes: 5 << 20},
+		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto"},
+		MCP:       MCP{Tools: "all", MaxTokens: 3000},
+		Update:    Update{Check: true, Channel: "stable"},
+		Webhooks:  Webhooks{URLs: []string{}},
+		Stealth:   Stealth{Identity: true},
+		Input:     Input{Mode: "fast"},
+		Proxy:     Proxy{Check: "on", CheckURL: DefaultProxyCheckURL},
+		Pace:      Pace{Mode: "standard"},
+		Walls:     Walls{OnDetect: "notice"},
+		Geo:       Geo{Mode: "auto"},
+		Shots:     Shots{MaxDim: 1568, MaxBytes: 5 << 20},
+		Dashboard: Dashboard{Enabled: true},
+		Live:      Live{FPS: 10, Quality: 60, MaxWidth: 1280, MaxHeight: 800, MaxViewers: 5, PrivateTakeover: true},
 	}
 }
 
@@ -653,6 +684,20 @@ func (c *Config) Validate() error {
 			default:
 				bad("geo.url", "%q must be an http(s) URL without credentials, a file:// URL or an absolute path", clipValue(maskURL(u), 120))
 			}
+		}
+	}
+	for _, r := range []struct {
+		key          string
+		v, low, high int
+	}{
+		{"live.fps", c.Live.FPS, 1, 30},
+		{"live.quality", c.Live.Quality, 10, 95},
+		{"live.max_width", c.Live.MaxWidth, 320, 3840},
+		{"live.max_height", c.Live.MaxHeight, 240, 2160},
+		{"live.max_viewers", c.Live.MaxViewers, 1, 20},
+	} {
+		if r.v < r.low || r.v > r.high {
+			bad(r.key, "%d must be between %d and %d", r.v, r.low, r.high)
 		}
 	}
 	if v := c.Shots.MaxDim; v < 256 || v > 16384 {

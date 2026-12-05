@@ -44,6 +44,7 @@ type e2eHTTP struct {
 	seen  *syncBuffer // every response body and streamed byte
 	posts chan map[string]string
 	slow  time.Duration
+	site  *testsite.Site
 }
 
 func startHTTPE2E(t *testing.T) *e2eHTTP {
@@ -105,7 +106,7 @@ func startHTTPE2E(t *testing.T) *e2eHTTP {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	e := &e2eHTTP{t: t, base: "http://" + l.Addr().String(), svc: svc, logs: logs, seen: &syncBuffer{}, posts: posts, slow: 1}
+	e := &e2eHTTP{t: t, base: "http://" + l.Addr().String(), svc: svc, logs: logs, seen: &syncBuffer{}, posts: posts, slow: 1, site: site}
 	if os.Getenv("CI") != "" {
 		e.slow = 3
 	}

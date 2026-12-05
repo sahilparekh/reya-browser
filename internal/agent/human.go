@@ -64,6 +64,12 @@ func (a *Agent) human(ctx context.Context, c *tools.Call) (*tools.Result, error)
 			if info.Paused.Reason != "" {
 				r.Text += ": " + info.Paused.Reason
 			}
+			switch info.Paused.Person {
+			case session.PersonInControl:
+				r.Text += ". A person is in control of it in the dashboard's live view; only the operator resumes it."
+			case session.PersonAway:
+				r.Text += ". A person took it over in the dashboard's live view and nobody is in control now; only the operator resumes it."
+			}
 		}
 		return a.finish(ctx, c, r, sn, nil)
 	case "resume", "cancel":

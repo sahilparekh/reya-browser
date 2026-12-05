@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/supervisor"
 )
 
@@ -371,5 +372,119 @@ func TestLoginPauseEndsOnlyItsWays(t *testing.T) {
 	}
 	if ev := h.event(t, EventResumed, ""); ev["resumed_by"] != string(PauseByAuto) || ev["cancelled"] != true {
 		t.Errorf("resumed event = %v", ev)
+	}
+}
+
+// A pause a person took control of in the live view is held for them: its agent can no longer
+// end it or close the session, it turns private on request and stays so, and it ends the
+// usual way for whoever waits on it.
+func TestHeldPause(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	a := Caller{Owner: "cli:a"}
+	op := Caller{Owner: "dashboard", Human: true}
+	s := h.create(t, a, Config{Name: "w"})
+	info, _, err := h.m.Pause(ctxT(t), a, "w", PauseRequest{Reason: "help"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.read(t, a, "w"); err != nil {
+		t.Fatalf("a read before the hold: %v", err)
+	}
+	changed := s.PauseChanged()
+	held, err := h.m.HoldPause("w", info.ID, true, true)
+	if err != nil || held.ID != info.ID || held.Person != PersonInControl || !held.Private || held.By != PauseByAgent {
+		t.Fatalf("hold = %+v %v", held, err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Error("holding the pause woke no watcher")
+	}
+	wantCode(t, h.read(t, a, "w"), CodePaused)
+	_, err = h.m.Resume(ctxT(t), a, "w")
+	wantCode(t, err, CodePaused)
+	if !strings.Contains(err.Error(), "live view") {
+		t.Errorf("resume refusal = %v", err)
+	}
+	_, err = h.m.Cancel(ctxT(t), a, "w")
+	wantCode(t, err, CodePaused)
+	_, _, err = h.m.Close(ctxT(t), a, "w", false)
+	wantCode(t, err, CodePaused)
+
+	// Letting go keeps it held and private.
+	away, err := h.m.HoldPause("w", info.ID, false, false)
+	if err != nil || away.Person != PersonAway || !away.Private {
+		t.Fatalf("let go = %+v %v", away, err)
+	}
+	_, err = h.m.Resume(ctxT(t), a, "w")
+	wantCode(t, err, CodePaused)
+	if !strings.Contains(err.Error(), "nobody is in control") {
+		t.Errorf("refusal while away = %v", err)
+	}
+	if _, err := h.m.HoldPause("w", "p_other", true, false); action.CodeOf(err) != CodeNotPaused {
+		t.Errorf("hold of another pause: %v", err)
+	}
+
+	// The operator ends it; the session is the agent's again.
+	if _, err := h.m.Resume(ctxT(t), op, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.drive(t, a, "w"); err != nil {
+		t.Errorf("drive after the resume: %v", err)
+	}
+	if _, err := h.m.HoldPause("w", info.ID, true, false); action.CodeOf(err) != CodeNotPaused {
+		t.Errorf("hold after the end: %v", err)
+	}
+}
+
+// A sign-in a person took over is not given up under them by its agent; it still ends when its
+// condition holds.
+func TestHeldLoginPause(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	a := Caller{Owner: "cli:a"}
+	s := h.create(t, a, Config{Name: "w"})
+	info, _, err := h.m.Pause(ctxT(t), a, "w", PauseRequest{By: PauseByAuto, Kind: PauseLogin, Owner: a.Owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.HoldPause("w", info.ID, true, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.m.EndLogin(a, s, info.ID, LoginCancel, nil)
+	wantCode(t, err, CodePaused)
+	s.LoginTimedOut(info.ID)
+	_, err = h.m.EndLogin(a, s, info.ID, LoginAbandon, func() error { t.Error("the page was cleared under the person"); return nil })
+	wantCode(t, err, CodePaused)
+	if _, err := h.m.EndLogin(a, s, info.ID, LoginMet, nil); err != nil {
+		t.Fatalf("the condition held: %v", err)
+	}
+}
+
+// max_pause does not lift an agent's pause while a person works in it; it does once they let go.
+func TestMaxPauseWaitsForThePersonInControl(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, func(o *Options) { o.MaxPause = time.Hour })
+	a := Caller{Owner: "cli:a"}
+	s := h.create(t, a, Config{Name: "w"})
+	info, _, err := h.m.Pause(ctxT(t), a, "w", PauseRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.HoldPause("w", info.ID, true, false); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(2 * time.Hour)
+	h.m.Reap(ctxT(t))
+	if _, ok := s.Paused(); !ok {
+		t.Fatal("max_pause lifted the pause under the person in control")
+	}
+	if _, err := h.m.HoldPause("w", info.ID, false, false); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Reap(ctxT(t))
+	if _, ok := s.Paused(); ok {
+		t.Fatal("max_pause did not lift the pause once the person let go")
 	}
 }

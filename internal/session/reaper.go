@@ -88,7 +88,9 @@ func (m *Manager) expirePauses() {
 	for _, s := range all {
 		s.mu.Lock()
 		p := s.pause
-		if p == nil || p.expired || now.Sub(p.info.Since) < m.o.MaxPause {
+		// A pause a person is working in from the live view does not expire under them; it may
+		// once they let go of it.
+		if p == nil || p.expired || now.Sub(p.info.Since) < m.o.MaxPause || p.info.Person == PersonInControl {
 			s.mu.Unlock()
 			continue
 		}

@@ -122,6 +122,9 @@ type Options struct {
 	HITL HITL
 	// Events is the event bus for event streams. Nil answers them with NOT_IMPLEMENTED.
 	Events EventSource
+	// Dashboard is the web dashboard served under /ui on TCP listeners, nil for none. Its
+	// routes take no bearer token; a browser signs in with a code from POST /v1/dashboard/login.
+	Dashboard Dashboard
 	// PrivateReads refuses event streams of a session leased to another live client, and ends
 	// an open stream (with an "end" event) once another client leases its session.
 	PrivateReads bool
@@ -268,6 +271,9 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 	}
 	o.Events = svc.Bus()
 	o.HITL = serviceHITL{svc}
+	if o.Dashboard == nil {
+		o.Dashboard = newDashboard(svc, o)
+	}
 	o.PrivateReads = svc.Config().Sessions.PrivateReads
 	if o.Tools == "" {
 		o.Tools = svc.Config().MCP.Tools
@@ -339,8 +345,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	servers := append([]*http.Server(nil), s.servers...)
 	s.mu.Unlock()
 	// Streams end first, with the stopping reason, and are given a moment to write it before
-	// requests are cancelled and clients ended below.
+	// requests are cancelled and clients ended below. Live views are connections the HTTP
+	// server no longer tracks: the dashboard ends them.
 	s.stopStreams()
+	if s.o.Dashboard != nil {
+		s.closeDashboard(ctx)
+	}
 	s.waitStreams(ctx, streamEndGrace)
 
 	var err error
@@ -473,6 +483,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// nothing; a browser cannot reach one. The Origin checks still apply.
 	case !onUnixSocket(r) && !s.hostAllowed(r.Host):
 		s.write(sw, r, fail(tools.CodeForbiddenOrigin, "this Host is not served", "Use 127.0.0.1, localhost or [::1], or add the name to server.allowed_hosts."))
+	case isDashboardPath(r.URL.Path):
+		// The dashboard is a web page for the person at this machine: it applies its own
+		// checks (sign-in cookie, same origin), and refuses every bearer token.
+		switch {
+		case s.o.Dashboard == nil || onUnixSocket(r):
+			s.write(sw, r, fail(CodeRouteNotFound, "no dashboard is served here", "Open the link `reya-browser dashboard` gives."))
+		case s.isDraining():
+			h.Set("Connection", "close")
+			s.write(sw, r, fail(tools.CodeServiceUnavailable, "the service is stopping", "Retry once it has started again."))
+		default:
+			s.o.Dashboard.ServeHTTP(sw, r)
+		}
 	case !s.originAllowed(r):
 		s.write(sw, r, fail(tools.CodeForbiddenOrigin, "requests from web pages are refused", "Call the API from a program, not from a page."))
 	case s.isDraining():
@@ -588,4 +610,26 @@ func (s *Server) writeJSON(w http.ResponseWriter, v any) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(append(b, '\n'))
+}
+
+// dashboardCloseWait bounds how long Shutdown waits for the dashboard's live viewers to end.
+const dashboardCloseWait = 10 * time.Second
+
+// closeDashboard ends the dashboard's live viewers, waiting at most dashboardCloseWait (or
+// until ctx ends): a viewer that does not end must not keep the service from stopping.
+func (s *Server) closeDashboard(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.o.Dashboard.Close()
+	}()
+	t := time.NewTimer(dashboardCloseWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		s.log.Error("the dashboard's live viewers did not end in time; stopping without them")
+	case <-ctx.Done():
+		s.log.Warn("the dashboard's live viewers were still ending when the shutdown deadline passed")
+	}
 }

@@ -50,6 +50,68 @@ like the session's persona screen, and stops it when the last session using it e
 `display.depth` (24) and `display.share` (true) tune it; `reya-browser doctor` shows what headed sessions would use
 and `reya-browser status` lists running virtual displays. No window manager is run.
 
+### Dashboard and live view
+
+The background service serves a small web dashboard on its loopback listener (`/ui` on the service's TCP port).
+It is plain HTML, CSS and JavaScript built into the binary. It loads nothing from other hosts and needs no build step.
+It is the operator's side of the service, for the person at the machine. Agents cannot open it.
+
+```bash
+reya-browser dashboard --open          # open the dashboard in your default browser
+reya-browser dashboard work --open     # open it on the session "work"
+reya-browser dashboard                 # print the sign-in link (only to a terminal)
+reya-browser dashboard --signout       # sign every browser out
+```
+
+- **Sessions:** every session with its profile, engine, proxy, state, pause and its reason, the agent that holds it,
+  and a small picture of its tab.
+- **Live view:** watch a session's tab as it happens, in a headless session too. **Take over** pauses the session
+  for you, so agents are refused while you work. Your mouse, wheel, keys and pasted text then go to the page.
+  **Hand back** resumes the session.
+  - **A session that is already paused:** taking control (of a sign-in an agent asked you to finish, say) keeps
+    that pause, and its waiting agent carries on once you hand it back. From then on the pause is yours: the
+    agent cannot resume it, cancel it or close the session under you.
+  - **Privacy:** with `live.private_takeover` the pause also hides the page from agents until it ends.
+  - **Letting go without handing back:** if you release control, or close the dashboard, the session stays
+    paused, with nobody in control, until someone resumes it. The dashboard, the `session pause` command and the
+    agent's `human` status all say so.
+  - **`hitl.max_pause`:** when it is set, it bounds such a pause as it bounds others. An expired pause that the
+    agent started is lifted; an expired takeover lets the session close once it is idle. A pause never expires
+    while a person is in control of it.
+- **Secret requests:** answer an agent's request for a secret. The value goes from the form straight to the vault
+  (or the session's in-memory secrets) and is never shown again.
+- **Vault:** add, change and delete secrets and the sites each may be typed on. No page shows a stored value.
+
+How it is kept from agents:
+
+- **Sign-in:** a browser signs in with a link that works once, within two minutes. Only the operator token makes
+  that link, and agents never hold it. The link is printed only to a terminal, or opened in your browser with `--open`.
+- **Cookie:** the sign-in sets an HttpOnly, SameSite=Strict cookie for `/ui`. The service keeps its digest in memory
+  only, so restarting the service signs every browser out.
+- **No tokens:** every dashboard route refuses bearer tokens, the agent token and the operator token alike.
+- **Other web pages:** requests from other pages are refused, using `Origin`, `Sec-Fetch-Site` and a custom header.
+- **Connections:** the dashboard answers only connections to the loopback listener, unless
+  `dashboard.allow_remote = true`.
+- **Frames:** live frames go only to the dashboard's WebSocket. They are not events, they are not stored, and no
+  tool or agent route returns them.
+
+The live view uses the browser's own screencast, with each frame acknowledged at the configured rate. It does not
+resize the page, focus the window or run any script in the page. Configuration:
+
+```toml
+[dashboard]
+enabled = true          # serve /ui on the service's TCP listener
+allow_remote = false    # serve it on non-loopback listeners too
+
+[live]
+fps = 10                # frames per second at most (1-30)
+quality = 60            # JPEG quality (10-95)
+max_width = 1280        # frame size bound, in pixels
+max_height = 800
+max_viewers = 5         # viewers of one session
+private_takeover = true # events captured while you have a session are kept from agents
+```
+
 ## Responsible use
 
 Reya Browser is for automating your own accounts and workflows, testing, research and accessibility. Read the
