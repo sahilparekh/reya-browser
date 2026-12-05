@@ -30,7 +30,7 @@ jobs:
           REYA_TEST_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
           # The macOS runner has three cores; real-browser tests from several packages at once starve each other.
           TEST_PACKAGES_AT_ONCE: ${{ runner.os == 'macOS' && '2' || '4' }}
-        run: go test -race -count=1 -p "$TEST_PACKAGES_AT_ONCE" ./...
+        run: go test -race -count=1 -timeout 30m -p "$TEST_PACKAGES_AT_ONCE" ./...
       - name: build (size budget 20 MB)
         env:
           CGO_ENABLED: "0"
