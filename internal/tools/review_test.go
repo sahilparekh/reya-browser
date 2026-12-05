@@ -58,7 +58,7 @@ func TestReviewCanonicalSurface(t *testing.T) {
 		}
 	}
 	// Operator-only things must not be tools.
-	for _, n := range []string{"start", "stop", "status", "mcp", "doctor", "config", "restart", "stealth", "intercept", "navigate_"} {
+	for _, n := range []string{"start", "stop", "status", "mcp", "doctor", "config", "restart", "stealth", "intercept", "navigate_", "update"} {
 		if s, ok := Default().byName[n]; ok {
 			t.Errorf("operator-only %s registered as %v", n, s.Name)
 		}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tools"
@@ -47,8 +48,11 @@ func statusFor(code action.Code) int {
 	case tools.CodeUnauthorized:
 		return http.StatusUnauthorized
 	case tools.CodeForbiddenOrigin, CodeOperatorOnly, CodeAgentOnly, tools.CodeHumanOnly, tools.CodeToolDisabled,
-		CodeTLSRequired, CodeRemoteKeyRequired, CodeOperatorLocalOnly, session.CodeProfileNotAllowed:
+		CodeTLSRequired, CodeRemoteKeyRequired, CodeOperatorLocalOnly, session.CodeProfileNotAllowed,
+		cluster.CodeTenantNotAllowed:
 		return http.StatusForbidden
+	case cluster.CodeFrontKeyInUse:
+		return http.StatusConflict
 	case tools.CodeUnknownTool, session.CodeNotFound, CodeClientUnknown, CodeRouteNotFound:
 		return http.StatusNotFound
 	case CodeMethodNotAllowed:
@@ -68,8 +72,12 @@ func statusFor(code action.Code) int {
 		return http.StatusInternalServerError
 	case tools.CodeNotImplemented:
 		return http.StatusNotImplemented
-	case tools.CodeServiceUnavailable, session.CodeShuttingDown:
+	case tools.CodeServiceUnavailable, session.CodeShuttingDown, cluster.CodeNoNodeAvailable:
 		return http.StatusServiceUnavailable
+	case cluster.CodeNodeUnreachable:
+		return http.StatusBadGateway
+	case cluster.CodeSessionOnNode:
+		return http.StatusConflict
 	}
 	return http.StatusOK
 }

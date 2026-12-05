@@ -50,12 +50,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runService(args[1:], defaultServiceEnv(), stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
+	case "update":
+		return runUpdate(args[1:], defaultUpdateEnv(), stdout, stderr)
 	case "dashboard":
 		return runDashboard(args[1:], stdout, stderr)
 	case "key", "keys":
 		return runKey(args[1:], stdout, stderr)
 	case "webhook", "webhooks":
 		return runWebhook(args[1:], stdout, stderr)
+	case "node", "nodes":
+		return runNode(args[1:], stdout, stderr)
 	case "trace":
 		return runTrace(args[1:], stdout, stderr)
 	case "replay", "replays":
@@ -125,6 +129,9 @@ Commands:
   paths     print data, config, cache, run and log directories
   doctor    check the browser, caches, configuration, vault, profiles and service (--json);
             --stealth runs the built-in detection suite against the browser sessions get
+  update [--check] [--version V] [--yes]
+            replace this binary with the latest release (checksum verified; package-manager
+            installs get their upgrade command); --check only reports
   licenses  print the notices of the data and code the program bundles
   browser install [CHANNEL|VERSION]  download Chrome for Testing into the cache (default stable)
   browser list | prune [--keep N]    list or remove cached Chrome for Testing builds
@@ -144,6 +151,8 @@ Commands:
   key create NAME | list | revoke ID | rotate ID | test
                                    API keys for agents on other machines: make one (shown
                                    once), list, revoke or rotate them (reya-browser key help)
+  node add NAME | list | test NAME | drain NAME | undrain NAME | remove NAME
+                                   place sessions on other reya-browser services (nodes)
   webhook list | secret ID | rotate | test ID
                                    list webhook endpoints, print one's signing secret, replace
                                    the signing key, or send a signed test event

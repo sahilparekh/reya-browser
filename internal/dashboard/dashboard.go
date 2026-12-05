@@ -76,6 +76,21 @@ type Options struct {
 	Version string
 	// Logger receives diagnostics. Request bodies are never logged.
 	Logger *slog.Logger
+	// Remote lists the sessions a front runs on its nodes (read-only here: each is managed on
+	// its node, whose dashboard it links to). Nil for a service without nodes.
+	Remote func() []RemoteSession
+}
+
+// RemoteSession is a session a front runs on one of its nodes.
+type RemoteSession struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Tenant        string `json:"tenant"`
+	Node          string `json:"node"`
+	Dashboard     string `json:"dashboard_url,omitempty"`
+	State         string `json:"state"`
+	Paused        string `json:"paused,omitempty"`
+	WaitingSecret bool   `json:"waiting_secret,omitempty"`
 }
 
 // Handler serves the dashboard under Prefix.

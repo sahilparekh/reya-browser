@@ -508,7 +508,7 @@ func loosePermissions(path string) string {
 const NoUpdateCheckEnv = EnvPrefix + "NO_UPDATE_CHECK"
 
 // extraEnv lists REYA_BROWSER_* variables that are not settings but are still meaningful.
-var extraEnv = []string{HomeEnv, NoUpdateCheckEnv, EnvPrefix + "VAULT_KEY", EnvPrefix + "VAULT_KEY_FILE", EnvPrefix + "INSTALL_DIR",
+var extraEnv = []string{HomeEnv, NoUpdateCheckEnv, EnvPrefix + "VAULT_KEY", EnvPrefix + "VAULT_KEY_FILE", EnvPrefix + "INSTALL_DIR", EnvPrefix + "REPO",
 	KeyEnv, KeyFileEnv, URLEnv, CAFileEnv}
 
 // Variables a client uses to reach a service on another machine (`reya-browser key test`).

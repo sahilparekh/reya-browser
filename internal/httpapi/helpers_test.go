@@ -75,7 +75,7 @@ func fakeRegistry(t *testing.T) *tools.Registry {
 		Annotations: tools.Annotations{ReadOnly: true},
 		Handler: func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
 			cl, _ := ctx.Value(callerKey{}).(session.Caller)
-			return &tools.Result{OK: true, Data: map[string]any{"owner": c.Owner, "ctx": cl.Owner, "conn": cl.Conn != nil}}, nil
+			return &tools.Result{OK: true, Data: map[string]any{"owner": c.Owner, "ctx": cl.Owner, "conn": cl.Conn != nil, "tenant": cl.Tenant}}, nil
 		}})
 	r.MustRegister(&tools.ToolSpec{Name: "boom", Title: "Boom", Description: "Panic.", Params: echoParams{},
 		Handler: func(context.Context, *tools.Call) (*tools.Result, error) { panic("handler exploded SECRETPANIC") }})

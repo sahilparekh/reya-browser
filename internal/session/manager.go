@@ -578,6 +578,9 @@ type ListResult struct {
 	Sessions []Info `json:"sessions"`
 	Limit    int    `json:"limit"`
 	Running  int    `json:"running"`
+	// Unreachable names the nodes a front could not ask, in a list of sessions on several
+	// services: their sessions are missing from Sessions.
+	Unreachable []string `json:"unreachable_nodes,omitempty"`
 }
 
 // List describes every session, oldest first. With private reads, the lease owner and the URL

@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tabs"
@@ -38,6 +39,9 @@ type Agent struct {
 	servedOnce sync.Once
 	served     *tools.Registry
 	servedErr  error
+
+	// router is a front's routing to its nodes (SetRouter); nil runs every call here.
+	router *cluster.Router
 }
 
 // New returns the tool adapters for svc.
@@ -58,7 +62,7 @@ func New(svc *runtime.Service) *Agent {
 	}
 	for name, h := range a.handlers {
 		// Every call is logged in the session's action log, refusals included.
-		a.handlers[name] = a.recordCalls(name, a.guardPlaceholders(name, h))
+		a.handlers[name] = a.routed(name, a.recordCalls(name, a.guardPlaceholders(name, h)))
 	}
 	return a
 }
@@ -364,6 +368,9 @@ func applyCuts(s string) string {
 // Disconnect ends what a caller leaves behind when its connection closes: every session it
 // holds the lease on is closed. Sessions others hold, or that were released, stay open.
 func (a *Agent) Disconnect(ctx context.Context, c session.Caller) {
+	if a.router != nil {
+		a.router.Disconnect(ctx, c)
+	}
 	if h := a.svc.HostSecrets(); h != nil {
 		h.Revoke(c.Owner)
 	}

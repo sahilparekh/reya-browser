@@ -208,6 +208,8 @@ func serveMCP(ctx context.Context, s mcpSetup, r io.Reader, w io.Writer) int {
 	})
 	defer tools.SetInternalErrorHook(nil)
 
+	// A stdio MCP process runs its own engine and is never a front: nodes are the background
+	// service's (reya-browser daemon), whose HTTP API agents use to reach them.
 	ag := agent.New(svc)
 	reg, err := ag.Registry()
 	if err != nil {

@@ -36,7 +36,12 @@ func (a *Agent) session(ctx context.Context, c *tools.Call) (*tools.Result, erro
 		return a.sessionCreate(ctx, c, p)
 	case "list":
 		res := mgr.List(caller)
-		return a.finish(ctx, c, &tools.Result{OK: true, Data: res, Text: renderSessions(res)}, nil, nil)
+		notes := a.remoteSessions(ctx, caller, &res)
+		out, err := a.finish(ctx, c, &tools.Result{OK: true, Data: res, Text: renderSessions(res)}, nil, nil)
+		if out != nil {
+			out.Notices = append(out.Notices, notes...)
+		}
+		return out, err
 	case "get":
 		info, sn, err := mgr.Get(ctx, caller, name)
 		if err != nil {
@@ -179,6 +184,9 @@ func parseViewport(s string) (*session.Viewport, error) {
 // sessionLine describes a session in one line, including its window mode.
 func sessionLine(s session.Info) string {
 	line := fmt.Sprintf("%s %s · %s", s.Name, s.State, s.Engine)
+	if s.Node != "" {
+		line += " · node " + s.Node
+	}
 	if s.Profile != "" {
 		line += " · profile " + s.Profile
 	}
@@ -241,6 +249,14 @@ func (a *Agent) profile(ctx context.Context, c *tools.Call) (*tools.Result, erro
 	case "list":
 		var ps []profile.Info
 		ps, err = st.List()
+		if err == nil && a.router != nil {
+			data, text, notes := a.remoteProfiles(ctx, CallerOf(ctx, c), ps)
+			out, ferr := a.finish(ctx, c, &tools.Result{OK: true, Data: data, Text: text}, nil, nil)
+			if out != nil {
+				out.Notices = append(out.Notices, notes...)
+			}
+			return out, ferr
+		}
 		if err == nil {
 			return a.finish(ctx, c, &tools.Result{OK: true, Data: map[string]any{"profiles": ps}, Text: renderProfiles(ps)}, nil, nil)
 		}

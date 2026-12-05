@@ -143,16 +143,7 @@ func runService(args []string, env serviceEnv, stdout, stderr io.Writer) int {
 	if env.User == "" || env.Home == "" {
 		return fail(errors.New("cannot tell the user name or home directory (USER, HOME)"))
 	}
-	m := service.Manager{GOOS: env.GOOS, UID: env.EUID, User: env.User, Run: env.Run, LingerDir: env.LingerDir,
-		Dir: filepath.Join(env.Home, "Library", "LaunchAgents")}
-	if env.GOOS == "linux" {
-		cfg := env.Getenv("XDG_CONFIG_HOME")
-		if !filepath.IsAbs(cfg) {
-			cfg = filepath.Join(env.Home, ".config")
-		}
-		m.Dir = filepath.Join(cfg, "systemd", "user")
-	}
-	spec := service.Spec{Exe: env.Exe, Logs: dirs.Logs, Env: service.SpecEnv(env.Getenv)}
+	m, spec := serviceManager(env, dirs)
 
 	switch args[0] {
 	case "install":
@@ -213,6 +204,20 @@ func runService(args []string, env serviceEnv, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "reya-browser service: unknown command %q\n", args[0])
 	return ctlExitUsage
+}
+
+// serviceManager is the service manager of this user and the job it would install.
+func serviceManager(env serviceEnv, dirs config.Dirs) (service.Manager, service.Spec) {
+	m := service.Manager{GOOS: env.GOOS, UID: env.EUID, User: env.User, Run: env.Run, LingerDir: env.LingerDir,
+		Dir: filepath.Join(env.Home, "Library", "LaunchAgents")}
+	if env.GOOS == "linux" {
+		cfg := env.Getenv("XDG_CONFIG_HOME")
+		if !filepath.IsAbs(cfg) {
+			cfg = filepath.Join(env.Home, ".config")
+		}
+		m.Dir = filepath.Join(cfg, "systemd", "user")
+	}
+	return m, service.Spec{Exe: env.Exe, Logs: dirs.Logs, Env: service.SpecEnv(env.Getenv)}
 }
 
 func printServiceState(w io.Writer, goos string, st service.State, user string) {

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"sync"
+
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 )
 
 // Shares of the service's capacity for API keys. Each key gets at most a quarter of the clients
@@ -25,8 +27,9 @@ func localReserve(n int) int {
 // calls run under, per generation of its secret.
 type keyQuota struct {
 	mu      sync.Mutex
-	streams map[string]int
-	keyed   int // streams of all keys
+	streams map[string]int // by key id, or by tenant for a front key
+	fronts  map[string]int // streams of each front key, all tenants
+	keyed   int            // streams of all keys
 	gens    map[string]*keyGen
 }
 
@@ -37,30 +40,58 @@ type keyGen struct {
 }
 
 func newKeyQuota() *keyQuota {
-	return &keyQuota{streams: map[string]int{}, gens: map[string]*keyGen{}}
+	return &keyQuota{streams: map[string]int{}, fronts: map[string]int{}, gens: map[string]*keyGen{}}
 }
 
-// takeStream counts one more stream of a key, or reports why it may not have one: per is the
-// key's share, capacity the service's.
-func (q *keyQuota) takeStream(id string, per, capacity int) (bool, string) {
+// frontLocalReserve is the share of a front key's quota per that its other tenants leave for
+// the front's own machine (its local label).
+func frontLocalReserve(per int) int { return max(1, per/4) }
+
+// takeStream counts one more stream of a principal, or reports why it may not have one: per is
+// the key's share, capacity the service's. A front key's share bounds each of its tenants
+// (labels) on its own; together they stay within the keys' part of the service, and its other
+// tenants leave a reserve to the front's own machine.
+func (q *keyQuota) takeStream(p principal, per, capacity int) (bool, string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.streams[id] >= per {
+	id, unit := p.key.ID, p.key.ID
+	front := p.key.Restrict.Front
+	if front {
+		unit = p.tenant()
+	}
+	if q.streams[unit] >= per {
+		if front {
+			return false, "this tenant of the front has as many event streams open as it may"
+		}
 		return false, "this API key has as many event streams open as it may"
 	}
-	if q.keyed >= capacity-localReserve(capacity) {
+	keysCap := capacity - localReserve(capacity)
+	if q.keyed >= keysCap {
 		return false, "API keys have as many event streams open as they may"
 	}
-	q.streams[id]++
+	if front && p.label != cluster.LocalLabel && q.fronts[id]-q.streams[cluster.NodeTenant(id, cluster.LocalLabel)] >= keysCap-frontLocalReserve(per) {
+		return false, "the front's tenants have as many event streams open as they may"
+	}
+	q.streams[unit]++
+	if front {
+		q.fronts[id]++
+	}
 	q.keyed++
 	return true, ""
 }
 
-func (q *keyQuota) releaseStream(id string) {
+func (q *keyQuota) releaseStream(p principal) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.streams[id]--; q.streams[id] <= 0 {
-		delete(q.streams, id)
+	unit := p.key.ID
+	if p.key.Restrict.Front {
+		unit = p.tenant()
+		if q.fronts[p.key.ID]--; q.fronts[p.key.ID] <= 0 {
+			delete(q.fronts, p.key.ID)
+		}
+	}
+	if q.streams[unit]--; q.streams[unit] <= 0 {
+		delete(q.streams, unit)
 	}
 	q.keyed--
 }

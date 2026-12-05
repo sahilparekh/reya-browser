@@ -16,6 +16,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/apikey"
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/mcp"
@@ -103,6 +104,20 @@ type principal struct {
 	remote bool
 	addr   netip.Addr // the client's address; loopback on the Unix socket; invalid when unknown
 	secure bool       // over TLS, the listener's own or a trusted proxy's
+	// label is the front-side tenant a front key acts for (cluster.TenantHeader); "" otherwise.
+	label string
+}
+
+// tenant is the session tenant of the request's caller: "" for the tokens, an API key's id, and
+// for a front key the label it names, namespaced under its id.
+func (p principal) tenant() string {
+	switch {
+	case p.kind != credKey:
+		return ""
+	case p.key.Restrict.Front:
+		return cluster.NodeTenant(p.key.ID, p.label)
+	}
+	return p.key.ID
 }
 
 func (p principal) class() class {
@@ -687,13 +702,21 @@ func (s *Server) dispatcher(p principal) *mcp.Dispatcher {
 		return s.disp
 	}
 	r := p.key.Restrict
-	sig := strings.Join(r.Tools, ",") + "|" + strings.Join(r.Profiles, ",") + "|" + strings.Join(r.Secrets, ",")
+	// A front's own machine (its local label) may run this machine's replay scripts on the
+	// sessions it holds here, as this machine's agents may; the front refuses them to its keys.
+	frontLocal := r.Front && p.label == cluster.LocalLabel
+	sig := strings.Join(r.Tools, ",") + "|" + strings.Join(r.Profiles, ",") + "|" + strings.Join(r.Secrets, ",") +
+		"|" + strconv.FormatBool(frontLocal)
 	s.kmu.Lock()
 	defer s.kmu.Unlock()
 	if d, ok := s.disps[p.key.ID]; ok && d.sig == sig {
 		return d.d
 	}
-	d := s.disp.Narrow(r.Tools).WithGuard(keyGuard(r))
+	g := keyGuard(r)
+	if frontLocal {
+		g = frontLocalGuard(r)
+	}
+	d := s.disp.Narrow(r.Tools).WithGuard(g)
 	s.disps[p.key.ID] = keyDispatcher{sig: sig, d: d}
 	return d
 }
@@ -818,9 +841,26 @@ func secretGuard(r apikey.Restrictions, tool string, args json.RawMessage) *tool
 	return nil
 }
 
-// limitsOf are the session limits of an API key.
+// limitsOf are the session limits of an API key. A front key's tenants share its session bound.
 func limitsOf(k apikey.Key) *session.Limits {
-	return &session.Limits{MaxSessions: k.Restrict.MaxSessions, Profiles: append([]string{}, k.Restrict.Profiles...)}
+	l := &session.Limits{MaxSessions: k.Restrict.MaxSessions, Profiles: append([]string{}, k.Restrict.Profiles...)}
+	if k.Restrict.Front {
+		l.Group = cluster.NodeTenant(k.ID, "")
+	}
+	return l
+}
+
+// frontLocalGuard is keyGuard for a front key acting for the front's own machine: replay
+// scripts are allowed, everything else is as for any key.
+func frontLocalGuard(r apikey.Restrictions) mcp.Guard {
+	g := keyGuard(r)
+	return func(tool string, args json.RawMessage) *tools.Result {
+		res := g(tool, args)
+		if res != nil && tool == "record" && res.Error != nil && res.Error.Code == tools.CodeToolDisabled {
+			return nil
+		}
+		return res
+	}
 }
 
 // ---- events ----
@@ -988,11 +1028,15 @@ func (s *Server) endKey(id string) {
 				n++
 			}
 		}
+		if s.o.Cluster != nil {
+			// A front: the key's sessions on the nodes close too, retried until done.
+			s.o.Cluster.EndTenant(id)
+		}
 		closed := 0
 		if s.o.Sessions != nil && s.base.Err() == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
 			for _, i := range s.o.Sessions.List(operatorCaller).Sessions {
-				if i.Key != id {
+				if i.Key != id && !strings.HasPrefix(i.Key, cluster.NodeTenant(id, "")) {
 					continue
 				}
 				if _, _, err := s.o.Sessions.CloseSession(ctx, operatorCaller, i.ID, true); err == nil {
@@ -1019,6 +1063,9 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	case credKey:
 		out["credential"] = "key"
 		out["key"] = p.key.Info(s.o.Keys.Now())
+		if p.key.Restrict.Front && s.o.NodeInfo != nil {
+			out["node"] = s.o.NodeInfo(p.key)
+		}
 	case credAgent:
 		out["credential"] = "agent_token"
 	}

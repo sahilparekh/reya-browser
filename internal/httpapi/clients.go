@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
@@ -27,6 +28,9 @@ type apiClient struct {
 	// keyID is the API key that started the client ("" for the agent token). Only requests
 	// signed in with that same key may use the client; its sessions are that key's own.
 	keyID string
+	// tenant is the session tenant of the credential that started the client: a front key's
+	// client serves the one tenant label it was started for.
+	tenant string
 	// ctx is cancelled when the client ends: its running calls and streams stop.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -138,12 +142,12 @@ func (t *clientTable) create(name string, p principal) (*apiClient, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	conn := session.NewConn()
 	c := &apiClient{id: "c_" + hex.EncodeToString(b[:]), conn: conn, ctx: ctx, cancel: cancel, last: t.now(),
-		drained: make(chan struct{}), keyID: p.keyID()}
+		drained: make(chan struct{}), keyID: p.keyID(), tenant: p.tenant()}
 	c.caller = session.Caller{Owner: ownerID(name, n), Conn: conn}
 	if p.kind == credKey {
 		// The key's id is part of the owner id, so the action log and lease messages name it.
 		c.caller.Owner = "api:" + p.key.ID + ":" + strings.TrimPrefix(ownerID(name, n), "api:")
-		c.caller.Tenant, c.caller.Limits = p.key.ID, limitsOf(p.key)
+		c.caller.Tenant, c.caller.Limits = p.tenant(), limitsOf(p.key)
 	}
 	t.byID[c.id] = c
 	t.mu.Unlock()
@@ -162,19 +166,40 @@ func (t *clientTable) fullLocked(p principal) string {
 	if per <= 0 {
 		per = keyShare(t.max)
 	}
-	mine, keyed := 0, 0
+	keysCap := t.max - localReserve(t.max)
+	mine, keyed, label, frontOthers := 0, 0, 0, 0
+	tenant := p.tenant()
 	for _, c := range t.byID {
 		if c.keyID != "" {
 			keyed++
 			if c.keyID == p.key.ID {
 				mine++
+				if c.tenant == tenant {
+					label++
+				}
+				if c.tenant != cluster.NodeTenant(p.key.ID, cluster.LocalLabel) {
+					frontOthers++
+				}
 			}
 		}
+	}
+	if p.key.Restrict.Front {
+		// A front key's share bounds each of its tenants on its own, so one tenant cannot take
+		// what the others need; together they leave a reserve to the front's own machine.
+		switch {
+		case label >= per:
+			return "this tenant of the front has as many clients as it may"
+		case keyed >= keysCap:
+			return "API keys have as many clients as they may"
+		case p.label != cluster.LocalLabel && frontOthers >= keysCap-frontLocalReserve(per):
+			return "the front's tenants have as many clients as they may"
+		}
+		return ""
 	}
 	switch {
 	case mine >= per:
 		return "this API key has as many clients as it may"
-	case keyed >= t.max-localReserve(t.max):
+	case keyed >= keysCap:
 		return "API keys have as many clients as they may"
 	}
 	return ""
@@ -212,7 +237,7 @@ func ownerID(name string, n uint64) string {
 // unknown to it.
 func (t *clientTable) acquireFor(id string, p principal) *apiClient {
 	c := t.acquire(id)
-	if c != nil && c.keyID != p.keyID() {
+	if c != nil && (c.keyID != p.keyID() || c.tenant != p.tenant()) {
 		t.release(c)
 		return nil
 	}
@@ -224,7 +249,7 @@ func (t *clientTable) endFor(id string, p principal) bool {
 	t.mu.Lock()
 	c := t.byID[id]
 	t.mu.Unlock()
-	if c == nil || c.keyID != p.keyID() {
+	if c == nil || c.keyID != p.keyID() || c.tenant != p.tenant() {
 		return false
 	}
 	return t.end(id)

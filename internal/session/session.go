@@ -259,6 +259,9 @@ type Info struct {
 	ScriptedSites []string `json:"scripted_sites,omitempty"`
 	// Key is the id of the API key the session was made under, when one was.
 	Key string `json:"key,omitempty"`
+	// Node is the node that runs the session, in a front's lists of sessions on several
+	// services; empty for a session of the service that answers.
+	Node string `json:"node,omitempty"`
 }
 
 // IdentityInfo describes the persona a session presents.

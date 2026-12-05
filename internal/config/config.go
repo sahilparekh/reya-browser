@@ -46,6 +46,7 @@ type Config struct {
 	Live      Live      `toml:"live"`
 	Record    Record    `toml:"record"`
 	Pool      Pool      `toml:"pool"`
+	Cluster   Cluster   `toml:"cluster"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -361,9 +362,14 @@ type MCP struct {
 
 // Update configures update checks.
 type Update struct {
-	// Check enables the daily check for a newer release (it only notifies).
+	// Check enables the background service's daily check for a newer release. It only
+	// notifies (in `status` and `doctor`); it never downloads or replaces anything. The check
+	// is one plain HTTPS GET to GitHub that carries a User-Agent of reya-browser/<version> and
+	// nothing else. REYA_BROWSER_NO_UPDATE_CHECK=1 turns it off too. One-shot commands and the
+	// stdio MCP server never check.
 	Check bool `toml:"check"`
-	// Channel is stable or beta.
+	// Channel is stable (GitHub's latest release) or beta (pre-releases too), for the daily
+	// check and `reya-browser update`.
 	Channel string `toml:"channel"`
 }
 
@@ -646,7 +652,8 @@ func Default(d Dirs) Config {
 		Live:      Live{FPS: 10, Quality: 60, MaxWidth: 1280, MaxHeight: 800, MaxViewers: 5, PrivateTakeover: true},
 		Record: Record{Enabled: true, Thumbs: "off", Locators: true, RetentionDays: 7, MaxSessionMB: 256, ExportMaxMB: 1024,
 			KeepNetwork: "meta", ReplayTimeoutMS: 10000, ReplayMaxSteps: 200, DOMRateKB: 256, DOMMaxMB: 256},
-		Pool: defaultPool(),
+		Pool:    defaultPool(),
+		Cluster: defaultCluster(),
 	}
 }
 
@@ -710,6 +717,7 @@ func (c *Config) Validate() error {
 		bad("sessions.max", "%d must be at least 1", c.Sessions.Max)
 	}
 	c.Pool.check(c.Sessions.Max, bad)
+	c.Cluster.check(bad)
 	oneOf("sessions.engine", c.Sessions.Engine, "chrome", "cloak")
 	c.Browser.Headless = strings.ToLower(strings.TrimSpace(c.Browser.Headless))
 	oneOf("browser.headless", c.Browser.Headless, "auto", "true", "false")

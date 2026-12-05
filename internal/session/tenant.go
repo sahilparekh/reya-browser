@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 )
@@ -24,7 +25,14 @@ type Limits struct {
 	// Profiles are the persistent profiles the caller may open; "*" allows any. Empty allows
 	// throwaway sessions only.
 	Profiles []string
+	// Group, when set, is a prefix of tenants that share MaxSessions: the tenants a front's key
+	// acts for (each kept apart from the others) count together against the key's bound.
+	Group string
 }
+
+// AllowsProfile reports whether l lets a caller open the persistent profile name (normalized).
+// A nil l allows every profile.
+func (l *Limits) AllowsProfile(name string) bool { return l.allowsProfile(name) }
 
 // allowsProfile reports whether l lets a caller open the persistent profile name (normalized).
 func (l *Limits) allowsProfile(name string) bool {
@@ -60,18 +68,26 @@ func (m *Manager) checkSharesLocked(c Caller) error {
 	if per <= 0 {
 		per = max(1, m.o.Max/2)
 	}
-	n, keyed := 0, 0
+	n, own, keyed := 0, 0, 0
 	for _, o := range m.byID {
 		o.mu.Lock()
 		if o.state == StateStarting || o.state == StateReady {
-			if o.tenant == c.Tenant {
+			if o.tenant == c.Tenant || (l.Group != "" && strings.HasPrefix(o.tenant, l.Group)) {
 				n++
+			}
+			if o.tenant == c.Tenant {
+				own++
 			}
 			if o.tenant != "" {
 				keyed++
 			}
 		}
 		o.mu.Unlock()
+	}
+	if n >= per && l.Group != "" && c.Tenant != "" {
+		// A front's tenants share its key's bound; one is not told what the others run.
+		return action.New(CodeLimit, fmt.Sprintf("the sessions this front may run here are all in use (%d of them are yours)", own),
+			`Close one of yours with session(action="close", session=…), or reuse one you hold.`)
 	}
 	if n >= per {
 		return action.New(CodeLimit, fmt.Sprintf("this API key may run %d session(s) at once, and %d are open", per, n),
@@ -91,3 +107,7 @@ func localReserve(n int) int {
 	}
 	return max(1, n/4)
 }
+
+// IsDefaultName reports whether name is a caller's implicit session name ("default",
+// "default-2" …), which a call creates on demand.
+func IsDefaultName(name string) bool { return isDefaultName(name) }

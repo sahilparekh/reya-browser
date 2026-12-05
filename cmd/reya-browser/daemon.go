@@ -404,13 +404,23 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 	if err != nil {
 		return fail(daemonExitFailed, "%v", err)
 	}
+	router, err := startCluster(s.Config, s.Dirs, svc, remote.keys, s.Log)
+	if err != nil {
+		return fail(daemonExitFailed, "nodes: %v", err)
+	}
+	defer closeCluster(router)
 	stopAsked := make(chan struct{})
 	var once sync.Once
-	srv, err := httpapi.ForAgent(agent.New(svc), httpapi.Options{
+	ho := httpapi.Options{
 		AgentToken: agentTok, OperatorToken: operatorTok, Version: version, Logger: s.Log,
 		OnShutdown: func() { once.Do(func() { close(stopAsked) }) },
+		StopIfIdle: svc.StopIfIdle,
 		Keys:       remote.keys,
-	})
+	}
+	if router != nil {
+		ho.Cluster = router
+	}
+	srv, err := httpapi.ForAgent(withCluster(agent.New(svc), router), ho)
 	if err != nil {
 		return fail(daemonExitFailed, "%v", err)
 	}
@@ -459,6 +469,10 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 	}
 	served := serveAll(srv, listeners)
 	s.Log.Info("reya-browser daemon serving", "pid", st.PID, "version", version, "socket", st.Socket, "http", st.HTTP)
+	// The daily notify-only update check: it records the newest release for status and doctor.
+	uctx, stopCheck := context.WithCancel(ctx)
+	defer stopCheck()
+	startUpdateCheck(uctx, s.Config, s.Dirs, s.Log)
 
 	code := daemonWait(ctx, s, svc, srv, stopAsked, served)
 	sctx, cancel := stopContext(force, stopGrace, 0)

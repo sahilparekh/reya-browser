@@ -114,7 +114,15 @@ func (h *Handler) views() []sessionView {
 
 func (h *Handler) listSessions(w http.ResponseWriter, _ *http.Request) {
 	reqs := h.b.SecretRequests()
-	h.ok(w, map[string]any{"sessions": h.views(), "secret_requests": len(reqs)})
+	out := map[string]any{"sessions": h.views(), "secret_requests": len(reqs)}
+	if h.o.Remote != nil {
+		remote := h.o.Remote()
+		if remote == nil {
+			remote = []RemoteSession{}
+		}
+		out["node_sessions"] = remote
+	}
+	h.ok(w, out)
 }
 
 func (h *Handler) getSession(w http.ResponseWriter, r *http.Request) {

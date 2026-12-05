@@ -120,12 +120,15 @@
   function sessionsPage() {
     const inbox = el('div');
     const body = el('tbody');
+    const onNodes = el('div');
     main.replaceChildren(el('h1', { text: 'Sessions' }), inbox,
-      el('table', {}, el('thead', {}, el('tr', {}, ['', 'Session', 'State', 'Profile', 'Engine', 'Proxy', 'Lease', 'Tabs', ''].map(h => el('th', { text: h })))), body));
+      el('table', {}, el('thead', {}, el('tr', {}, ['', 'Session', 'State', 'Profile', 'Engine', 'Proxy', 'Lease', 'Tabs', ''].map(h => el('th', { text: h })))), body),
+      onNodes);
     let thumbAt = 0;
     every(3000, async () => {
       let d;
       try { d = await api('GET', '/sessions'); } catch (e) { if (e.code !== 'SIGNED_OUT') toast(errText(e), true); return; }
+      nodeSessions(onNodes, d.node_sessions);
       const now = Date.now();
       const fresh = now - thumbAt > 10000;
       if (fresh) thumbAt = now;
@@ -173,6 +176,22 @@
           el('td', {}, el('div', { class: 'row' }, el('a', { class: 'btn', href: '#/s/' + encodeURIComponent(s.id) }, 'Open'), act)));
       }));
     });
+  }
+
+  // Sessions a front runs on its nodes: shown here, managed on each node's own dashboard.
+  function nodeSessions(box, list) {
+    if (!list) { box.replaceChildren(); return; }
+    const web = (u) => { try { return ['http:', 'https:'].includes(new URL(u).protocol); } catch (e) { return false; } };
+    const link = (u, text) => web(u) ? el('a', { href: u, target: '_blank', rel: 'noopener noreferrer', text }) : el('span', { text });
+    const rows = list.length ? list.map(s => el('tr', {},
+      el('td', {}, el('span', { text: s.name }), el('div', { class: 'muted small mono', text: s.id })),
+      el('td', {}, link(s.dashboard_url, s.node)),
+      el('td', { text: s.state + (s.paused ? ' (paused: ' + s.paused + ')' : '') + (s.waiting_secret ? ' (waits for a secret)' : '') }),
+      el('td', { class: 'mono small', text: s.tenant })))
+      : [el('tr', {}, el('td', { colspan: 4, class: 'muted', text: 'No sessions on the nodes.' }))];
+    box.replaceChildren(el('h2', { text: 'On nodes' }),
+      el('p', { class: 'muted small', text: 'These run on other services; open a node to watch, pause or answer them.' }),
+      el('table', {}, el('thead', {}, el('tr', {}, ['Session', 'Node', 'State', 'Tenant'].map(h => el('th', { text: h })))), el('tbody', {}, ...rows)));
   }
 
   async function act2(fn, done) {

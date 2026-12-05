@@ -158,6 +158,7 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 	add(doctorGeo(cfg, dirs))
 	add(doctorDisplay(env, cfg))
 	add(doctorPool(env, cfg, dirs))
+	add(doctorUpdate(cfg, dirs))
 	if c, ok := doctorRemote(cfg, dirs); ok {
 		add(c)
 	}

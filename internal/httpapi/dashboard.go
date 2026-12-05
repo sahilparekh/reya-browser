@@ -39,7 +39,19 @@ func newDashboard(svc *runtime.Service, o Options) Dashboard {
 	if !cfg.Dashboard.Enabled {
 		return nil
 	}
+	var remote func() []dashboard.RemoteSession
+	if o.Cluster != nil {
+		c := o.Cluster
+		remote = func() []dashboard.RemoteSession {
+			var out []dashboard.RemoteSession
+			for _, r := range c.Routed() {
+				out = append(out, dashboard.RemoteSession(r))
+			}
+			return out
+		}
+	}
 	return dashboard.New(dashboard.Options{
+		Remote:  remote,
 		Backend: dashboard.ServiceBackend(svc, cfg.Live.PrivateTakeover),
 		Live: live.Options{FPS: cfg.Live.FPS, Quality: cfg.Live.Quality, MaxWidth: cfg.Live.MaxWidth,
 			MaxHeight: cfg.Live.MaxHeight, MaxViewers: cfg.Live.MaxViewers},

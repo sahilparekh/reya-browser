@@ -84,10 +84,13 @@ func (rs *remoteState) wrap(l net.Listener, srv config.Server) (net.Listener, er
 
 // ---- reya-browser key ----
 
+// frontKeyRate is a front key's default request budget per minute.
+const frontKeyRate = 60000
+
 const keyUsage = `usage:
   reya-browser key create NAME [--expires 30d|2027-01-31] [--cidr NETS] [--tools TOOLS]
                                [--max-sessions N] [--profiles NAMES|*] [--secrets NAMES] [--rate N]
-                               [--max-clients N] [--max-streams N] [--out FILE] [--json]
+                               [--max-clients N] [--max-streams N] [--front] [--out FILE] [--json]
   reya-browser key list [--all] [--json]
   reya-browser key revoke ID|NAME
   reya-browser key rotate ID|NAME [--out FILE] [--json]
@@ -108,6 +111,10 @@ end and its sessions close; a rotated key keeps its sessions, and its old secret
   --rate N           requests per minute (default server.key_rate)
   --max-clients N    API clients it may have at once (default: a quarter of the service's)
   --max-streams N    event streams it may have open at once (default: a quarter)
+  --front            the key of a front service (reya-browser node add on another machine): it
+                     carries the Reya-Tenant header, which keeps the front's agents apart here;
+                     its sessions, tools, profiles and secrets stay within this key's limits
+                     (default --rate 60000)
 
 All keys together leave a quarter of the sessions, clients and event streams (at least one) to
 the callers on the service's own machine.
@@ -221,6 +228,7 @@ func keyCreate(cmd string, store *apikey.Store, args []string, stdout, stderr io
 	secrets := fs.String("secrets", "", "vault secrets the key may see and use, comma-separated (default all)")
 	out := fs.String("out", "", "write the key to this new file (mode 0600) instead of stdout")
 	jsonOut := fs.Bool("json", false, "print the key and its record as JSON")
+	front := fs.Bool("front", false, "a key for a front service that places sessions here (see `reya-browser node -h`)")
 	name, err := splitArgs(fs, args)
 	if err != nil {
 		return flagError(cmd, err, stderr)
@@ -228,6 +236,10 @@ func keyCreate(cmd string, store *apikey.Store, args []string, stdout, stderr io
 	if name == "" {
 		fmt.Fprint(stderr, keyUsage)
 		return 2
+	}
+	if *front && *rate == 0 {
+		// A front carries the calls of all its agents: a single agent's budget would throttle them.
+		*rate = frontKeyRate
 	}
 	if code := checkOut(cmd, *out, stderr); code != 0 {
 		return code
@@ -240,7 +252,7 @@ func keyCreate(cmd string, store *apikey.Store, args []string, stdout, stderr io
 	k, whole, err := store.Create(apikey.Spec{Name: name, Expires: exp, KnownTool: knownTool,
 		Restrict: apikey.Restrictions{CIDRs: splitList(*cidr), Tools: splitList(*toolList), MaxSessions: *maxSessions,
 			Profiles: splitList(*profiles), Rate: *rate, MaxClients: *maxClients, MaxStreams: *maxStreams,
-			Secrets: splitList(*secrets)}})
+			Secrets: splitList(*secrets), Front: *front}})
 	if err != nil {
 		fmt.Fprintf(stderr, "reya-browser %s: %v\n", cmd, err)
 		return 1
@@ -313,6 +325,9 @@ func writeKeyFile(path, key string) error {
 
 func describeKey(i apikey.Info) string {
 	parts := []string{i.Role}
+	if i.Restrict.Front {
+		parts = append(parts, "front")
+	}
 	if i.Expires != nil {
 		parts = append(parts, "expires "+i.Expires.Local().Format(time.RFC3339))
 	} else {

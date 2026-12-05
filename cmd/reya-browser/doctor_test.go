@@ -73,7 +73,7 @@ func TestDoctorJSONShape(t *testing.T) {
 			t.Errorf("check %+v", c)
 		}
 	}
-	want := []string{"config", "browser", "libraries", "cft", "vault", "profiles", "daemon", "geo", "display", "pool"}
+	want := []string{"config", "browser", "libraries", "cft", "vault", "profiles", "daemon", "geo", "display", "pool", "update"}
 	if !slices.Equal(names, want) {
 		t.Errorf("checks %v, want %v", names, want)
 	}

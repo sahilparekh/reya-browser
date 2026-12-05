@@ -96,6 +96,12 @@ type Restrictions struct {
 	// Secrets are the vault (and handed-over) secret names the key may see and use, canonical
 	// (UPPER_SNAKE); empty allows every secret, as for the agent token.
 	Secrets []string `json:"secrets,omitempty"`
+	// Front marks the key of a front: another reya-browser service that places sessions here
+	// for its own agents. Every request with it names, in the Reya-Tenant header, which of the
+	// front's tenants it acts for; sessions are kept apart per tenant, in a namespace of the
+	// key's own that no other key's tenant can share. It is an agent key like any other: no
+	// operator route, no key management.
+	Front bool `json:"front,omitempty"`
 }
 
 // Key is one stored key. Hash is the hex SHA-256 of the whole key; it is cleared when the key
@@ -321,7 +327,8 @@ func (sp *Spec) normalize(now time.Time) error {
 }
 
 func (r Restrictions) normalize(known func(string) bool) (Restrictions, error) {
-	out := Restrictions{MaxSessions: r.MaxSessions, Rate: r.Rate, MaxClients: r.MaxClients, MaxStreams: r.MaxStreams}
+	out := Restrictions{MaxSessions: r.MaxSessions, Rate: r.Rate, MaxClients: r.MaxClients, MaxStreams: r.MaxStreams,
+		Front: r.Front}
 	if len(r.CIDRs) > maxListed || len(r.Tools) > maxListed || len(r.Profiles) > maxListed || len(r.Secrets) > maxListed {
 		return out, fmt.Errorf("apikey: a restriction lists more than %d entries", maxListed)
 	}

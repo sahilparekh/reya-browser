@@ -33,6 +33,16 @@ type routeHandler struct {
 func (s *Server) routes() {
 	m := http.NewServeMux()
 	add := func(pattern string, rt route) {
+		if strings.HasPrefix(pattern, "/v1/sessions/{id}") {
+			// On a front, every operator route about a session that runs on a node says where it
+			// is instead of acting (localSession lets other credentials through).
+			for m, h := range rt {
+				if h.class != classAgent {
+					h.h = s.localSession(h.h)
+					rt[m] = h
+				}
+			}
+		}
 		s.table = append(s.table, routeEntry{pattern: pattern, route: rt})
 		m.HandleFunc(pattern, s.dispatchMethod(rt))
 	}
@@ -139,6 +149,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 			out["api_keys_error"] = err.Error()
 		}
 	}
+	if s.o.Cluster != nil && principalOf(r).kind == credOperator {
+		// Node addresses and the sessions waiting on them are the operator's to see.
+		out["cluster"] = s.o.Cluster.Health()
+	}
 	s.writeJSON(w, out)
 }
 
@@ -154,6 +168,19 @@ func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
 	if s.o.OnShutdown == nil {
 		s.write(w, r, fail(tools.CodeNotImplemented, "this service cannot be stopped over the API", "Stop it from where it was started."))
 		return
+	}
+	if r.URL.Query().Get("if_idle") == "1" {
+		// Only when no session exists or is being created: `reya-browser update` restarts an
+		// idle service and must never close someone's sessions.
+		if s.o.StopIfIdle == nil {
+			s.write(w, r, fail(tools.CodeNotImplemented, "this service cannot be stopped only when idle", "Stop it with a plain shutdown."))
+			return
+		}
+		if !s.o.StopIfIdle() {
+			s.writeStatus(w, r, fail(CodeBusy, "sessions are open, so the service was not stopped",
+				"Stop it when its sessions are done."), http.StatusConflict)
+			return
+		}
 	}
 	s.log.Info("an operator asked the service to stop")
 	s.writeData(w, r, map[string]any{"stopping": true})
@@ -319,6 +346,16 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, c *apiCli
 		return
 	}
 	delete(extra, "action")
+	if s.o.Cluster != nil {
+		// A front: where the session goes is the front's to decide, among what the caller may
+		// ask for; the session tool itself never sees these.
+		node, labels, bad := placementArgs(extra)
+		if bad != nil {
+			s.write(w, r, bad)
+			return
+		}
+		r = r.WithContext(s.o.Cluster.WithPlacement(r.Context(), node, labels))
+	}
 	s.invoke(w, r, c, "session", sessionArgs("create", "", extra))
 }
 

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/display"
 	"github.com/sahilparekh/reya-browser/internal/proc"
@@ -567,8 +568,15 @@ Flags:
 		Displays []display.Status `json:"displays,omitempty"`
 		// Pool is the service's warm pool, when it has one.
 		Pool *session.PoolStatus `json:"pool,omitempty"`
+		// BinaryVersion is this binary's version; the service may still run another one.
+		BinaryVersion string `json:"binary_version"`
+		// Update is the daily update check's news, when a newer release is available.
+		Update string `json:"update,omitempty"`
+		// Nodes are a front's nodes (reya-browser node), as its operator sees them.
+		Nodes []cluster.NodeStatus `json:"nodes,omitempty"`
 	}
-	rep := report{Running: c.running(), Socket: c.paths.Socket, Log: c.paths.Log}
+	rep := report{Running: c.running(), Socket: c.paths.Socket, Log: c.paths.Log, BinaryVersion: version,
+		Update: updateStatusLine(loaded.Config, dirs)}
 	if rep.Running {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		h, err := c.health(ctx)
@@ -582,6 +590,9 @@ Flags:
 			}
 		}
 		rep.Displays, _ = display.ReadStatus(runtime.DisplayDir(dirs))
+		if rep.Answering {
+			rep.Nodes, _, _ = frontHealth(loaded.Config, dirs)
+		}
 	}
 	if *jsonOut {
 		b, _ := json.Marshal(rep)
@@ -600,6 +611,9 @@ Flags:
 			h := *rep.Health
 			c.printWhere(stdout, h)
 			fmt.Fprintf(stdout, "  uptime          %s\n", (time.Duration(h.UptimeS) * time.Second).String())
+			if h.Version != version {
+				fmt.Fprintf(stdout, "  binary          version %s differs from the running service's %s: restart the service (stop, then start) to run it\n", version, h.Version)
+			}
 			if h.Sessions != nil {
 				fmt.Fprintf(stdout, "  sessions        %d\n", *h.Sessions)
 			}
@@ -617,6 +631,12 @@ Flags:
 				fmt.Fprintf(stdout, "  display         %s (Xvfb pid %d, %sx%d, %s; sessions %s)\n", d.Display, d.PID, d.Size, d.Depth, kind,
 					cmp.Or(strings.Join(d.Sessions, ", "), "none"))
 			}
+			for _, n := range rep.Nodes {
+				fmt.Fprintf(stdout, "  node            %s %s (%d session(s) from here; reya-browser node list)\n", n.Name, cluster.Clean(n.State, 40), n.Sessions)
+			}
+		}
+		if rep.Update != "" {
+			fmt.Fprintf(stdout, "update: %s\n", rep.Update)
 		}
 	}
 	switch {

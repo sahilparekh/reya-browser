@@ -63,6 +63,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 		}
 	}
 	info, ok := s.findSession(c.caller, ref)
+	if !ok && s.o.Cluster != nil && s.o.Cluster.Remote(c.caller, ref) {
+		s.remoteStream(w, r, c, ref, types)
+		return
+	}
 	if !ok {
 		s.write(w, r, fail(session.CodeNotFound, "there is no session "+quote(ref), "List the sessions with GET /v1/sessions."))
 		return
@@ -98,11 +102,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 		if per <= 0 {
 			per = keyShare(s.o.MaxStreams)
 		}
-		if ok, why := s.auth.quota.takeStream(p.key.ID, per, s.o.MaxStreams); !ok {
+		if ok, why := s.auth.quota.takeStream(p, per, s.o.MaxStreams); !ok {
 			s.write(w, r, fail(CodeBusy, why, "Close a stream you no longer read."))
 			return
 		}
-		defer s.auth.quota.releaseStream(p.key.ID)
+		defer s.auth.quota.releaseStream(p)
 	}
 	// The first subscription is taken before the stream opens: a client that has seen the
 	// stream open gets every event published after that, from the first.

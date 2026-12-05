@@ -30,6 +30,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/agent"
 	"github.com/sahilparekh/reya-browser/internal/apikey"
+	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/dashboard"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/mcp"
@@ -157,6 +158,10 @@ type Options struct {
 	// OnShutdown runs, in its own goroutine, when an operator asks the service to stop. Nil
 	// answers the route with NOT_IMPLEMENTED.
 	OnShutdown func()
+	// StopIfIdle, for a shutdown asked with ?if_idle=1, makes the engine refuse new sessions
+	// when none exists and reports whether it did (atomically); the shutdown goes ahead only
+	// then. Nil answers such a request with NOT_IMPLEMENTED.
+	StopIfIdle func() bool
 	// Logger receives diagnostics. Request bodies are never logged.
 	Logger *slog.Logger
 
@@ -199,6 +204,11 @@ type Options struct {
 	// Publish sends the API's own events (keys, refused sign-ins) to the event bus; nil drops
 	// them.
 	Publish func(events.Event)
+
+	// NodeInfo describes this service to a front's key (GET /v1/auth); nil tells it nothing.
+	NodeInfo func(apikey.Key) cluster.NodeInfo
+	// Cluster is the front's routing to its nodes, nil when this service has none.
+	Cluster Cluster
 }
 
 // Server is the HTTP API. It is an http.Handler; Serve runs it on a listener with the timeouts
@@ -234,6 +244,7 @@ type Server struct {
 	kmu     sync.Mutex
 	buckets map[string]*bucket
 	disps   map[string]keyDispatcher
+	fronts  map[string]frontBinding // front key id → the front that uses it
 	keyWake map[string]chan struct{}
 	ending  map[string]bool
 
@@ -328,6 +339,9 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 		o.Dashboard = newDashboard(svc, o)
 	}
 	o.PrivateReads = svc.Config().Sessions.PrivateReads
+	if o.NodeInfo == nil {
+		o.NodeInfo = nodeInfoFor(svc, svc.Version())
+	}
 	if o.Tools == "" {
 		o.Tools = svc.Config().MCP.Tools
 	}

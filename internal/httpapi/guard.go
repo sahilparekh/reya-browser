@@ -52,6 +52,9 @@ func newTokens(agent, operator string) (tokens, error) {
 // signed in is kept on the request for the handler (principalOf).
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, want class) (class, bool) {
 	p, refused := s.authenticate(r)
+	if refused == nil {
+		refused = s.frontTenant(r, &p)
+	}
 	if st := stateOf(r); st != nil {
 		st.mu.Lock()
 		st.p, st.ok = p, refused == nil
