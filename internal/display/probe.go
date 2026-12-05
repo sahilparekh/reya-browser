@@ -25,6 +25,10 @@ func XvfbVersion(ctx context.Context, path string) string {
 	if m := xServerVersion.FindSubmatch(out); m != nil {
 		return string(m[1])
 	}
+	// Some builds do not know -version and print a usage text instead: that is no version.
+	if bytes.Contains(bytes.ToLower(out), []byte("unrecognized option")) {
+		return ""
+	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		if l := strings.TrimSpace(sc.Text()); l != "" {
