@@ -112,8 +112,17 @@ func TestLiveViewWithARealBrowser(t *testing.T) {
 			}
 		}
 	})
+	// The page posts each report with its own request, so two can arrive in either order:
+	// a report that is not the one waited for is kept for a later expect.
+	var kept []pageLog
 	expect := func(what string, ok func(pageLog) bool) pageLog {
 		t.Helper()
+		for i, l := range kept {
+			if ok(l) {
+				kept = append(kept[:i], kept[i+1:]...)
+				return l
+			}
+		}
 		deadline := time.After(20 * time.Second * e.slow)
 		for {
 			select {
@@ -121,6 +130,7 @@ func TestLiveViewWithARealBrowser(t *testing.T) {
 				if ok(l) {
 					return l
 				}
+				kept = append(kept, l)
 			case <-deadline:
 				t.Fatalf("the page never saw %s", what)
 			}
