@@ -13,3 +13,6 @@ ROADMAP.md
 
 # Local secrets for compose.yaml (the vault key file)
 /secrets/
+
+# Local publishing credentials: never commit
+.publisher_tokens
