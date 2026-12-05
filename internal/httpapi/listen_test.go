@@ -7,19 +7,26 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // shortDir is a private directory with a path short enough for a socket.
 func shortDir(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("/tmp", "rbapi")
+	root := "/tmp"
+	if runtime.GOOS == "windows" {
+		root = "" // the temp folder: socket paths there stay well within Windows' 108 bytes
+	}
+	d, err := os.MkdirTemp(root, "rbapi")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(d) })
-	if err := os.Chmod(d, 0o700); err != nil {
+	if err := permtest.Chmod(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -54,7 +61,7 @@ func TestUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(path)
-	if err != nil || fi.Mode().Perm() != 0o600 || fi.Mode().Type() != os.ModeSocket {
+	if err != nil || permtest.Perm(t, path) != 0o600 || fi.Mode().Type() != os.ModeSocket {
 		t.Fatalf("socket mode: %v %v", fi.Mode(), err)
 	}
 	served := make(chan error, 1)
@@ -118,16 +125,14 @@ func TestUnixSocketStaleAndRefusals(t *testing.T) {
 
 	// The directory must be private and real.
 	open := shortDir(t)
-	if err := os.Chmod(open, 0o755); err != nil {
+	if err := permtest.Chmod(open, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ListenUnix(filepath.Join(open, "rb.sock")); err == nil || !strings.Contains(err.Error(), "open to other users") {
 		t.Errorf("an open directory: %v", err)
 	}
 	link := filepath.Join(shortDir(t), "ln")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, dir, link)
 	if _, err := ListenUnix(filepath.Join(link, "rb.sock")); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Errorf("a linked directory: %v", err)
 	}
@@ -150,9 +155,8 @@ func TestTokenFile(t *testing.T) {
 	if err := WriteTokenFile(path, a); err != nil {
 		t.Fatal(err)
 	}
-	fi, _ := os.Stat(path)
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v", fi.Mode())
+	if permtest.Perm(t, path) != 0o600 {
+		t.Error("the token file is not private")
 	}
 	if got, err := ReadTokenFile(path); err != nil || got != a {
 		t.Errorf("read back %q: %v", got, err)
@@ -172,22 +176,20 @@ func TestTokenFile(t *testing.T) {
 	if err := WriteTokenFile(path, "two words"); err == nil {
 		t.Error("a token with a space was written")
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := permtest.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadTokenFile(path); err == nil {
 		t.Error("a token others can read was accepted")
 	}
-	os.Chmod(path, 0o600)
+	permtest.Chmod(path, 0o600)
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, path, link)
 	if _, err := ReadTokenFile(link); err == nil {
 		t.Error("a linked token file was accepted")
 	}
 	open := shortDir(t)
-	os.Chmod(open, 0o755)
+	permtest.Chmod(open, 0o755)
 	if err := WriteTokenFile(filepath.Join(open, "api-token"), a); err == nil {
 		t.Error("a token was written into a directory others can read")
 	}

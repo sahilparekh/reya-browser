@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // KeyFile is the name of the signing key file in the data directory.
@@ -81,7 +83,7 @@ func (k *Keys) Rotate() error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, k.path); err != nil {
+	if err := osperm.Replace(tmp, k.path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("webhook key: %w", err)
 	}
@@ -115,7 +117,7 @@ func (k *Keys) load() ([]byte, error) {
 		}
 		return nil, fmt.Errorf("webhook key: %w", err)
 	}
-	if err := checkPrivate(fi); err != nil {
+	if err := checkPrivate(k.path, nil, fi); err != nil {
 		return nil, err
 	}
 	k.mu.Lock()
@@ -132,7 +134,10 @@ func (k *Keys) load() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webhook key: %w", err)
 	}
-	if err := checkPrivate(st); err != nil {
+	if goruntime.GOOS == "windows" && !os.SameFile(fi, st) { // no O_NOFOLLOW there
+		return nil, errors.New("webhook key: the key file changed while it was read; try again")
+	}
+	if err := checkPrivate(k.path, f, st); err != nil {
 		return nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1<<10))
@@ -148,12 +153,26 @@ func (k *Keys) load() ([]byte, error) {
 }
 
 // checkPrivate refuses a key file that is a link, not a plain file, or that other users may
-// read or write.
-func checkPrivate(fi fs.FileInfo) error {
+// read or write (on Windows: whose access list lets them in, or that belongs to another user).
+// f, when not nil, is the open file fi describes.
+func checkPrivate(path string, f *os.File, fi fs.FileInfo) error {
 	if fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return errors.New("webhook key: the key file is not a plain file")
 	}
-	if goruntime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+	if goruntime.GOOS == "windows" {
+		open, foreign := osperm.TooOpen(path, fi, 0o077), osperm.OwnedByOther(path, fi)
+		if f != nil {
+			open, foreign = osperm.TooOpenFile(f, fi, 0o077), osperm.OwnedByOtherFile(f, fi)
+		}
+		switch {
+		case foreign:
+			return errors.New("webhook key: the key file belongs to another user")
+		case open:
+			return errors.New("webhook key: the key file may be read by other users (its access list lets them in); rotate it with `reya-browser webhook rotate`")
+		}
+		return nil
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("webhook key: the key file may be read by other users (mode %04o); chmod 600 it", fi.Mode().Perm())
 	}
 	return nil
@@ -161,7 +180,7 @@ func checkPrivate(fi fs.FileInfo) error {
 
 // writeTemp writes the encoded key to a new 0600 file in dir and returns its path.
 func writeTemp(dir string, key []byte) (string, error) {
-	f, err := os.CreateTemp(dir, ".webhook-key-*")
+	f, err := osperm.CreateTempPrivate(dir, ".webhook-key-*")
 	if err != nil {
 		return "", fmt.Errorf("webhook key: %w", err)
 	}
@@ -173,9 +192,6 @@ func writeTemp(dir string, key []byte) (string, error) {
 			_ = os.Remove(name)
 		}
 	}()
-	if err := f.Chmod(0o600); err != nil && goruntime.GOOS != "windows" {
-		return "", fmt.Errorf("webhook key: %w", err)
-	}
 	if _, err := io.WriteString(f, base64.RawURLEncoding.EncodeToString(key)+"\n"); err != nil {
 		return "", fmt.Errorf("webhook key: %w", err)
 	}

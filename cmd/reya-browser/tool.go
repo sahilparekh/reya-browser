@@ -21,6 +21,24 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
+// cliTools is the tool registry the command line looks tools up in: the catalog with a stand-in
+// bound to every tool that is built or has a built part, so a planned tool's built part (record)
+// gets its served schema, flags and description, as over MCP and HTTP. Tools that are not built
+// stay Planned and answer NOT_IMPLEMENTED.
+func cliTools() *tools.Registry {
+	h := map[string]tools.Handler{}
+	for _, s := range tools.All() {
+		if s.Servable() {
+			h[s.Name] = tools.NotImplemented
+		}
+	}
+	reg, err := tools.Default().Bind(h)
+	if err != nil {
+		return tools.Default()
+	}
+	return reg
+}
+
 // runTool runs one tool from the command line. Until the background service exists, the engine
 // runs in this process: the session lives as long as the command, so several steps on one page
 // go into one batch call.
@@ -76,7 +94,7 @@ func runTool(spec *tools.ToolSpec, words []string, stdin io.Reader, stdout, stde
 		return 3
 	}
 	level := slog.LevelWarn
-	if v, _ := strconv.ParseBool(os.Getenv("REYA_BROWSER_VERBOSE")); v {
+	if v, _ := strconv.ParseBool(os.Getenv(config.VerboseEnv)); v {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))

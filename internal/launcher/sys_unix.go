@@ -2,7 +2,36 @@
 
 package launcher
 
-import "syscall"
+import (
+	"os"
+	"os/exec"
+	"syscall"
+)
+
+// procSys has no per-OS state on Unix: the process group id is the pid.
+type procSys struct{}
+
+// attachPipes hands the browser its CDP pipes as fds 3 and 4.
+func attachPipes(cmd *exec.Cmd, childIn, childOut *os.File) error {
+	cmd.ExtraFiles = []*os.File{childIn, childOut}
+	cmd.SysProcAttr = sysProcAttr()
+	return nil
+}
+
+func (p *process) afterStart() error { return nil }
+
+func (p *process) afterReap() {}
+
+// killGroup sends sig to the browser's process group.
+func (p *process) killGroup(sig syscall.Signal) error { return killGroup(p.pid, sig) }
+
+// exitSignal names the signal that ended the process, if one did.
+func exitSignal(st *os.ProcessState) (string, bool) {
+	if ws, ok := st.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String(), true
+	}
+	return "", false
+}
 
 // killGroup sends sig to the process group pgid.
 func killGroup(pgid int, sig syscall.Signal) error {

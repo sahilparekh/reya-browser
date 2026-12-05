@@ -317,7 +317,7 @@ func runLogin(args []string, stdout, stderr io.Writer) int {
 		return hitlExitFailed
 	}
 	level := slog.LevelWarn
-	if v, _ := strconv.ParseBool(os.Getenv("REYA_BROWSER_VERBOSE")); v {
+	if v, _ := strconv.ParseBool(os.Getenv(config.VerboseEnv)); v {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))

@@ -32,6 +32,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 	"github.com/sahilparekh/reya-browser/internal/vault"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // Format and Version identify a replay script file.
@@ -175,9 +176,18 @@ var (
 
 // ValidName reports whether s is a script name: one or two parts of lowercase letters, digits,
 // dots, dashes and underscores (such as site/task), each starting with a letter or digit, with
-// no "..".
+// no "..", and no part Windows would refuse or rewrite (a device name such as nul or com1, or a
+// trailing dot), on every OS so scripts can move between machines.
 func ValidName(s string) bool {
-	return namePattern.MatchString(s) && !strings.Contains(s, "..")
+	if !namePattern.MatchString(s) || strings.Contains(s, "..") {
+		return false
+	}
+	for _, part := range strings.Split(s, "/") {
+		if winpath.NameProblem(part) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func nameErr(s string) error {

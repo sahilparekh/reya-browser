@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // TestOSKeyringRefusedInTests proves the host keyring is unreachable from tests.
@@ -146,7 +147,7 @@ func Test06KEY02(t *testing.T) {
 		if err := writeKeyFile(path, newKey()); err != nil {
 			t.Fatal(err)
 		}
-		os.Chmod(path, 0o644)
+		permtest.Chmod(path, 0o644)
 		_, err := newEnv(t).tryOpen(func(o *Options) { o.Sources = []KeySource{NewFileKeySource(path)} })
 		wantCode(t, err, CodeKeyUnavailable)
 	})
@@ -395,7 +396,7 @@ func Test06KEY05(t *testing.T) {
 	kr.err = errors.New("dbus: no session bus")
 	_, err := Init(dir, InitOptions{Source: InitKeyring, Keyring: kr, DataDir: data, Logger: discardLogger()})
 	wantCode(t, err, CodeKeyUnavailable)
-	if !strings.Contains(err.Error(), "--key-source env") || !strings.Contains(err.Error(), "file:PATH") {
+	if !strings.Contains(err.Error(), "REYA_BROWSER_VAULT_KEY_FILE") || !strings.Contains(err.Error(), "REYA_BROWSER_VAULT_KEY ") {
 		t.Errorf("no env/file hint in: %v", err)
 	}
 	if strings.Contains(err.Error(), "dbus") {
@@ -443,7 +444,7 @@ func Test06KEY05(t *testing.T) {
 	if _, err := Init(filepath.Join(data2, "vault"), InitOptions{Source: InitFile, KeyFile: keyPath, DataDir: data2}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(keyPath); err != nil || fi.Mode().Perm() != 0o600 {
+	if _, err := os.Stat(keyPath); err != nil || permtest.Perm(t, keyPath) != 0o600 {
 		t.Fatalf("key file: %v", err)
 	}
 }
@@ -487,7 +488,7 @@ func TestKeyFileRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "key-link")
-	os.Symlink(real, link)
+	permtest.Symlink(t, real, link)
 	if _, err := NewFileKeySource(link).Load(KeyRequest{VaultID: "v_000000000000"}); err != nil {
 		t.Fatalf("symlinked key file: %v", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
@@ -74,7 +75,7 @@ func (m *memSys) info(pid int) (Process, error) {
 	return Process{}, errNotFound
 }
 
-func (m *memSys) signal(pid int, sig syscall.Signal) error {
+func (m *memSys) signal(pid int, _ uint64, sig syscall.Signal) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p, ok := m.procs[pid]
@@ -349,6 +350,7 @@ func TestReviewKillContextCancel(t *testing.T) {
 // never follows a symlinked companion out of the directory, and never recurses into a directory
 // placed under a lock name.
 func TestReviewLocksOnlyTouchesLockFiles(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	outside := t.TempDir()
 	victimDir := filepath.Join(outside, "victimdir")
@@ -367,10 +369,10 @@ func TestReviewLocksOnlyTouchesLockFiles(t *testing.T) {
 	}
 	// SingletonSocket links to a directory outside, SingletonCookie to a file outside, and
 	// RunningChromeVersion is a non-empty directory.
-	must(t, os.Symlink(victimDir, filepath.Join(dir, SocketFileName)))
-	must(t, os.Symlink(victimFile, filepath.Join(dir, CookieFileName)))
+	permtest.Symlink(t, victimDir, filepath.Join(dir, SocketFileName))
+	permtest.Symlink(t, victimFile, filepath.Join(dir, CookieFileName))
 	must(t, os.MkdirAll(filepath.Join(dir, VersionFileName, "x"), 0o700))
-	must(t, os.Symlink(hostname(t)+"-"+strconv.Itoa(deadPID(t)), filepath.Join(dir, LockFileName)))
+	permtest.Symlink(t, hostname(t)+"-"+strconv.Itoa(deadPID(t)), filepath.Join(dir, LockFileName))
 
 	res, err := ClearStaleLocks(dir, LockOptions{})
 	if res.Status != LockCleared {
@@ -399,11 +401,12 @@ func TestReviewLocksOnlyTouchesLockFiles(t *testing.T) {
 // TestReviewLockHeldByLiveFakeViaSymlink: a live browser started through a symlinked spelling of
 // the dir still holds its lock (no false "stale").
 func TestReviewLockHeldByLiveFakeViaSymlink(t *testing.T) {
+	unixLocks(t)
 	real := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
-	must(t, os.Symlink(real, alias))
+	permtest.Symlink(t, real, alias)
 	fc := fakechrome.Start(t, fakechrome.Options{UserDataDir: alias})
-	must(t, os.Symlink(hostname(t)+"-"+strconv.Itoa(fc.PID), filepath.Join(real, LockFileName)))
+	permtest.Symlink(t, hostname(t)+"-"+strconv.Itoa(fc.PID), filepath.Join(real, LockFileName))
 	res, err := ClearStaleLocks(real, LockOptions{})
 	if err != nil || res.Status != LockHeld {
 		t.Fatalf("got %+v %v, want held", res, err)
@@ -416,9 +419,10 @@ func TestReviewLockHeldByLiveFakeViaSymlink(t *testing.T) {
 // TestReviewLockUnknownArgvKept: a live lock owner whose argv cannot be read keeps the lock, and
 // an info error other than "not found" keeps it too.
 func TestReviewLockUnknownArgvKept(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	host := hostname(t)
-	must(t, os.Symlink(host+"-4242", filepath.Join(dir, LockFileName)))
+	permtest.Symlink(t, host+"-4242", filepath.Join(dir, LockFileName))
 	sys := newMemSys(Process{PID: 4242, PPID: 1, Start: 1}) // argv unreadable
 	res, err := clearStaleLocks(sys, dir, LockOptions{}, func() (string, error) { return host, nil })
 	if err != nil || res.Status != LockHeld {
@@ -476,7 +480,7 @@ func TestReviewRunRecordsHostile(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "x.json")
 	must(t, os.WriteFile(outside, []byte(`{"session":"evil","pid":5,"user_data_dir":"/"}`), 0o600))
-	must(t, os.Symlink(outside, filepath.Join(dir, "link.json")))
+	permtest.Symlink(t, outside, filepath.Join(dir, "link.json"))
 	for name, body := range map[string]string{
 		"a.json": `{"pid":"x"}`,
 		"b.json": `[]`,

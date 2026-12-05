@@ -158,11 +158,9 @@ func run(cfg Config) int {
 	}
 	// Helpers must not inherit the debugging pipe, or its end-of-file would
 	// never reach the client.
-	syscall.CloseOnExec(3)
-	syscall.CloseOnExec(4)
-	in, out := os.NewFile(3, "cdp-in"), os.NewFile(4, "cdp-out")
+	in, out := debugPipes()
 	if in == nil || out == nil {
-		fmt.Fprintln(os.Stderr, "fakebrowser: no debugging pipe on fds 3/4")
+		fmt.Fprintln(os.Stderr, "fakebrowser: no debugging pipe")
 		return 3
 	}
 	children := startChildren(cfg)
@@ -323,7 +321,7 @@ func runChild(cfg Config, lifetime <-chan time.Time) int {
 		case <-lifetime:
 			return 0
 		case <-tick.C:
-			if os.Getppid() != parent {
+			if os.Getppid() != parent || parentGone(parent) {
 				return 0
 			}
 		}

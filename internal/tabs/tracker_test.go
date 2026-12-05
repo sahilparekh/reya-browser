@@ -17,6 +17,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
@@ -858,7 +859,7 @@ func TestDownloadBehaviorIsApplied(t *testing.T) {
 	if len(calls) != 2 || calls[1] != string(first.Params) || !strings.Contains(calls[1], real) {
 		t.Errorf("calls %v", calls)
 	}
-	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Stat(dir); err != nil || permtest.Perm(t, dir) != 0o700 {
 		t.Errorf("download folder %v %v", fi.Mode(), err)
 	}
 }
@@ -871,11 +872,11 @@ func TestDownloadFolderIsChecked(t *testing.T) {
 	if _, err := prepareDownloadDir(open); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(open); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(open); permtest.Perm(t, open) != 0o700 {
 		t.Errorf("mode %v", fi.Mode())
 	}
 	link := filepath.Join(base, "link")
-	os.Symlink(open, link)
+	permtest.Symlink(t, open, link)
 	if _, err := prepareDownloadDir(link); code(err) != CodeDownloadDirInvalid {
 		t.Errorf("link: %v", err)
 	}
@@ -925,13 +926,13 @@ func TestUploadGivesTheBrowserACopy(t *testing.T) {
 	}
 	// Swap the folder for a link to the secret one.
 	os.RemoveAll(filepath.Join(root, "sub"))
-	os.Symlink(outside, filepath.Join(root, "sub"))
+	permtest.Symlink(t, outside, filepath.Join(root, "sub"))
 	if b, _ := os.ReadFile(p.Files[0]); string(b) != "harmless" {
 		t.Errorf("the browser's file now reads %q", b)
 	}
 	dir := filepath.Dir(p.Files[0])
 	for path, want := range map[string]os.FileMode{dir: 0o700, p.Files[0]: 0o600, p.Files[1]: 0o600} {
-		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+		if fi, err := os.Stat(path); err != nil || permtest.Perm(t, path) != want {
 			t.Errorf("%s: %v %v", path, fi.Mode(), err)
 		}
 	}

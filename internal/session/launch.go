@@ -16,6 +16,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/supervisor"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // ephemeralDir is a throwaway profile: <ephemeral root>/<session id>/ with a flocked .lock
@@ -92,6 +93,11 @@ func (m *Manager) downloadDir(s *Session) (string, error) {
 	}
 	if !filepath.IsAbs(dir) {
 		return refuse("is not an absolute path")
+	}
+	// On Windows a share or device path is refused before it is resolved (resolving it would
+	// connect to the host it names).
+	if err := winpath.Guard(dir); err != nil {
+		return refuse("is not a plain local path")
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {

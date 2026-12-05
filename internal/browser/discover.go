@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,7 +103,8 @@ type DiscoverOpts struct {
 	BrowserPath string
 	// ConfigPath is the browser.path config value, used when BrowserPath is empty.
 	ConfigPath string
-	// AllowEdge lets ChannelAuto consider Microsoft Edge (config browser.allow_edge).
+	// AllowEdge lets ChannelAuto consider Microsoft Edge. Nothing sets it yet: there is no
+	// configuration key for it.
 	AllowEdge bool
 	// BrowserVersion selects the Chrome for Testing build. Empty means "pinned".
 	BrowserVersion string
@@ -142,7 +144,7 @@ func (o DiscoverOpts) explicitPath(getenv func(string) string) (path, origin str
 	case o.BrowserPath != "":
 		return o.BrowserPath, "browser_path"
 	case o.ConfigPath != "":
-		return o.ConfigPath, "config browser.path"
+		return o.ConfigPath, "the configured browser path"
 	case getenv(EnvChromePath) != "":
 		return getenv(EnvChromePath), EnvChromePath
 	}
@@ -180,6 +182,14 @@ func realHost() hostEnv {
 	}
 }
 
+// isAbs is filepath.IsAbs for the host's OS, so tests can resolve any OS's paths anywhere.
+func (h hostEnv) isAbs(p string) bool {
+	if h.goos == "windows" {
+		return isWindowsAbs(p)
+	}
+	return strings.HasPrefix(p, "/")
+}
+
 // candidateSpec is one row of a discovery table: an absolute path or a PATH lookup.
 type candidateSpec struct {
 	channel Channel
@@ -213,10 +223,58 @@ var linuxCandidates = []candidateSpec{
 	{channel: ChannelEdge, path: "/opt/microsoft/msedge/msedge"},
 }
 
+// windowsApps lists the Windows executables per channel, in preference order, relative to an
+// install root (Program Files, Program Files (x86), or the user's LocalAppData for per-user
+// installs).
+var windowsApps = []struct {
+	channel Channel
+	rel     string
+}{
+	{ChannelStable, `Google\Chrome\Application\chrome.exe`},
+	{ChannelBeta, `Google\Chrome Beta\Application\chrome.exe`},
+	{ChannelChromium, `Chromium\Application\chrome.exe`},
+	{ChannelEdge, `Microsoft\Edge\Application\msedge.exe`},
+	{ChannelEdge, `Microsoft\Edge Beta\Application\msedge.exe`},
+}
+
+// windowsRoots are the install roots, from the environment: the 64-bit Program Files, the
+// 32-bit one, then LocalAppData. Relative or empty values are skipped.
+func windowsRoots(getenv func(string) string) []string {
+	var roots []string
+	for _, name := range []string{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+		v := strings.TrimRight(getenv(name), `\/`)
+		if !isWindowsAbs(v) || slices.ContainsFunc(roots, func(r string) bool { return strings.EqualFold(r, v) }) {
+			continue
+		}
+		roots = append(roots, v)
+	}
+	return roots
+}
+
+// isWindowsAbs reports whether p is a drive-absolute (C:\...) or UNC (\\server\...) path,
+// whatever system the code runs on (tests resolve the Windows table everywhere).
+func isWindowsAbs(p string) bool {
+	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		c := p[0] | 0x20
+		return c >= 'a' && c <= 'z'
+	}
+	return strings.HasPrefix(p, `\\`)
+}
+
 // systemTable returns the candidate rows for goos. On macOS each channel is looked up in
-// /Applications first, then ~/Applications, so a stable Chrome anywhere beats a beta.
-func systemTable(goos, home string) []candidateSpec {
+// /Applications first, then ~/Applications, so a stable Chrome anywhere beats a beta. On
+// Windows each channel is looked up in every install root before the next channel.
+func systemTable(goos, home string, getenv func(string) string) []candidateSpec {
 	switch goos {
+	case "windows":
+		roots := windowsRoots(getenv)
+		var out []candidateSpec
+		for _, app := range windowsApps {
+			for _, r := range roots {
+				out = append(out, candidateSpec{channel: app.channel, path: r + `\` + app.rel})
+			}
+		}
+		return out
 	case "darwin":
 		roots := []string{"/Applications"}
 		if home != "" {
@@ -283,7 +341,7 @@ func discover(ctx context.Context, h hostEnv, o DiscoverOpts) (Discovery, error)
 	var main, snaps []Candidate
 	seen := map[string]bool{}
 	if ch != ChannelCfT {
-		for _, spec := range systemTable(h.goos, h.home) {
+		for _, spec := range systemTable(h.goos, h.home, h.getenv) {
 			if !channelAllowed(ch, spec.channel, o.AllowEdge) {
 				continue
 			}
@@ -343,7 +401,7 @@ func channelAllowed(want, have Channel, allowEdge bool) bool {
 }
 
 func explicitCandidate(ctx context.Context, h hostEnv, o DiscoverOpts, path, origin string) (Candidate, error) {
-	if !filepath.IsAbs(path) {
+	if !h.isAbs(path) {
 		p, err := h.lookPath(path)
 		if err != nil {
 			return Candidate{}, action.Wrap(err, CodeNotFound,
@@ -448,7 +506,7 @@ func pick(ctx context.Context, cands []Candidate, o DiscoverOpts) (Binary, error
 		return Binary{}, unusableError(*tooOld, o.minMajor())
 	}
 	return Binary{}, action.New(CodeNotFound, notFoundMessage(ch),
-		"Install Google Chrome, set browser_path, or run `reya-browser browser install` to download Chrome for Testing.")
+		"Install Google Chrome, set REYA_BROWSER_CHROME_PATH to a Chrome or Chromium binary, or run `reya-browser browser install` to download Chrome for Testing.")
 }
 
 func notFoundMessage(ch Channel) string {
@@ -462,7 +520,7 @@ func unusableError(c Candidate, minMajor int) error {
 	if c.Major > 0 && c.Major < minMajor {
 		return action.New(CodeVersionUnsupported,
 			fmt.Sprintf("%s is version %s; Reya Browser needs major %d or newer", c.Path, c.Version, minMajor),
-			"Update the browser, or point browser_path at a newer one.")
+			"Update the browser, or point REYA_BROWSER_CHROME_PATH at a newer one.")
 	}
 	return action.New(CodeNotFound, fmt.Sprintf("%s cannot be used: %s", c.Path, c.Reason),
 		"Check that the path is a Chrome or Chromium executable.")
@@ -500,12 +558,22 @@ func channelFromVersion(out string) Channel {
 
 func isExecutable(path string) bool {
 	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		// Windows runs files by extension; mode bits mean nothing there.
+		return strings.EqualFold(filepath.Ext(path), ".exe")
+	}
+	return fi.Mode().Perm()&0o111 != 0
 }
 
 // isSnapBinary reports whether path is snap-packaged: it lives under /snap, resolves there, or
 // is a small wrapper script that hands off to /snap/bin (Ubuntu's chromium-browser package).
 func isSnapBinary(path string) bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
 	if strings.HasPrefix(path, "/snap/") {
 		return true
 	}
@@ -560,8 +628,12 @@ func cachedProbe(ctx context.Context, path string) (string, error) {
 }
 
 // probeVersion runs `path --version` with a timeout. Chrome prints its version and exits
-// without opening a window.
+// without opening a window. On Windows, where it prints nothing, the version is read from the
+// file instead (FileVersionOutput) and nothing is run.
 func probeVersion(ctx context.Context, path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return FileVersionOutput(path)
+	}
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")

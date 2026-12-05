@@ -14,6 +14,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // doctor --json prints one object with ok, version, os and a check per area, each with a name,
@@ -38,7 +39,7 @@ func TestDoctorJSONShape(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dirs.Data, "profiles", "work", "user-data"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dirs.Data, "profiles", "work"), 0o755); err != nil {
+	if err := permtest.Chmod(filepath.Join(dirs.Data, "profiles", "work"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	run := func(want int) doctorReport {

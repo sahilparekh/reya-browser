@@ -31,6 +31,8 @@ type process struct {
 
 	requested atomic.Bool // Close was called; copied into Exit
 
+	sys procSys // per-OS state (the Windows job object)
+
 	mu     sync.Mutex
 	exited bool // the main process has exited; it may not be reaped yet
 	exit   Exit
@@ -38,7 +40,8 @@ type process struct {
 }
 
 // startProcess starts path with args and env. The browser reads commands
-// from its fd 3 and writes replies and events to its fd 4; its stdout and
+// from its fd 3 and writes replies and events to its fd 4 (on Windows, from
+// the inherited handles named by --remote-debugging-io-pipes); its stdout and
 // stderr go to one pipe whose tail is kept.
 func startProcess(path string, args, env []string) (_ *process, err error) {
 	var files []*os.File
@@ -78,8 +81,9 @@ func startProcess(path string, args, env []string) (_ *process, err error) {
 	// waits for helper processes that inherited the descriptors.
 	cmd.Stdout = stderrW
 	cmd.Stderr = stderrW
-	cmd.ExtraFiles = []*os.File{childIn, childOut}
-	cmd.SysProcAttr = sysProcAttr()
+	if err := attachPipes(cmd, childIn, childOut); err != nil {
+		return nil, err
+	}
 
 	p := &process{
 		cmd: cmd, toBrowser: toBrowser, fromBrowser: fromBrowser,
@@ -117,6 +121,17 @@ func (p *process) run(started chan<- error) {
 		return
 	}
 	p.pid = p.cmd.Process.Pid
+	if err := p.afterStart(); err != nil {
+		// The browser could not be contained (on Windows it is still suspended): end it.
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+		p.mu.Lock()
+		p.exited = true
+		p.afterReap()
+		p.mu.Unlock()
+		started <- err
+		return
+	}
 	started <- nil
 
 	// Learn of the exit without reaping, so the process group id stays
@@ -137,13 +152,14 @@ func (p *process) run(started chan<- error) {
 	e := Exit{Code: -1, Requested: p.requested.Load(), At: time.Now()}
 	if st := p.cmd.ProcessState; st != nil {
 		e.Code = st.ExitCode()
-		if ws, ok := st.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		if sig, ok := exitSignal(st); ok {
 			e.Code = -1
-			e.Signal = ws.Signal().String()
+			e.Signal = sig
 		}
 	}
 	p.mu.Lock()
 	p.exit = e
+	p.afterReap()
 	p.mu.Unlock()
 	close(p.done)
 }
@@ -157,7 +173,7 @@ func (p *process) signalGroup(sig syscall.Signal) error {
 	if p.exited {
 		return errExited
 	}
-	return killGroup(p.pid, sig)
+	return p.killGroup(sig)
 }
 
 func (p *process) exitInfo() (Exit, bool) {

@@ -39,11 +39,11 @@ func WipeSegments(segs []Segment) {
 	}
 }
 
-// TOTPFunc turns a TOTP seed (an otpauth:// URL) into the current code for now. It
-// is installed with SetTOTP by the TOTP support.
+// TOTPFunc turns a TOTP seed (an otpauth:// URL) into the current code for now. Open
+// installs GenerateTOTP; SetTOTP replaces it (tests use it for fixed codes).
 type TOTPFunc func(seed *Plain, now time.Time) (*Plain, error)
 
-// SetTOTP installs the code generator used for <totp> placeholders.
+// SetTOTP replaces the code generator used for <totp> placeholders; nil turns them off.
 func (v *Vault) SetTOTP(fn TOTPFunc) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -149,7 +149,7 @@ func (v *Vault) expandLocked(parts []Part, partUse func(Part) Use) (segs []Segme
 			err = checkPartKind(p, r)
 		}
 		if err == nil && p.Kind == PartTOTP && v.totp == nil {
-			err = newErr(CodePlaceholderInvalid, "<totp> placeholders are not available in this build")
+			err = newErr(CodePlaceholderInvalid, "<totp> placeholders are turned off for this vault")
 		}
 		if err != nil {
 			v.auditUseLocked(p.Name, r, u, err)

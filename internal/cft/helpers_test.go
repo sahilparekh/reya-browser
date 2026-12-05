@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +85,14 @@ func browserZip(t testing.TB, p Platform, version string) []byte {
 			zent{name: fw + "Versions/Current", target: version},
 			zent{name: fw + "Resources", target: "Versions/Current/Resources"},
 			zent{name: fw + "Google Chrome for Testing Framework", target: "Versions/Current/Google Chrome for Testing Framework"},
+		)
+	} else if p.isWindows() {
+		// The real archive has a <version>.manifest beside chrome.exe; Windows reads the
+		// version from there when the executable has no version resource (as here).
+		ents = append(ents,
+			zent{name: top + "chrome.exe", body: "MZ fake", mode: 0o755},
+			zent{name: top + version + ".manifest", body: "<assembly/>"},
+			zent{name: top + "resources.pak", body: strings.Repeat("pak", 1000)},
 		)
 	} else {
 		ents = append(ents,
@@ -315,6 +324,9 @@ func newManager(t *testing.T, c *cdn, p Platform, mut ...func(*Options)) *Manage
 
 // canRunScripts reports whether this host can execute a #!/bin/sh script.
 func canRunScripts() bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
 	_, err := os.Stat("/bin/sh")
 	return err == nil
 }

@@ -202,7 +202,7 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 	}
 	if o.Path == "" {
 		return nil, action.New(browser.CodeArgInvalid, "no browser executable was given",
-			"Resolve a browser first (browser.Resolve) or set browser_path.")
+			"Resolve a browser first (browser.Resolve) or set REYA_BROWSER_CHROME_PATH.")
 	}
 	if o.Engine == "" {
 		o.Engine = browser.EngineChrome
@@ -328,7 +328,7 @@ func (b *Browser) handshake(ctx context.Context) error {
 			msg += "; its last output: " + tail
 		}
 		return action.Wrap(errors.Join(r.err, b.stderrErr()), browser.CodeLaunchTimeout, msg,
-			"The browser may be hung, or the path is not a Chromium-family browser that supports --remote-debugging-pipe. Retry, or set browser_path to Google Chrome.")
+			"The browser may be hung, or the path is not a Chromium-family browser that supports --remote-debugging-pipe. Retry, or set REYA_BROWSER_CHROME_PATH to Google Chrome.")
 	}
 	return action.Wrap(r.err, browser.CodeLaunchFailed, "the browser start-up handshake failed: "+r.err.Error(),
 		"Retry; if it keeps failing, check the browser's output in the daemon log.")

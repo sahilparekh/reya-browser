@@ -57,7 +57,11 @@ func (s *Service) prepareWarmLaunch(ctx context.Context, w *session.WarmPrep) (a
 		if err != nil {
 			s.log.Warn("the browser version is unknown; the persona is applied without it", "pool", w.ID, "err", err)
 		}
-		persona, err := stealth.Derive(host, stealth.DeriveOptions{Engine: w.Binary.Engine, ChromeMajor: info.Major()})
+		do := stealth.DeriveOptions{Engine: w.Binary.Engine, ChromeMajor: info.Major()}
+		if sc, ok := stealth.HostScreen(ctx); ok {
+			do.Screen = &sc // as prepare does: the real display when it can be read
+		}
+		persona, err := stealth.Derive(host, do)
 		if err != nil {
 			return nil, nil, personaError(err, "no persona could be made for the session")
 		}

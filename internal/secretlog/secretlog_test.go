@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 const planted = "Planted-Value-7731"
@@ -30,11 +32,11 @@ func TestAppendReadAndPermissions(t *testing.T) {
 		}
 	}
 	fi, err := os.Stat(l.Path())
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || permtest.Perm(t, l.Path()) != 0o600 {
 		t.Fatalf("file mode = %v %v", fi.Mode(), err)
 	}
-	if di, _ := os.Stat(dir); di.Mode().Perm() != 0o700 {
-		t.Errorf("dir mode = %v", di.Mode())
+	if permtest.Perm(t, dir) != 0o700 {
+		t.Errorf("dir mode = %v", permtest.Perm(t, dir))
 	}
 	raw, _ := os.ReadFile(l.Path())
 	if strings.Contains(string(raw), planted) || strings.Count(string(raw), "\n") != 3 {
@@ -65,7 +67,7 @@ func TestRotation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
-		if fi.Size() > 400 || fi.Mode().Perm() != 0o600 {
+		if fi.Size() > 400 || permtest.Perm(t, p) != 0o600 {
 			t.Errorf("%s: %d bytes, mode %v", p, fi.Size(), fi.Mode())
 		}
 	}

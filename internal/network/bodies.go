@@ -312,7 +312,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 		if !ok {
 			r.markEvicted(id, part, ref.SHA256)
 			return BodyData{}, unavailable(id, part, "was evicted from memory (body cap)",
-				"Repeat the step and read the body sooner, or raise network.body_mem_mb.")
+				"Repeat the step and read the body sooner, or raise network.body_memory_mb.")
 		}
 		return BodyData{Ref: *ref, Data: r.maskOut(data)}, nil
 	case BodyLazy:
@@ -346,7 +346,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 		}
 		stored, ok := r.bodies.get(nref.SHA256)
 		if !ok {
-			return BodyData{}, unavailable(id, part, "was evicted from memory (body cap)", "Raise network.body_mem_mb.")
+			return BodyData{}, unavailable(id, part, "was evicted from memory (body cap)", "Raise network.body_memory_mb.")
 		}
 		return BodyData{Ref: nref, Data: r.maskOut(stored)}, nil
 	}

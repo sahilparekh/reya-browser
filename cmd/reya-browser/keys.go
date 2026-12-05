@@ -25,6 +25,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
@@ -104,7 +105,7 @@ end and its sessions close; a rotated key keeps its sessions, and its old secret
 
   --cidr NETS        addresses or networks the key is accepted from (comma-separated)
   --tools TOOLS      the tools it may call, within mcp.tools (comma-separated; default all)
-  --max-sessions N   sessions it may have open at once (default: half of sessions.max)
+  --max-sessions N   sessions it may have open at once (default: half of sessions.max, at least 1)
   --profiles NAMES   persistent profiles it may open or manage, or * for all (default: none,
                      throwaway sessions only)
   --secrets NAMES    vault secrets it may see and type (comma-separated; default all)
@@ -125,7 +126,8 @@ REYA_BROWSER_CA_FILE) adds certificates to trust. A key is never taken on the co
 `
 
 func runKey(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" ||
+		(args[0] == "revoke" && helpRequested(args[1:])) { // revoke has no flags of its own
 		fmt.Fprint(stdout, keyUsage)
 		return 0
 	}
@@ -175,6 +177,20 @@ func splitArgs(fs *flag.FlagSet, args []string) (string, error) {
 	return pos, nil
 }
 
+// helpRequested reports a -h, -help or --help word among args. Use it only where no flag takes a
+// value that could be that word.
+func helpRequested(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "-h", "-help", "--help":
+			return true
+		}
+	}
+	return false
+}
+
 func flagError(cmd string, err error, stderr io.Writer) int {
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -220,7 +236,7 @@ func keyCreate(cmd string, store *apikey.Store, args []string, stdout, stderr io
 	expires := fs.String("expires", "", "when the key stops working: 30d, 12h, 2027-01-31 or an RFC 3339 time")
 	cidr := fs.String("cidr", "", "addresses or networks the key is accepted from, comma-separated")
 	toolList := fs.String("tools", "", "tools the key may call, comma-separated (default all the service serves)")
-	maxSessions := fs.Int("max-sessions", 0, "sessions the key may have open at once (0: the service's limit)")
+	maxSessions := fs.Int("max-sessions", 0, "sessions the key may have open at once (0: half of sessions.max, at least 1)")
 	profiles := fs.String("profiles", "", "persistent profiles the key may use, comma-separated, or * (default none)")
 	rate := fs.Int("rate", 0, "requests per minute (0: server.key_rate)")
 	maxClients := fs.Int("max-clients", 0, "API clients the key may have at once (0: a quarter of the service's)")
@@ -306,7 +322,7 @@ func checkOut(cmd, out string, stderr io.Writer) int {
 
 // writeKeyFile writes a key to a new file with mode 0600; it refuses an existing file or link.
 func writeKeyFile(path, key string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600)
+	f, err := osperm.CreatePrivate(path) // private from the start; refuses a link (ELOOP)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ELOOP) {
 			return fmt.Errorf("%s exists; give a new file", path)

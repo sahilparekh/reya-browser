@@ -18,9 +18,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // FileName is the log's file name in its directory.
@@ -110,8 +113,11 @@ func Open(dir string, o Options) (*Log, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("secretlog: %s is not a directory (a symbolic link is refused)", dir)
 	}
-	if fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+	if osperm.OwnedByOther(dir, fi) && runtime.GOOS == "windows" {
+		return nil, fmt.Errorf("secretlog: %s belongs to another user", dir)
+	}
+	if osperm.NeedsRestrict(dir, fi, 0o700) {
+		if err := osperm.Restrict(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("secretlog: %s cannot be closed to other users: %w", dir, err)
 		}
 	}
@@ -171,11 +177,23 @@ func (l *Log) Append(e Entry) error {
 		}
 	}
 	// One write per entry on an O_APPEND file: entries of several writers never interleave.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|openFlags, 0o600)
+	// Created private; a final link is refused. A file that already existed is checked and,
+	// if others could reach it, made private before this entry is written.
+	f, err := osperm.OpenAppendPrivate(path)
 	if err != nil {
 		return err
 	}
-	_ = f.Chmod(0o600)
+	fi, err := f.Stat()
+	if err == nil && osperm.OwnedByOtherFile(f, fi) {
+		err = fmt.Errorf("secretlog: %s is owned by another user", path)
+	}
+	if err == nil && osperm.TooOpenFile(f, fi, 0o077) {
+		err = osperm.RestrictFile(f, 0o600)
+	}
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
 	_, werr := f.Write(line)
 	cerr := f.Close()
 	return errors.Join(werr, cerr)

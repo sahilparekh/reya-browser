@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -78,37 +79,47 @@ func (c *controller) running() bool {
 // may now be any program of the user's, and a daemon that is starting may not have replaced it
 // yet: whatever cannot be proven is not signalled.
 func (c *controller) verifiedDaemon() (int, error) {
+	pid, _, err := c.verifiedIdentity()
+	return pid, err
+}
+
+// verifiedIdentity is verifiedDaemon that also returns the daemon's start time (0 when
+// unknown), so a signal can be pinned to that process instance where the OS allows it.
+func (c *controller) verifiedIdentity() (int, uint64, error) {
 	holder, held := lockHolder(c.paths.Lock)
 	switch {
 	case !held:
-		return 0, errors.New("no daemon holds this directory's lock")
+		return 0, 0, errors.New("no daemon holds this directory's lock")
 	case holder <= 0:
-		return 0, errors.New("the system does not say which process holds the daemon lock")
+		return 0, 0, errors.New("the system does not say which process holds the daemon lock")
 	case holder == os.Getpid():
-		return 0, errors.New("the daemon lock is held by this process")
+		return 0, 0, errors.New("the daemon lock is held by this process")
 	}
 	st, err := readState(c.paths.State)
 	if err != nil {
-		return 0, fmt.Errorf("pid %d holds the daemon lock but has not recorded itself yet", holder)
+		return 0, 0, fmt.Errorf("pid %d holds the daemon lock but has not recorded itself yet", holder)
 	}
 	if st.PID != holder {
-		return 0, fmt.Errorf("the state file names pid %d, but pid %d holds the daemon lock", st.PID, holder)
+		return 0, 0, fmt.Errorf("the state file names pid %d, but pid %d holds the daemon lock", st.PID, holder)
 	}
 	info, err := proc.Info(holder)
 	if err != nil {
-		return 0, fmt.Errorf("pid %d: %v", holder, err)
+		return 0, 0, fmt.Errorf("pid %d: %v", holder, err)
 	}
 	// The start time decides when both are known: a pid is never reused with the same one. The
 	// executable is compared only without it, since an upgrade replaces the file a daemon that
 	// is still running was started from.
 	if st.Start != 0 && info.Start != 0 {
 		if st.Start != info.Start {
-			return 0, fmt.Errorf("pid %d is not the process the state file describes", holder)
+			return 0, 0, fmt.Errorf("pid %d is not the process the state file describes", holder)
 		}
 	} else if st.Exe != "" && info.Exe != "" && filepath.Clean(st.Exe) != filepath.Clean(info.Exe) {
-		return 0, fmt.Errorf("pid %d is not the process the state file describes", holder)
+		return 0, 0, fmt.Errorf("pid %d is not the process the state file describes", holder)
 	}
-	return holder, nil
+	if info.Start != 0 {
+		return holder, info.Start, nil
+	}
+	return holder, st.Start, nil
 }
 
 // sameDaemon checks that the daemon answering on the socket is the one holding this
@@ -227,7 +238,7 @@ func spawnProcess(c *controller) (spawned, error) {
 	// The child is this process's own and is signalled through its handle, which refuses once
 	// it has been reaped: the pid cannot have passed to another program.
 	stop := func(kill bool) {
-		if kill {
+		if kill || goruntime.GOOS == "windows" { // no signal asks a detached process to stop there
 			_ = cmd.Process.Kill()
 		} else {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -444,9 +455,9 @@ Flags:
 	}
 	// signal sends a signal only to a daemon proven to be this directory's (verifiedDaemon).
 	signal := func(kill bool) (int, bool) {
-		pid, err := c.verifiedDaemon()
+		pid, start, err := c.verifiedIdentity()
 		if err == nil {
-			err = signalProcess(pid, kill)
+			err = signalProcess(pid, start, kill)
 		}
 		if err != nil {
 			if !c.running() {

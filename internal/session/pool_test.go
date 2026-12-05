@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -62,8 +61,6 @@ func (h *harness) pooled() (ids []string, pids []int) {
 	}
 	return ids, pids
 }
-
-func alive(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) == nil }
 
 func readyN(n int) func(PoolStatus) bool {
 	return func(st PoolStatus) bool { return st.Ready == n && st.Starting == 0 }
@@ -241,7 +238,7 @@ func TestPoolReplacesCrashedAndOldBrowsers(t *testing.T) {
 	h := newPoolHarness(t, 1, nil)
 	h.waitPool(t, "one ready", readyN(1))
 	ids, pids := h.pooled()
-	if err := syscall.Kill(pids[0], syscall.SIGKILL); err != nil {
+	if err := killPID(pids[0]); err != nil {
 		t.Fatal(err)
 	}
 	st := h.waitPool(t, "a replacement", func(st PoolStatus) bool { return st.Discarded[PoolDropCrashed] == 1 && st.Ready == 1 })

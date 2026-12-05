@@ -2,6 +2,8 @@ package stealth
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -65,8 +67,8 @@ func TestDeriveFields(t *testing.T) {
 	if p.Geo == nil || p.Geo.Country != "DE" || p.Geo.City != "Berlin" || *p.Geo.Lat != 52.52 || p.Geo.Source != GeoManual {
 		t.Errorf("geo %+v", p.Geo)
 	}
-	if p.Screen.DPR != 2 || p.Screen.ColorDepth != 30 || p.Screen.AvailTop == 0 || p.Screen.Observed {
-		t.Errorf("a Mac persona has a Retina screen with a menu bar: %+v", p.Screen)
+	if p.Screen.ColorDepth != 24 || p.Screen.AvailTop != macMenuBar || p.Screen.Observed {
+		t.Errorf("a Mac persona has an sRGB external monitor with a menu bar: %+v", p.Screen)
 	}
 	if p.Input.Seed != 7 || p.Input.SpeedFactor < 0.85 || p.Input.SpeedFactor > 1.15 || p.Input.WPM < 45 || p.Input.WPM > 85 {
 		t.Errorf("input %+v", p.Input)
@@ -321,5 +323,115 @@ func TestCheckHostAndDrift(t *testing.T) {
 	}
 	if p.ChromeChanged(158) || !p.ChromeChanged(159) || p.ChromeChanged(0) {
 		t.Error("ChromeChanged")
+	}
+}
+
+// Every persona screen and window, over all operating systems and many
+// seeds, keeps the invariants a page can cross-check: the available area
+// inside the screen; a colour depth headless Chrome can show without
+// contradicting CSS (24: it reports (color: 8) and sRGB whatever its screen
+// says) for every invented screen; a Mac screen with the menu bar of a display without a notch and
+// a whole ratio; a window inside the available area both where the persona
+// puts it and from Chrome's default place, where a headless browser puts it
+// (headlessWindow then leaves it as it is); never an automation size.
+func TestPersonaScreenInvariants(t *testing.T) {
+	// Built-in notch MacBook displays at their default size: a synthetic
+	// Mac screen must not be one (they are wide-gamut, which headless
+	// cannot show, and they name a model whose chip the page can see).
+	notch := map[[2]int]bool{{1470, 956}: true, {1710, 1107}: true, {1512, 982}: true, {1728, 1117}: true}
+	hosts := []Host{macHost, linuxPC, {OS: OSWindows, Arch: "amd64"}}
+	for _, h := range hosts {
+		seen := map[[3]int]bool{}
+		for seed := uint64(1); seed <= 3000; seed++ {
+			p := derive(t, h, DeriveOptions{Seed: seed})
+			s, w := p.Screen, p.Window
+			where := func(msg string, a ...any) {
+				t.Helper()
+				t.Fatalf("%s seed %d screen %+v window %+v: %s", h.OS, seed, s, w, fmt.Sprintf(msg, a...))
+			}
+			seen[[3]int{s.Width, s.Height, int(s.DPR)}] = true
+			if err := checkScreen(s); err != nil {
+				where("%v", err)
+			}
+			if s.ColorDepth != 24 {
+				where("colour depth %d", s.ColorDepth)
+			}
+			if s.DPR != math.Round(s.DPR) {
+				where("fractional ratio")
+			}
+			switch h.OS {
+			case OSMacOS:
+				if s.AvailTop != macMenuBar || s.AvailLeft != 0 || s.AvailWidth != s.Width || s.AvailHeight != s.Height-macMenuBar {
+					where("a Mac screen has the menu bar above its available area and nothing else")
+				}
+				if notch[[2]int{s.Width, s.Height}] {
+					where("a built-in notch display")
+				}
+			case OSWindows:
+				if s.AvailHeight != s.Height-windowsTaskbar || s.AvailTop != 0 {
+					where("a Windows screen has the taskbar below its available area")
+				}
+			default:
+				if s.AvailHeight != s.Height || s.AvailTop != 0 {
+					where("a Linux screen is all available")
+				}
+			}
+			if msg := windowProblem(w, s); msg != "" {
+				where("%s", msg)
+			}
+			hw := headlessWindow(w, headlessScreen(s))
+			if hw.Width != w.Width || hw.Height != w.Height {
+				where("headless shrinks the window to %dx%d", hw.Width, hw.Height)
+			}
+			if msg := windowProblem(hw, s); msg != "" {
+				where("headless: %s", msg)
+			}
+		}
+		table := pcScreens
+		if h.OS == OSMacOS {
+			table = macScreens
+		}
+		if len(seen) != len(table) {
+			t.Errorf("%s: %d of %d screens drawn: %v", h.OS, len(seen), len(table), seen)
+		}
+	}
+}
+
+// A stored persona whose window would reach outside the available area from
+// Chrome's default place (chosen before windows were fitted to it) is shown
+// shrunk in headless mode; one that fits keeps its size.
+func TestHeadlessWindow(t *testing.T) {
+	s := Screen{Width: 1728, Height: 1117, AvailWidth: 1728, AvailHeight: 1079, AvailTop: 38, DPR: 2, ColorDepth: 30}
+	for _, c := range []struct{ in, want Window }{
+		{Window{Width: 1728, Height: 1079, X: 0, Y: 38}, Window{Width: 1706, Height: 1057, X: 22, Y: 60}},
+		{Window{Width: 1703, Height: 1037, X: 10, Y: 50}, Window{Width: 1703, Height: 1037, X: 22, Y: 60}},
+		{Window{Width: 1280, Height: 800, X: 30, Y: 40}, Window{Width: 1280, Height: 800, X: 22, Y: 60}},
+	} {
+		got := headlessWindow(c.in, s)
+		if got != c.want {
+			t.Errorf("headlessWindow(%+v) = %+v, want %+v", c.in, got, c.want)
+		}
+		if msg := windowProblem(got, s); msg != "" {
+			t.Error(msg)
+		}
+	}
+	// An automation size is never the result of shrinking.
+	small := Screen{Width: 1302, Height: 742, AvailWidth: 1302, AvailHeight: 742, DPR: 1, ColorDepth: 24}
+	if got := headlessWindow(Window{Width: 1300, Height: 800}, small); bannedWindow(got.Width, got.Height) || got.Width != 1280 || got.Height != 704 {
+		t.Errorf("shrunk to %+v", got)
+	}
+	// The identity applies it: Launch's window and Persona's are the fitted one.
+	p := derive(t, macHost, DeriveOptions{Seed: 3})
+	p.Screen, p.Window = s, Window{Width: 1728, Height: 1079, X: 0, Y: 38}
+	id := identity(t, p, Runtime{Host: macHost, Headless: true})
+	if l := id.Launch(); l.Window.Width != 1706 || l.Window.Height != 1057 || id.Persona().Window.Y != 60 {
+		t.Errorf("launch window %+v, persona %+v", l.Window, id.Persona().Window)
+	}
+	if hs := id.HeadlessScreen(); hs.ColorDepth != 30 || hs.Width != 1728 {
+		t.Errorf("headless screen %+v", hs)
+	}
+	headful := identity(t, p, Runtime{Host: macHost})
+	if w := headful.Persona().Window; w != p.Window {
+		t.Errorf("headful window %+v changed", w)
 	}
 }

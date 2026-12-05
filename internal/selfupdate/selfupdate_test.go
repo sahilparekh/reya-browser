@@ -129,7 +129,7 @@ func (f *fakeRelease) serve(w http.ResponseWriter, r *http.Request) {
 			s = sum(f.archive) + "  " + ArchiveName(v, runtime.GOOS, runtime.GOARCH) + "\n" + strings.Repeat("0", 64) + "  other.tar.gz\n"
 		}
 		fmt.Fprint(w, s)
-	case strings.HasSuffix(r.URL.Path, ".tar.gz"):
+	case strings.HasSuffix(r.URL.Path, ".tar.gz"), strings.HasSuffix(r.URL.Path, ".zip"):
 		switch {
 		case f.truncate:
 			w.Header().Set("Content-Length", fmt.Sprint(len(f.archive)+1000))
@@ -220,6 +220,9 @@ func TestDetectInstallMethod(t *testing.T) {
 		{"docker", Probe{Path: "/usr/local/bin/reya-browser", Version: "0.1.0", Exists: func(n string) bool { return n == "/.dockerenv" }}, MethodContainer, ""},
 		{"podman", Probe{Path: "/usr/local/bin/reya-browser", Version: "0.1.0", Getenv: envOf(map[string]string{"container": "podman"})}, MethodContainer, ""},
 	} {
+		if runtime.GOOS == "windows" && strings.HasPrefix(c.name, "go install into") {
+			continue // Unix paths are not absolute on Windows, so they are not under GOBIN
+		}
 		in := Detect(c.p)
 		if in.Method != c.want || !strings.Contains(in.Command, c.command) || (c.command == "" && in.Command != "") {
 			t.Errorf("%s: %+v, want %s %q", c.name, in, c.want, c.command)
@@ -410,7 +413,7 @@ func TestReplaceKeepsOldAndMode(t *testing.T) {
 	if b, _ := os.ReadFile(res.Old); res.Old != bin+".old" || string(b) != script("0.1.0", 0) {
 		t.Errorf("old %s = %q", res.Old, b)
 	}
-	if fi, _ := os.Stat(bin); fi.Mode().Perm() != 0o750 {
+	if fi, _ := os.Stat(bin); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o750 {
 		t.Errorf("mode %v", fi.Mode())
 	}
 	if !strings.Contains(res.Output, "reya-browser 0.2.0") {
@@ -492,6 +495,9 @@ func TestResolveTargetFollowsLinks(t *testing.T) {
 	bin := writeBinary(t, dir, "x")
 	link := filepath.Join(t.TempDir(), "rb")
 	if err := os.Symlink(bin, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symbolic link needs Developer Mode or an elevated token on Windows")
+		}
 		t.Fatal(err)
 	}
 	got, err := ResolveTarget(link)
@@ -524,6 +530,9 @@ func TestLockIsExclusive(t *testing.T) {
 func TestCheckWritable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write anywhere")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod cannot make a directory unwritable on Windows")
 	}
 	dir := t.TempDir()
 	bin := writeBinary(t, dir, "x")
@@ -699,11 +708,15 @@ func TestReadCheckRefusesOddFiles(t *testing.T) {
 	if err := os.WriteFile(target, []byte(`{"latest":"9.0.0","channel":"stable"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(data, CheckFile)); err != nil {
+	switch err := os.Symlink(target, filepath.Join(data, CheckFile)); {
+	case err != nil && runtime.GOOS == "windows":
+		t.Log("symbolic links need Developer Mode or an elevated token on Windows; the link case is not checked")
+	case err != nil:
 		t.Fatal(err)
-	}
-	if _, ok := ReadCheck(data); ok {
-		t.Error("a symlink was followed")
+	default:
+		if _, ok := ReadCheck(data); ok {
+			t.Error("a symlink was followed")
+		}
 	}
 	_ = os.Remove(filepath.Join(data, CheckFile))
 	if err := os.WriteFile(filepath.Join(data, CheckFile), bytes.Repeat([]byte(" "), maxCheckFile+1), 0o600); err != nil {

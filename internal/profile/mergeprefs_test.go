@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestMergePrefs(t *testing.T) {
@@ -68,9 +69,7 @@ func TestMergePrefsRefusesWithoutChanging(t *testing.T) {
 		t.Error("a missing directory was accepted")
 	}
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(ud, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, ud, link)
 	if err := MergePrefs(link, map[string]any{"a": 1}); action.CodeOf(err) != CodePathRefused {
 		t.Errorf("symlinked directory: %v", err)
 	}

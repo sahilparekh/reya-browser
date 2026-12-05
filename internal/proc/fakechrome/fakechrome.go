@@ -126,7 +126,7 @@ func run(cfg Config) int {
 			case <-lifetime:
 				return 0
 			case <-tick.C:
-				if os.Getppid() != parent { // orphaned: the fake browser is gone
+				if os.Getppid() != parent || parentGone(parent) { // orphaned: the fake browser is gone
 					return 0
 				}
 			}

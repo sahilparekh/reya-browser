@@ -10,6 +10,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -207,6 +208,9 @@ func TestHostileArchiveThroughInstall(t *testing.T) {
 }
 
 func TestExtractModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix modes, and symbolic links that need a privilege on Windows")
+	}
 	z := buildZip(t, []zent{
 		{name: "bin/tool", body: "x", mode: 0o755 | os.ModeSetuid},
 		{name: "bin/open", body: "x", mode: 0o777},

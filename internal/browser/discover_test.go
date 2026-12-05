@@ -281,6 +281,7 @@ func TestDiscoverChannelFromVersion(t *testing.T) {
 // refused with BROWSER_VERSION_UNSUPPORTED, both as an explicit path and as the only installed
 // browser. The probe really executes a fake Chrome.
 func TestDiscoverRejectsOldVersion(t *testing.T) {
+	skipVersionProbeOnWindows(t, "it runs a fake browser with --version, which Windows discovery never does (it reads the version resource)")
 	old := fakechrome.Binary(t, "google-chrome", fakechrome.Config{Version: v120})
 
 	_, err := Resolve(context.Background(), DiscoverOpts{BrowserPath: old})
@@ -316,6 +317,7 @@ func TestDiscoverRejectsOldVersion(t *testing.T) {
 // TestVersionProbeCache checks that the real probe runs the binary, parses its answer and caches
 // it by path, size and mtime.
 func TestVersionProbeCache(t *testing.T) {
+	skipVersionProbeOnWindows(t, "it runs a fake browser with --version, which Windows discovery never does (it reads the version resource)")
 	bin := fakechrome.Binary(t, "chrome", fakechrome.Config{Version: v140})
 	ctx := context.Background()
 	b, err := Resolve(ctx, DiscoverOpts{BrowserPath: bin})

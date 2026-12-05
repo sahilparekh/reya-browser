@@ -103,7 +103,7 @@ func (h *Harness) newReport() *Report {
 	if h.opts.Headless {
 		mode = "headless"
 	}
-	p := h.persona
+	p := h.id.Persona()
 	scr := p.Screen
 	if h.opts.Headless {
 		scr = h.id.HeadlessScreen()

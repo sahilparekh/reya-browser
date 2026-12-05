@@ -15,6 +15,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
@@ -27,7 +28,7 @@ func writeKey(t *testing.T, dir string, mode os.FileMode) string {
 	if err := os.WriteFile(p, []byte(testKey+"\n"), mode); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(p, mode); err != nil {
+	if err := permtest.Chmod(p, mode); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -52,12 +53,12 @@ func TestStoreKeepsKeysPrivate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != 0o600 {
+		if permtest.Perm(t, p) != 0o600 {
 			t.Errorf("%s has mode %#o, want 0600", p, fi.Mode().Perm())
 		}
 	}
 	fi, err := os.Stat(filepath.Join(dir, KeyDir))
-	if err != nil || fi.Mode().Perm() != 0o700 {
+	if err != nil || permtest.Perm(t, filepath.Join(dir, KeyDir)) != 0o700 {
 		t.Fatalf("key dir mode: %v %v", fi, err)
 	}
 	b, _ := os.ReadFile(st.Path())
@@ -107,9 +108,7 @@ func TestReadKeyFileRefusesOpenFilesAndLinks(t *testing.T) {
 	dir2 := t.TempDir()
 	good := writeKey(t, dir2, 0o600)
 	link := filepath.Join(dir2, "link.key")
-	if err := os.Symlink(good, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, good, link)
 	if _, err := ReadKeyFile(link); err == nil {
 		t.Fatal("a key file behind a link was read")
 	}
@@ -129,7 +128,7 @@ func TestStoreRefusesDamagedKeyFile(t *testing.T) {
 	if _, err := st.Add(Node{Name: "n1", URL: "https://n1.example"}, testKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(st.keyPath("n1"), 0o644); err != nil {
+	if err := permtest.Chmod(st.keyPath("n1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := st.Key("n1")
@@ -724,7 +723,7 @@ func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 func privDir(t *testing.T) string {
 	t.Helper()
 	d := t.TempDir()
-	if err := os.Chmod(d, 0o700); err != nil {
+	if err := permtest.Chmod(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return d

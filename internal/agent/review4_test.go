@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
-	"syscall"
 	"testing"
 	"time"
 
@@ -133,7 +133,7 @@ func TestReviewGuardStateSurvivesRestart(t *testing.T) {
 	if pid <= 0 {
 		t.Fatal("no browser pid")
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := killPID(pid); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(60 * time.Second)
@@ -163,4 +163,13 @@ func TestReviewGuardStateSurvivesRestart(t *testing.T) {
 	if text, res := r.call("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`); !hasCode(res, action.CodeSecretDocumentScripted) {
 		t.Errorf("the taint was lost in the restart:\n%s", text)
 	}
+}
+
+// killPID ends pid at once: SIGKILL on Unix, TerminateProcess on Windows.
+func killPID(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
 }

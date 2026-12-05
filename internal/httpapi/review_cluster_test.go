@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/browserslot"
 	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
 
@@ -21,7 +21,7 @@ import (
 // clients) must not exhaust the quota for every other tenant of the front.
 func TestReviewClusterOneLabelCannotExhaustFrontKeyClients(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := permtest.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	st := apikey.Open(filepath.Join(dir, apikey.FileName))

@@ -8,9 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // bystander starts an unrelated long-running process and returns it with a channel that is
@@ -137,36 +138,6 @@ func TestReviewConcurrentStartsReportAFailure(t *testing.T) {
 	}
 }
 
-// Something holds a shared lock on daemon.lock for a moment (an older probe, or another tool). A
-// daemon that starts in that moment retries its lock instead of saying another daemon runs.
-func TestReviewDaemonRefusedByAStatusProbe(t *testing.T) {
-	_, cfg, dirs := daemonHome(t)
-	paths := pathsFor(cfg, dirs)
-	f, err := os.OpenFile(paths.Lock, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	// What lockHeld does in another process: a shared lock, released right away.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	released := make(chan struct{})
-	go func() {
-		defer close(released)
-		time.Sleep(5 * time.Millisecond)
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	}()
-	defer func() { <-released }() // before the file is closed
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // stop as soon as it serves
-	var errb syncBuffer
-	code := serveDaemon(ctx, daemonSetup{Config: cfg, Dirs: dirs, Log: slog.New(slog.DiscardHandler)}, &errb)
-	if code == daemonExitRunning {
-		t.Errorf("no daemon runs, yet: %s", errb.String())
-	}
-}
-
 // server.bind = "[::1]" passes validation and counts as loopback; the daemon must listen on it
 // rather than join it with the port into "[[::1]]:port" and run without its TCP API.
 func TestReviewBracketedIPv6BindHasNoTCPListener(t *testing.T) {
@@ -223,7 +194,7 @@ func TestReviewDaemonStateAndLogHoldNoToken(t *testing.T) {
 	if code := startWith(nil, &out, &errb, p.spawn); code != 0 {
 		t.Fatalf("start: %d %s %s", code, out.String(), errb.String())
 	}
-	if m := mode(t, paths.State); m.Perm() != 0o600 {
+	if m := mode(t, paths.State); permtest.Perm(t, paths.State) != 0o600 {
 		t.Errorf("daemon.json mode %v", m)
 	}
 	state, _ := os.ReadFile(paths.State)

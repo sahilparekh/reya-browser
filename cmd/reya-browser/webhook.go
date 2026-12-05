@@ -26,7 +26,9 @@ const webhookUsage = `usage:
 `
 
 func runWebhook(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if len(args) == 0 || args[0] == "help" || helpRequested(args) {
+		// None of these subcommands has flags: -h anywhere asks for this usage, before the
+		// configuration is read or the service is asked.
 		fmt.Fprint(stdout, webhookUsage)
 		return 0
 	}

@@ -263,6 +263,9 @@ func runUpdate(args []string, env updateEnv, stdout, stderr io.Writer) int {
 	if err := selfupdate.CheckWritable(binary); err != nil {
 		return fail(err)
 	}
+	if err := selfupdate.CheckBinaryLocation(binary); err != nil {
+		return fail(err)
+	}
 	verb := "Update"
 	if rep.Action == "downgrade" {
 		verb = "Downgrade"
@@ -387,8 +390,11 @@ func restartService(c *controller, dirs config.Dirs, newVersion, binary string, 
 	senv := defaultServiceEnv()
 	senv.Dirs = func() (config.Dirs, error) { return dirs, nil }
 	m, spec := serviceManager(senv, dirs)
+	if senv.GOOS == "windows" && taskEnv(senv, &spec) != nil {
+		spec.Env = nil
+	}
 	managed, jobExe := false, ""
-	if senv.GOOS == "darwin" || senv.GOOS == "linux" {
+	if senv.GOOS == "darwin" || senv.GOOS == "linux" || senv.GOOS == "windows" {
 		if st, err := m.Status(spec); err == nil && st.Installed && st.Running {
 			managed, jobExe = true, st.Exe
 		}

@@ -20,6 +20,9 @@ const (
 	CookieFileName = "SingletonCookie"
 	// VersionFileName records the version of the running browser.
 	VersionFileName = "RunningChromeVersion"
+	// WindowsLockFileName is the file Chrome on Windows keeps open, unshared, while it runs.
+	// There is no SingletonLock there.
+	WindowsLockFileName = "lockfile"
 )
 
 // LockFiles lists every file ClearStaleLocks removes, in removal order.
@@ -99,6 +102,9 @@ func ClearStaleLocks(dir string, opts LockOptions) (LockResult, error) {
 }
 
 func clearStaleLocks(sys system, dir string, opts LockOptions, hostname func() (string, error)) (LockResult, error) {
+	if onWindows {
+		return clearWindowsLock(dir)
+	}
 	lockPath := filepath.Join(dir, LockFileName)
 	fi, err := os.Lstat(lockPath)
 	switch {
@@ -176,4 +182,32 @@ func removeLockFiles(dir string) ([]string, error) {
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// clearWindowsLock handles Chrome's Windows lock: a live browser holds "lockfile" open without
+// sharing it, so it cannot be removed. A lock that removes is stale; one that will not is held
+// (the owner is not named). Any other leftover lock files go with a stale lock.
+func clearWindowsLock(dir string) (LockResult, error) {
+	path := filepath.Join(dir, WindowsLockFileName)
+	fi, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		removed, rerr := removeLockFiles(dir)
+		return LockResult{Status: LockAbsent, Removed: removed}, rerr
+	case err != nil:
+		return LockResult{}, err
+	}
+	if fi.Mode().IsRegular() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// A sharing violation (or anything else that keeps it) means a browser has it open.
+			return LockResult{Status: LockHeld}, nil
+		}
+	}
+	removed, rerr := removeLockFiles(dir)
+	if !fi.Mode().IsRegular() {
+		if err := os.Remove(path); err != nil {
+			rerr = errors.Join(rerr, err)
+		}
+	}
+	return LockResult{Status: LockCleared, Removed: append([]string{WindowsLockFileName}, removed...)}, rerr
 }

@@ -147,9 +147,6 @@ type Call struct {
 	Owner string
 	// Progress reports progress on a long call. It may be nil.
 	Progress func(progress, total float64, message string)
-	// Elicit asks the human a question through the client, when the transport supports it.
-	// It may be nil; handlers must then fall back to the dashboard or CLI.
-	Elicit func(ctx context.Context, req ElicitRequest) (ElicitResult, error)
 }
 
 // Report calls c.Progress if it is set.
@@ -157,21 +154,4 @@ func (c *Call) Report(progress, total float64, message string) {
 	if c != nil && c.Progress != nil {
 		c.Progress(progress, total, message)
 	}
-}
-
-// ElicitRequest asks the human for confirmation or input through the agent's client.
-type ElicitRequest struct {
-	// Message is shown to the human.
-	Message string
-	// URL, when set, asks the client to open this page (URL-mode elicitation). Values entered on
-	// that page go to the service directly and never pass through the client.
-	URL string
-}
-
-// ElicitResult is the human's answer to an [ElicitRequest].
-type ElicitResult struct {
-	// Action is "accept", "decline" or "cancel".
-	Action string
-	// Content holds form values for form-mode requests.
-	Content map[string]any
 }

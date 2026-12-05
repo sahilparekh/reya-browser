@@ -15,10 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
@@ -443,7 +445,7 @@ func lockFile(path string) (*profile.FileLock, error) {
 
 // writeAtomic replaces path with b, mode 0600.
 func writeAtomic(path string, b []byte) error {
-	tf, err := os.CreateTemp(filepath.Dir(path), ".nodes-*")
+	tf, err := osperm.CreateTempPrivate(filepath.Dir(path), ".nodes-*")
 	if err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
@@ -454,10 +456,6 @@ func writeAtomic(path string, b []byte) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := tf.Chmod(0o600); err != nil {
-		_ = tf.Close()
-		return fmt.Errorf("cluster: %w", err)
-	}
 	if _, err := tf.Write(b); err != nil {
 		_ = tf.Close()
 		return fmt.Errorf("cluster: %w", err)
@@ -469,7 +467,7 @@ func writeAtomic(path string, b []byte) error {
 	if err := tf.Close(); err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := osperm.Replace(tmp, path); err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
 	ok = true
@@ -479,6 +477,18 @@ func writeAtomic(path string, b []byte) error {
 // readPrivate reads a file that must be a regular file of this user, closed to others, without
 // following a link, at most max bytes.
 func readPrivate(path string, max int64) ([]byte, error) {
+	var lfi fs.FileInfo
+	if runtime.GOOS == "windows" {
+		// No O_NOFOLLOW there: refuse a link before opening, and check after opening that the
+		// file opened is the one looked at.
+		var err error
+		if lfi, err = os.Lstat(path); err != nil {
+			return nil, err
+		}
+		if lfi.Mode()&fs.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is a symbolic link or not a regular file", path)
+		}
+	}
 	f, err := os.OpenFile(path, openFlags, 0)
 	if err != nil {
 		var pe *fs.PathError
@@ -495,8 +505,10 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	switch {
 	case !fi.Mode().IsRegular():
 		return nil, fmt.Errorf("%s is not a regular file", path)
-	case fi.Mode().Perm()&0o077 != 0:
-		return nil, fmt.Errorf("%s is open to other users (mode %#o); make it 0600", path, fi.Mode().Perm())
+	case lfi != nil && !os.SameFile(lfi, fi):
+		return nil, fmt.Errorf("%s changed while it was read; try again", path)
+	case osperm.TooOpenFile(f, fi, 0o077):
+		return nil, fmt.Errorf("%s is open to other users (%s); make it 0600", path, osperm.Describe(fi))
 	}
 	if err := checkOwner(fi, path); err != nil {
 		return nil, err
@@ -523,8 +535,8 @@ func checkPrivateDir(dir string) error {
 		return fmt.Errorf("cluster: %s is a symbolic link", dir)
 	case !fi.IsDir():
 		return fmt.Errorf("cluster: %s is not a directory", dir)
-	case fi.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("cluster: %s is open to other users (mode %#o); make it 0700", dir, fi.Mode().Perm())
+	case osperm.TooOpen(dir, fi, 0o077):
+		return fmt.Errorf("cluster: %s is open to other users (%s); make it 0700", dir, osperm.Describe(fi))
 	}
 	return checkOwner(fi, dir)
 }
@@ -559,7 +571,7 @@ func (s *Store) FrontID() (string, error) {
 		if _, err := rand.Read(raw[:]); err != nil {
 			return "", err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := osperm.CreatePrivate(path)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}

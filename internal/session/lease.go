@@ -177,9 +177,12 @@ func leasedError(label string, l *Lease, how string, idle time.Duration, url str
 		msg += ", at " + clip(url, 200)
 	}
 	msg += ")"
-	hint := fmt.Sprintf(`Create your own: session(action="create", profile=…) — or ask a human to run 'reya-browser session release %s --force'.`, label)
+	// A person ends another owner's live lease by force-closing the session with the operator
+	// token (DELETE /v1/sessions/{name}?force=true); there is no CLI command for it.
+	forceClose := "DELETE /v1/sessions/" + label + "?force=true"
+	hint := fmt.Sprintf(`Create your own: session(action="create", profile=…) — or ask a human to close it with the operator token (%s).`, forceClose)
 	if forceHint {
-		hint = fmt.Sprintf(`Only a human can take a live session from its owner: ask a human to run 'reya-browser session release %s --force'.`, label)
+		hint = fmt.Sprintf(`Only a human can take a live session from its owner: ask a human to close it with the operator token (%s).`, forceClose)
 	}
 	return action.New(CodeLeased, msg, hint)
 }

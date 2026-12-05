@@ -57,15 +57,16 @@ type Notice struct {
 
 // Snapshot is a page observation.
 type Snapshot struct {
-	// Kind is "full" or "diff".
+	// Kind is "interactive" or "full" from the snapshot tool, and "full" or "diff" in the
+	// observation after an action.
 	Kind      string `json:"kind"`
 	Refs      int    `json:"refs"`
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
 }
 
-// Artifact is a file produced by a call. Agents with file access read Path; others read URI as an
-// MCP resource.
+// Artifact is a file produced by a call, at Path on the service's machine. URI is reserved for an
+// MCP resource link; no call sets it yet.
 type Artifact struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id,omitempty"`

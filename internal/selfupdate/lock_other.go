@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package selfupdate
 
@@ -7,7 +7,7 @@ import (
 	"runtime"
 )
 
-// Lock is not supported here: self-update runs on macOS and Linux only.
+// Lock is not supported here: self-update runs on macOS, Linux and Windows only.
 func Lock(string) (func(), error) {
 	return nil, fmt.Errorf("self-update is not supported on %s", runtime.GOOS)
 }

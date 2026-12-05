@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/browserslot"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
 )
@@ -373,4 +375,74 @@ func TestHeadlessWithDOMRecording(t *testing.T) {
 		t.Errorf("run audit %+v", a)
 	}
 	t.Logf("pass %d, fail %d, known %d, n/a %d; %d calls", rep.Summary.Pass, rep.Summary.Fail, rep.Summary.Known, rep.Summary.NA, a.Calls)
+}
+
+// A headless screen that contradicts itself, as the earlier Mac personas
+// did: a 16-inch MacBook Pro's 1728x1117 at 30 bits (CSS still says 8 bits
+// and sRGB) with a near-maximized window that reaches past the screen from
+// Chrome's default place. The identity hook is off so nothing corrects the
+// screen. The consistency check must fail (the window, not only the colour
+// known in headless); on a Mac whose GPU is a base Apple chip, the hardware
+// check too.
+func TestHeadlessInconsistentScreen(t *testing.T) {
+	old := stealth.Screen{Width: 1728, Height: 1117, AvailWidth: 1728, AvailHeight: 1079, AvailTop: 38, DPR: 2, ColorDepth: 30}
+	h, ctx := startHarnessWith(t, true, func(o *Options) {
+		o.WindowOpens = -1
+		o.launchHook = func(lo *launcher.Options) {
+			for i, a := range lo.EngineArgs {
+				if strings.HasPrefix(a, "--screen-info=") {
+					lo.EngineArgs[i] = "--screen-info={3456x2234 devicePixelRatio=2 colorDepth=30 workAreaTop=76}"
+				}
+			}
+			lo.Window = browser.Size{Width: old.AvailWidth, Height: old.AvailHeight}
+		}
+	})
+	h.identityOff.Store(true)
+	defer h.identityOff.Store(false)
+	rep, err := h.run(ctx, probeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := rep.Check("environment.screen-consistency")
+	t.Logf("%s: %s (%s)", c.Status, c.Note, c.Evidence)
+	// The window is the failure; the colour mismatch is a known tell of headless, kept in the
+	// evidence.
+	if c.Status != Fail || !strings.Contains(c.Evidence, "known in headless: screen.colorDepth 30 but CSS says 8 bits") ||
+		!strings.Contains(c.Note, "reaches outside the available area") || strings.Contains(c.Note, "colorDepth") {
+		t.Errorf("environment.screen-consistency %s: %s", c.Status, c.Note)
+	}
+	hw, _ := rep.Check("environment.screen-hardware")
+	t.Logf("%s: %s (%s)", hw.Status, hw.Note, hw.Evidence)
+	switch {
+	case runtime.GOOS != "darwin":
+		if hw.Status != NA {
+			t.Errorf("environment.screen-hardware %s off macOS", hw.Status)
+		}
+	case hw.Status != Fail && strings.Contains(hw.Evidence, "Apple M") && !strings.Contains(hw.Evidence, " Pro") && !strings.Contains(hw.Evidence, " Max"):
+		t.Errorf("environment.screen-hardware %s: a 1728x1117 screen on a base Apple chip", hw.Status)
+	}
+}
+
+// A headless browser on an invented screen (no readable display: every
+// Linux and Windows run, a Mac without a window server session): the page,
+// its frames and its popups see one screen and one window on it, with no
+// colour mismatch either, since invented screens are 24-bit like headless
+// Chrome's CSS.
+func TestHeadlessPersonaScreen(t *testing.T) {
+	p, err := stealth.Derive(stealth.DetectHost(), stealth.DeriveOptions{Seed: defaultSeed + 1, Geo: testGeo, Pinned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ctx := startHarnessWith(t, true, func(o *Options) { o.Persona = p; o.WindowOpens = -1 })
+	rep, err := h.run(ctx, probeOptions{popups: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"environment.screen-consistency", "environment.screen-hardware"} {
+		c, _ := rep.Check(id)
+		t.Logf("%s %s: %s %s", id, c.Status, c.Evidence, c.Note)
+		if c.Status != Pass && !(c.Status == NA && runtime.GOOS != "darwin" && id == "environment.screen-hardware") {
+			t.Errorf("%s is %s: %s", id, c.Status, c.Note)
+		}
+	}
 }

@@ -61,7 +61,7 @@ func ElementNotFound(target string, candidates []string) *Error {
 // AmbiguousTarget reports a selector that matches several elements.
 func AmbiguousTarget(target string, n int, refs []string) *Error {
 	return New(CodeAmbiguousTarget, fmt.Sprintf("%s matches %d elements", target, n),
-		fmt.Sprintf("Use one of %s, or pass nth.", strings.Join(refs, ", ")))
+		fmt.Sprintf("Use one of %s.", strings.Join(refs, ", ")))
 }
 
 // StaleRemoved reports a ref whose element was removed from the page.

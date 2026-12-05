@@ -121,6 +121,7 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 			return nil, err
 		}
 		id.screen = headlessScreen(p.Screen)
+		id.p.Window = headlessWindow(p.Window, id.screen)
 	}
 	if p.Locale != "" && (rt.Attached || (rt.Headless && rt.Host.OS == OSMacOS)) {
 		// Chrome on macOS takes its locale only from the system language
@@ -137,7 +138,8 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 	return id, nil
 }
 
-// Persona returns a copy of the persona being applied.
+// Persona returns a copy of the persona being applied. In headless mode its
+// window is the one the browser shows (see headlessWindow).
 func (id *Identity) Persona() Persona { return id.p }
 
 // UserAgent returns the user agent given to a headless browser; ok is false
@@ -219,11 +221,16 @@ type Launch struct {
 //   - interface and Intl locale: --lang plus LANG/LANGUAGE on Linux and
 //     Windows; on headful macOS the per-process system language list
 //     (-AppleLanguages); on headless macOS see NewIdentity;
-//   - window: size and position from the persona;
+//   - window: size and position from the persona; a headless window gets
+//     no position (one given a position stops acknowledging mouse moves
+//     after a few) and stays at Chrome's default place, which the persona's
+//     window was fitted to (headlessWindow);
 //   - headless only: the user agent without the headless marker
 //     (--user-agent, which also covers service workers and requests no
 //     session sees), and the persona's screen (--screen-info, in device
-//     pixels; see HeadlessScreen for screens with a fractional ratio).
+//     pixels; see HeadlessScreen for screens with a fractional ratio and
+//     the colour depth). The screen is the real display's when one could be
+//     read (HostScreen), else the persona's own.
 //
 // The request for a service worker's main script carries the user agent but
 // no Sec-CH-UA headers; Chrome sends none there even with no override at all.
@@ -266,9 +273,7 @@ func (id *Identity) Launch() Launch {
 			l.Args = append(l.Args, "--user-agent="+id.ua.String)
 		}
 		id.uaMu.Unlock()
-		l.Args = append(l.Args,
-			"--screen-info="+screenInfoSwitch(id.screen),
-			fmt.Sprintf("--window-position=%d,%d", p.Window.X, p.Window.Y))
+		l.Args = append(l.Args, "--screen-info="+screenInfoSwitch(id.screen))
 		l.Position = nil
 	}
 	return l
@@ -279,6 +284,13 @@ func (id *Identity) Launch() Launch {
 // --screen-info switch ignores a fractional one and Emulation.updateScreen
 // refuses it. A screen observed on a display scaled to 125% or 150% keeps
 // its CSS size and gets the nearest whole ratio (at least 1).
+//
+// The colour depth is kept, although headless Chrome tells CSS it has 8 bits
+// per colour and an sRGB gamut whatever its screen says: a real display's
+// 30-bit depth then disagrees with (color: 8) in the same page, a tell of
+// headless mode that cannot be removed, but the depth is the one this
+// machine's own browser shows, and measured on public detection pages a
+// real display with its real depth looked least tampered with.
 func (id *Identity) HeadlessScreen() Screen { return id.screen }
 
 func headlessScreen(s Screen) Screen {

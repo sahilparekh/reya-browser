@@ -1,7 +1,7 @@
 // Package service runs the background service under the user's own service manager: a launchd
-// LaunchAgent on macOS, a systemd user unit on Linux. Plist and Unit are pure functions of a
-// Spec; Manager installs, removes and inspects the job through a Runner, so tests never call
-// launchctl or systemctl.
+// LaunchAgent on macOS, a systemd user unit on Linux, a per-user Scheduled Task at logon on
+// Windows. Plist, Unit and TaskXML are pure functions of a Spec; Manager installs, removes and
+// inspects the job through a Runner, so tests never call launchctl, systemctl or schtasks.
 package service
 
 import (

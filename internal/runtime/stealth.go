@@ -158,11 +158,21 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 		located = s.proxyGeo(ctx, rt, p)
 	}
 	now := time.Now()
+	// The real display, when it can be read before launch, is the persona's screen: a visible
+	// browser shows it whatever the persona says (and its window is then chosen inside it, so
+	// the window the persona describes is the one the browser opens), and a headless one shows
+	// it rather than an invented screen that the rest of the machine a page sees (GPU, CPU,
+	// fonts) would have to match.
+	var realScreen *stealth.Screen
+	if sc, ok := stealth.HostScreen(ctx); ok {
+		realScreen = &sc
+	}
 	var persona *stealth.Persona
 	dir := ""
 	if p.Binding != nil {
 		dir = p.Binding.Dir()
-		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil}
+		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil,
+			Screen: realScreen}
 		var created bool
 		if persona, created, err = stealth.LoadOrDerive(dir, host, o); err != nil {
 			return personaError(err, "the profile's persona could not be loaded")
@@ -209,6 +219,12 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 			}
 			persona.Host.ChromeMajor, persona.UpdatedAt, changed = major, now.UTC().Truncate(time.Second), true
 		}
+		if realScreen != nil && !created && !sameScreen(persona.Screen, *realScreen) {
+			if err := persona.SetObservedScreen(*realScreen, now); err != nil {
+				return personaError(err, "the display could not be recorded in the profile's persona")
+			}
+			changed = true
+		}
 		if changed {
 			if err := stealth.SavePersona(dir, persona); err != nil {
 				return personaError(err, "the profile's persona could not be saved")
@@ -216,7 +232,8 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 		}
 	} else {
 		// A throwaway session gets a persona of its own, never stored.
-		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil}
+		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil,
+			Screen: realScreen}
 		if persona, err = stealth.Derive(host, o); err != nil {
 			return personaError(err, "no persona could be made for the session")
 		}
@@ -241,6 +258,12 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 	rt.x.observeScreen = !lo.Headless && dir != "" && !persona.Screen.Observed
 	rt.x.mu.Unlock()
 	return nil
+}
+
+// sameScreen reports whether a stored screen is the display read now.
+func sameScreen(a, b stealth.Screen) bool {
+	a.Observed, b.Observed = true, true
+	return a == b
 }
 
 // applyIdentity puts a persona's launch settings into a launch (its environment and switches,
@@ -631,8 +654,11 @@ func (s *Service) describe(ss *session.Session, i *session.Info) {
 	i.Proxy = rt.x.proxyURL
 	i.ScriptedSites = rt.ScriptedSites()
 	if id, pe := rt.x.identity, rt.x.persona; id != nil && pe != nil {
+		// The identity's window is the one the browser shows (a headless one is fitted to
+		// Chrome's default place).
+		w := id.Persona().Window
 		ii := &session.IdentityInfo{Locale: pe.Locale, Timezone: pe.Timezone,
-			Window: fmt.Sprintf("%dx%d", pe.Window.Width, pe.Window.Height)}
+			Window: fmt.Sprintf("%dx%d", w.Width, w.Height)}
 		if ua, ok := id.UserAgent(); ok {
 			ii.UserAgent = ua.String
 		}

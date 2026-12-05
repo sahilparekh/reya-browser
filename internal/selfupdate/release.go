@@ -206,9 +206,10 @@ func (c *Client) latestBeta(ctx context.Context) (Version, error) {
 	return best, nil
 }
 
-// ArchiveName is the release archive of a version for a platform.
+// ArchiveName is the release archive of a version for a platform: a .zip for Windows, a
+// .tar.gz elsewhere.
 func ArchiveName(v Version, goos, goarch string) string {
-	return "reya-browser_" + v.String() + "_" + goos + "_" + goarch + ".tar.gz"
+	return "reya-browser_" + v.String() + "_" + goos + "_" + goarch + archiveExt(goos)
 }
 
 // Download fetches the archive of version v for this platform and checksums.txt into dir, and
@@ -243,7 +244,7 @@ func (c *Client) download(ctx context.Context, v Version, goos, goarch, dir stri
 	if res.ContentLength > limit {
 		return "", fmt.Errorf("download %s: %d bytes is more than the %d allowed", name, res.ContentLength, limit)
 	}
-	f, err := os.CreateTemp(dir, "archive-*.tar.gz")
+	f, err := os.CreateTemp(dir, "archive-*"+archiveExt(goos))
 	if err != nil {
 		return "", err
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/selfupdate"
 	"github.com/sahilparekh/reya-browser/internal/service"
 )
 
@@ -32,6 +33,13 @@ type serviceEnv struct {
 	Running   func(config.Dirs) bool
 	Environ   func() []string
 	LingerDir string
+	// UserID is, on Windows, who the Scheduled Task runs as (the user's SID).
+	UserID string
+	// Persistent looks a variable up in the user's and the machine's stored environment
+	// (Windows), which a Scheduled Task starts with.
+	Persistent func(name string) (string, bool)
+	// CheckBinary refuses a binary another account could replace (nil: no check, in tests).
+	CheckBinary func(exe string) error
 }
 
 func defaultServiceEnv() serviceEnv {
@@ -42,7 +50,11 @@ func defaultServiceEnv() serviceEnv {
 	if user == "" {
 		user = os.Getenv("LOGNAME")
 	}
+	if user == "" && runtime.GOOS == "windows" {
+		user = os.Getenv("USERNAME")
+	}
 	return serviceEnv{GOOS: runtime.GOOS, EUID: os.Geteuid(), User: user, Home: home, Exe: exe,
+		UserID: currentUserID(), Persistent: persistentEnv, CheckBinary: selfupdate.CheckBinaryLocation,
 		Getenv: os.Getenv, Environ: os.Environ, Run: service.ExecRunner{}, Dirs: config.ResolveDirs,
 		Running: func(d config.Dirs) bool {
 			_, held := lockHolder(filepath.Join(d.Run, "daemon.lock"))
@@ -94,7 +106,8 @@ const serviceUsage = `Usage: reya-browser service install [--allow-root] | unins
 
 Run the background service under your own service manager, so it starts at login and restarts
 if it fails: a LaunchAgent (~/Library/LaunchAgents/` + service.Label + `.plist) on macOS, a
-systemd user unit (~/.config/systemd/user/` + service.UnitName + `) on Linux. It runs
+systemd user unit (~/.config/systemd/user/` + service.UnitName + `) on Linux, a Scheduled Task
+that runs at your logon (ReyaBrowser-<hash of your SID>, in your own session) on Windows. It runs
 ` + "`reya-browser daemon`" + ` from this binary's path, logging to the log directory
 (` + "`reya-browser paths`" + `). The job file holds no token or secret.
 
@@ -133,7 +146,7 @@ func runService(args []string, env serviceEnv, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "reya-browser service %s: %v\n", args[0], err)
 		return ctlExitFailed
 	}
-	if env.GOOS != "darwin" && env.GOOS != "linux" {
+	if env.GOOS != "darwin" && env.GOOS != "linux" && env.GOOS != "windows" {
 		return fail(fmt.Errorf("not supported on %s", env.GOOS))
 	}
 	dirs, err := env.Dirs()
@@ -144,6 +157,14 @@ func runService(args []string, env serviceEnv, stdout, stderr io.Writer) int {
 		return fail(errors.New("cannot tell the user name or home directory (USER, HOME)"))
 	}
 	m, spec := serviceManager(env, dirs)
+	if env.GOOS == "windows" {
+		if err := taskEnv(env, &spec); err != nil {
+			if args[0] == "install" {
+				return fail(err)
+			}
+			spec.Env = nil // status compares with the task install would write once it is stored
+		}
+	}
 
 	switch args[0] {
 	case "install":
@@ -153,6 +174,11 @@ func runService(args []string, env serviceEnv, stdout, stderr io.Writer) int {
 				"so run it as one (pass --allow-root to install anyway, without the sandbox)"))
 		case !filepath.IsAbs(env.Exe):
 			return fail(fmt.Errorf("cannot tell where this binary is (%q)", env.Exe))
+		}
+		if env.CheckBinary != nil {
+			if err := env.CheckBinary(env.Exe); err != nil {
+				return fail(err)
+			}
 		}
 		if w := binaryWarning(env.Exe, os.TempDir()); w != "" {
 			fmt.Fprintf(stderr, "reya-browser service install: warning: the job will run %s, but %s\n", env.Exe, w)
@@ -217,7 +243,37 @@ func serviceManager(env serviceEnv, dirs config.Dirs) (service.Manager, service.
 		}
 		m.Dir = filepath.Join(cfg, "systemd", "user")
 	}
+	if env.GOOS == "windows" {
+		m.Dir, m.UserID = dirs.Data, env.UserID
+	}
 	return m, service.Spec{Exe: env.Exe, Logs: dirs.Logs, Env: service.SpecEnv(env.Getenv)}
+}
+
+// taskEnv checks, on Windows, that the directory variables of this shell are what the
+// Scheduled Task will start with: a task cannot carry variables, it gets the user's stored
+// environment. Those that match are left out of the job; one that does not refuses the install
+// with how to store it. XDG variables do not move directories on Windows and are left out.
+func taskEnv(env serviceEnv, spec *service.Spec) error {
+	var keep, differ []string
+	for _, kv := range spec.Env {
+		name, val, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "XDG_") {
+			continue
+		}
+		if env.Persistent != nil {
+			if stored, ok := env.Persistent(name); ok && filepath.Clean(stored) == val {
+				continue
+			}
+		}
+		keep = append(keep, kv)
+		differ = append(differ, name)
+	}
+	spec.Env = keep
+	if len(differ) > 0 {
+		return fmt.Errorf("%s is set in this shell but not stored for your account, and the Scheduled Task starts "+
+			"with your stored environment; store it (setx %s \"<value>\"), open a new terminal and install again", strings.Join(differ, ", "), differ[0])
+	}
+	return nil
 }
 
 func printServiceState(w io.Writer, goos string, st service.State, user string) {
@@ -238,7 +294,7 @@ func printServiceState(w io.Writer, goos string, st service.State, user string) 
 	if !st.Current {
 		fmt.Fprintln(w, "  differs from what this binary would write: run `reya-browser service install` to update it")
 	}
-	loaded := map[string]string{"darwin": "loaded", "linux": "enabled"}[goos]
+	loaded := map[string]string{"darwin": "loaded", "linux": "enabled", "windows": "registered"}[goos]
 	fmt.Fprintf(w, "%-15s %t\nrunning         %t\n", loaded, st.Loaded, st.Running)
 	if st.Detail != "" {
 		fmt.Fprintln(w, "manager         "+st.Detail)

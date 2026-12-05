@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestCreateValidatesAndRefusesDuplicates(t *testing.T) {
@@ -38,9 +40,8 @@ func TestCreateValidatesAndRefusesDuplicates(t *testing.T) {
 	for path, mode := range map[string]os.FileMode{
 		dir: 0o700, filepath.Join(dir, UserDataDir): 0o700, filepath.Join(dir, MetaFile): 0o600,
 	} {
-		fi, err := os.Stat(path)
-		if err != nil || fi.Mode().Perm() != mode {
-			t.Errorf("%s: %v, mode %v; want %v", path, err, fi.Mode().Perm(), mode)
+		if m := permtest.Perm(t, path); m != mode {
+			t.Errorf("%s: mode %v; want %v", path, m, mode)
 		}
 	}
 }
@@ -80,9 +81,7 @@ func TestListAndGet(t *testing.T) {
 	// Things that are not profiles are left out: dot directories, invalid names, files,
 	// symlinks and unfinished clones.
 	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(s.Root(), "linked")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(s.Root(), "linked"))
 	for _, d := range []string{".hidden", "Bad.Name"} {
 		if err := os.Mkdir(filepath.Join(s.Root(), d), 0o700); err != nil {
 			t.Fatal(err)
@@ -230,9 +229,7 @@ func TestSymlinksAreRefused(t *testing.T) {
 	writeFile(t, filepath.Join(outside, "keep"), "precious")
 
 	// A profile directory that is a symlink.
-	if err := os.Symlink(outside, filepath.Join(s.Root(), "linked")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(s.Root(), "linked"))
 	_, err := s.Acquire("linked", "s_aaaaaa")
 	wantCode(t, err, CodePathRefused)
 	_, err = s.Delete("linked", DeleteOptions{Confirm: true})
@@ -246,9 +243,7 @@ func TestSymlinksAreRefused(t *testing.T) {
 	if err := os.Remove(ud); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, ud); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, ud)
 	_, err = s.Acquire("work", "s_aaaaaa")
 	wantCode(t, err, CodePathRefused)
 
@@ -256,17 +251,13 @@ func TestSymlinksAreRefused(t *testing.T) {
 	mustCreate(t, s, "meta")
 	mf := filepath.Join(s.Root(), "meta", MetaFile)
 	_ = os.Remove(mf)
-	if err := os.Symlink(filepath.Join(outside, "keep"), mf); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, filepath.Join(outside, "keep"), mf)
 	_, err = s.Get("meta")
 	wantCode(t, err, CodeMetadataInvalid)
 
 	// A lock file that is a symlink.
 	mustCreate(t, s, "locky")
-	if err := os.Symlink(filepath.Join(outside, "keep"), filepath.Join(s.Root(), "locky", LockFile)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, filepath.Join(outside, "keep"), filepath.Join(s.Root(), "locky", LockFile))
 	_, err = s.Acquire("locky", "s_aaaaaa")
 	wantCode(t, err, CodeIO)
 
@@ -276,9 +267,7 @@ func TestSymlinksAreRefused(t *testing.T) {
 
 	// The root itself may not be a symlink.
 	link := filepath.Join(t.TempDir(), "rootlink")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, link)
 	_, err = Open(Options{Root: link})
 	wantCode(t, err, CodePathRefused)
 }
@@ -304,9 +293,7 @@ func TestRemoveOwnedDirGuards(t *testing.T) {
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "keep"), "x")
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, link)
 	for _, bad := range []string{root, deep, link, outside, "/", filepath.Join(root, "..")} {
 		if err := RemoveOwnedDir(bad, root); err == nil {
 			t.Errorf("RemoveOwnedDir(%q) succeeded", bad)

@@ -205,7 +205,7 @@ func TestUsageAndExitCodes(t *testing.T) {
 	}
 	codes := map[action.Code]int{
 		tools.CodeInvalidParams: 2, tools.CodeServiceUnavailable: 3, "WAIT_TIMEOUT": 4, tools.CodeTimeout: 4,
-		"HUMAN_IN_CONTROL": 5, tools.CodeCancelled: 130, "ELEMENT_NOT_FOUND": 1,
+		"SESSION_PAUSED": 5, "HUMAN_IN_CONTROL": 1, tools.CodeCancelled: 130, "ELEMENT_NOT_FOUND": 1,
 	}
 	for code, want := range codes {
 		if got := ExitCode(&tools.Result{Error: action.New(code, "x", "")}); got != want {

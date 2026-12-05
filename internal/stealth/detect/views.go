@@ -52,6 +52,8 @@ type identityView struct {
 	HighError           string            `json:"highError"`
 	Headers             map[string]string `json:"headers"`
 	FetchError          string            `json:"fetchError"`
+	// Geo is the screen and window (pages, frames and popups; not workers).
+	Geo *geometry `json:"geo"`
 	// Frames only.
 	Nav     map[string]string `json:"nav"`
 	Markers *markers          `json:"markers"`

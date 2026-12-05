@@ -10,13 +10,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // daemonChildEnv makes the test binary act as reya-browser, so `start` can spawn it as the
@@ -34,12 +35,16 @@ func TestMain(m *testing.M) {
 // length limit) with a free TCP port, and returns its config and directories.
 func daemonHome(t *testing.T) (string, config.Config, config.Dirs) {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "rbd")
+	root := "/tmp"
+	if goruntime.GOOS == "windows" {
+		root = "" // the temp folder: socket paths there stay within Windows' 108 bytes
+	}
+	home, err := os.MkdirTemp(root, "rbd")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	if err := os.Chmod(home, 0o700); err != nil {
+	if err := permtest.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("REYA_BROWSER_HOME", home)
@@ -390,13 +395,13 @@ func TestDaemonProcessKilledThenRecovered(t *testing.T) {
 	killLeft := func(pid int) {
 		t.Cleanup(func() {
 			if holder, _ := lockHolder(paths.Lock); holder == pid {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = killPID(pid)
 			}
 		})
 	}
 	st := start()
 	killLeft(st.PID)
-	if err := syscall.Kill(st.PID, syscall.SIGKILL); err != nil {
+	if err := killPID(st.PID); err != nil {
 		t.Fatal(err)
 	}
 	c := newController(cfg, dirs)
@@ -543,13 +548,11 @@ func TestOpenLogFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if m := mode(t, path); m.Perm() != 0o600 {
+	if m := mode(t, path); permtest.Perm(t, path) != 0o600 {
 		t.Errorf("an existing log keeps mode %v", m)
 	}
 	link := filepath.Join(dir, "link.log")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, path, link)
 	if f, err := openLogFile(link); err == nil {
 		f.Close()
 		t.Error("a symlinked log file was opened")
@@ -573,4 +576,13 @@ func TestScrubSecretEnv(t *testing.T) {
 			t.Errorf("%s present: %v, want %v", name, ok, want)
 		}
 	}
+}
+
+// killPID kills pid outright (SIGKILL on Unix, TerminateProcess on Windows).
+func killPID(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
 }

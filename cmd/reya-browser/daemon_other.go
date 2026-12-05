@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package main
 
@@ -9,7 +9,7 @@ import (
 
 func detach(*exec.Cmd) {}
 
-func signalProcess(int, bool) error {
+func signalProcess(int, uint64, bool) error {
 	return errors.New("signalling the daemon is not supported on this system")
 }
 

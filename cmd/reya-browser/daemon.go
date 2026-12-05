@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/httpapi"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
@@ -249,7 +251,13 @@ func scrubSecretEnv() {
 // regular file, and makes a file that already existed private: the log names sessions, pages
 // and profiles.
 func openLogFile(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|oNoFollow, 0o600)
+	if goruntime.GOOS == "windows" {
+		// No O_NOFOLLOW there: refuse a link before opening.
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing %s: it is a symlink", path)
+		}
+	}
+	f, err := osperm.OpenAppendPrivate(path) // created private; a final link is refused (ELOOP)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
 			return nil, fmt.Errorf("refusing %s: it is a symlink", path)
@@ -260,8 +268,8 @@ func openLogFile(path string) (*os.File, error) {
 	if err == nil && !fi.Mode().IsRegular() {
 		err = fmt.Errorf("refusing %s: it is not a regular file", path)
 	}
-	if err == nil && fi.Mode().Perm() != 0o600 {
-		err = f.Chmod(0o600)
+	if err == nil && osperm.NeedsRestrict(path, fi, 0o600) {
+		err = osperm.RestrictFile(f, 0o600)
 	}
 	if err != nil {
 		f.Close()

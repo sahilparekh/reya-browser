@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // Default grace periods for KillByUserDataDir.
@@ -401,7 +402,7 @@ func (k *killer) send(t *target, sig syscall.Signal, as EndedBy) {
 		t.note = "pid reused by another process; not signalled"
 		return
 	}
-	switch err := k.sys.signal(pid, sig); {
+	switch err := k.sys.signal(pid, t.snap.Start, sig); {
 	case err == nil:
 		t.sent = as
 	case IsNotFound(err):
@@ -422,7 +423,7 @@ func underRoots(dir string, roots []string) bool {
 		for _, rs := range spellings(r) {
 			for _, d := range dirs {
 				rel, err := filepath.Rel(rs, d)
-				if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") {
+				if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 					return true
 				}
 			}
@@ -431,8 +432,13 @@ func underRoots(dir string, roots []string) bool {
 	return false
 }
 
+// spellings returns p cleaned and, unless Windows would send it to a share or device (p may come
+// from another process's command line), resolved.
 func spellings(p string) []string {
 	out := []string{filepath.Clean(p)}
+	if winpath.Guard(p) != nil {
+		return out
+	}
 	if real, err := filepath.EvalSymlinks(p); err == nil && real != out[0] {
 		out = append(out, real)
 	}

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // On-disk names inside the vault directory.
@@ -230,7 +232,7 @@ func encodeVaultFile(f *vaultFile) ([]byte, error) {
 // skipped (cosmetic files such as usage.json): the rename still keeps it whole.
 func writeFileAtomic(path string, data []byte, durable bool) (err error) {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, tempPattern) // created 0600
+	f, err := osperm.CreateTempPrivate(dir, tempPattern)
 	if err != nil {
 		return err
 	}
@@ -241,9 +243,6 @@ func writeFileAtomic(path string, data []byte, durable bool) (err error) {
 			os.Remove(tmp)
 		}
 	}()
-	if err = f.Chmod(0o600); err != nil {
-		return err
-	}
 	if _, err = f.Write(data); err != nil {
 		return err
 	}
@@ -255,7 +254,7 @@ func writeFileAtomic(path string, data []byte, durable bool) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(tmp, path); err != nil {
+	if err = osperm.Replace(tmp, path); err != nil {
 		return err
 	}
 	if !durable {
@@ -265,6 +264,9 @@ func writeFileAtomic(path string, data []byte, durable bool) (err error) {
 }
 
 func syncDir(dir string) error {
+	if handled, err := syncDirOS(dir); handled {
+		return err
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -324,7 +326,7 @@ func openPrivateFile(path string, flag int, log *slog.Logger) (*os.File, error) 
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return nil, newErr(CodePermissions, fmt.Sprintf("%s is not a regular file", filepath.Base(path)))
 	}
-	f, err := os.OpenFile(path, flag|oNoFollow, 0o600)
+	f, err := osperm.OpenFilePrivate(path, flag) // never follows a final link; created private
 	if err != nil {
 		if isSymlinkLoop(err) {
 			return nil, newErr(CodePermissions, fmt.Sprintf("%s is a symbolic link", filepath.Base(path)))
@@ -339,6 +341,13 @@ func openPrivateFile(path string, flag int, log *slog.Logger) (*os.File, error) 
 	if !fi.Mode().IsRegular() {
 		f.Close()
 		return nil, newErr(CodePermissions, fmt.Sprintf("%s is not a regular file", filepath.Base(path)))
+	}
+	if handled, err := privateOS(path, f, fi, log); handled {
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		return f, nil
 	}
 	uid, ok := fileOwner(fi)
 	if !ok {
@@ -386,6 +395,9 @@ func readPrivateFile(path string, limit int64, log *slog.Logger) ([]byte, os.Fil
 }
 
 func checkPrivate(path string, fi os.FileInfo, want os.FileMode, log *slog.Logger) error {
+	if handled, err := privateOS(path, nil, fi, log); handled {
+		return err
+	}
 	uid, ok := fileOwner(fi)
 	if !ok {
 		return newErr(CodePermissions, "cannot determine the owner of vault files on this system")

@@ -154,6 +154,7 @@ func writeScript(t *testing.T, path, body string) string {
 // TestReviewProbeTimeout: a binary that never answers --version is killed after ProbeTimeout
 // and reported unusable; discovery does not hang.
 func TestReviewProbeTimeout(t *testing.T) {
+	skipVersionProbeOnWindows(t, "it runs a shell script as the browser")
 	if testing.Short() {
 		t.Skip("takes ProbeTimeout")
 	}
@@ -171,6 +172,7 @@ func TestReviewProbeTimeout(t *testing.T) {
 // TestReviewProbeCacheInvalidation: rewriting the binary (new size) invalidates the cached
 // version, and a failed probe is not cached.
 func TestReviewProbeCacheInvalidation(t *testing.T) {
+	skipVersionProbeOnWindows(t, "it runs a shell script as the browser")
 	ctx := context.Background()
 	bin := filepath.Join(t.TempDir(), "chrome")
 	writeScript(t, bin, "echo 'Google Chrome 140.0.1.2'")
@@ -221,6 +223,7 @@ func TestReviewNonExecutablesNeverRun(t *testing.T) {
 // but limitedBuffer embeds bytes.Buffer, whose promoted ReadFrom is what os/exec's io.Copy uses,
 // so the limiting Write is bypassed and the whole output is buffered.
 func TestReviewOutputLimit(t *testing.T) {
+	skipVersionProbeOnWindows(t, "it runs a shell script as the browser")
 	bin := writeScript(t, filepath.Join(t.TempDir(), "chrome"),
 		"echo 'Google Chrome 140.0.0.1'; head -c 1000000 /dev/zero | tr '\\0' 'x'")
 	out, err := probeVersion(context.Background(), bin)

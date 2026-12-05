@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
@@ -29,6 +30,7 @@ func findPID(t *testing.T, rep Report, pid int) KilledProcess {
 // TestKillProfileAndChild: a fake browser with a child process is killed with its
 // child, the report says confirmed_gone, and the stale lock is cleared afterwards.
 func TestKillProfileAndChild(t *testing.T) {
+	unixLocks(t)
 	root := t.TempDir()
 	dir := profileDir(t, root, "work")
 	fc := fakechrome.Start(t, fakechrome.Options{UserDataDir: dir, Children: 1})
@@ -39,12 +41,8 @@ func TestKillProfileAndChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(host+"-"+strconv.Itoa(fc.PID), filepath.Join(dir, LockFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/nonexistent/socket", filepath.Join(dir, SocketFileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, host+"-"+strconv.Itoa(fc.PID), filepath.Join(dir, LockFileName))
+	permtest.Symlink(t, "/nonexistent/socket", filepath.Join(dir, SocketFileName))
 
 	rep, err := KillByUserDataDir(context.Background(), dir, KillOptions{Roots: []string{root}, ClearLocks: true})
 	if err != nil {
@@ -81,6 +79,7 @@ func TestKillProfileAndChild(t *testing.T) {
 
 // TestKillEscalatesToSIGKILL: a fake that ignores SIGTERM ends by SIGKILL.
 func TestKillEscalatesToSIGKILL(t *testing.T) {
+	noSignals(t)
 	root := t.TempDir()
 	dir := profileDir(t, root, "stubborn")
 	fc := fakechrome.Start(t, fakechrome.Options{UserDataDir: dir, IgnoreTERM: true, Children: 1, ChildIgnoreTERM: true})
@@ -113,9 +112,7 @@ func TestKillLeavesPrefixNeighbor(t *testing.T) {
 	work := profileDir(t, root, "work")
 	work2 := profileDir(t, root, "work2")
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(work, alias); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, work, alias)
 	real, err := filepath.EvalSymlinks(work)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +175,7 @@ func (s *reuseSys) info(pid int) (Process, error) {
 	return p, err
 }
 
-func (s *reuseSys) signal(pid int, sig syscall.Signal) error {
+func (s *reuseSys) signal(pid int, start uint64, sig syscall.Signal) error {
 	s.mu.Lock()
 	if s.signals == nil {
 		s.signals = map[int][]syscall.Signal{}
@@ -188,7 +185,7 @@ func (s *reuseSys) signal(pid int, sig syscall.Signal) error {
 	if pid == s.pid {
 		return nil // never deliver to the "reused" pid
 	}
-	return s.osSys.signal(pid, sig)
+	return s.osSys.signal(pid, start, sig)
 }
 
 // TestKillSkipsReusedPID: when a pid's identity changes between listing and

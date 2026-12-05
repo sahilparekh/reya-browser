@@ -142,8 +142,13 @@ func runDoctorStealth(env doctorEnv, headed, recordDOM bool, timeout time.Durati
 	}
 	defer os.RemoveAll(root)
 
-	// A persona of its own, never stored, as a session without a profile gets.
-	persona, err := stealth.Derive(stealth.DetectHost(), stealth.DeriveOptions{Engine: bin.Engine, ChromeMajor: bin.Major})
+	// A persona of its own, never stored, as a session without a profile gets: on the real
+	// display when it can be read, as a session's is.
+	do := stealth.DeriveOptions{Engine: bin.Engine, ChromeMajor: bin.Major}
+	if sc, ok := stealth.HostScreen(ctx); ok {
+		do.Screen = &sc
+	}
+	persona, err := stealth.Derive(stealth.DetectHost(), do)
 	if err != nil {
 		return fail("no persona can be made for this browser: " + err.Error())
 	}

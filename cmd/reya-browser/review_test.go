@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func reviewVaultEnv(t *testing.T, stdin string) vaultEnv {
@@ -29,30 +29,6 @@ func TestReviewStrayValueArgumentIsEchoed(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errb.String(), v) {
 		t.Errorf("the value was printed back: %s", errb.String())
-	}
-}
-
-// A secrets file that is a FIFO passes the permission check and then blocks the server's start-up
-// forever in open().
-func TestReviewSecretsFileFIFOBlocks(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "fifo")
-	if err := syscall.Mkfifo(p, 0o600); err != nil {
-		t.Skip(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := readHostSecrets(p, -1); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("a FIFO was accepted")
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("readHostSecrets blocks on a FIFO")
-		// release the blocked open so the goroutine ends
-		if f, err := os.OpenFile(p, os.O_WRONLY, 0); err == nil {
-			f.Close()
-		}
-		<-done
 	}
 }
 
@@ -161,7 +137,7 @@ func TestReviewSecretsFileChecks(t *testing.T) {
 		if err := os.WriteFile(p, []byte(`{"s":[]}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(p, mode); err != nil {
+		if err := permtest.Chmod(p, mode); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -179,9 +155,7 @@ func TestReviewSecretsFileChecks(t *testing.T) {
 	// A symlink to a loose file is judged by its target.
 	loose := write("loose", 0o644)
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(loose, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, loose, link)
 	if _, err := readHostSecrets(link, -1); err == nil {
 		t.Error("symlink to a 0644 file accepted")
 	}
@@ -199,7 +173,7 @@ func TestReviewMCPFlagFailuresKeepStdoutClean(t *testing.T) {
 	t.Setenv("REYA_BROWSER_HOME", t.TempDir())
 	loose := filepath.Join(t.TempDir(), "s.json")
 	_ = os.WriteFile(loose, []byte("{}"), 0o600)
-	_ = os.Chmod(loose, 0o644)
+	_ = permtest.Chmod(loose, 0o644)
 	for _, c := range []struct {
 		args []string
 		code int

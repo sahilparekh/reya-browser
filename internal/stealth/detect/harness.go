@@ -39,7 +39,8 @@ type Options struct {
 	Persona *stealth.Persona
 	// Seed and Geo derive the persona when Persona is nil. A zero Seed
 	// uses a fixed one, so runs repeat; a nil Geo keeps the host's own time
-	// zone and language.
+	// zone and language. A run without a virtual display derives it on the
+	// real display when that can be read (stealth.HostScreen).
 	Seed uint64
 	Geo  *stealth.Geo
 	// Browser describes the binary (version and brand). Zero asks the
@@ -74,6 +75,10 @@ type Options struct {
 	IdleBeforeAttach time.Duration
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
+
+	// launchHook changes the launch just before the browser starts (tests: a deliberately
+	// broken launch the checks must notice).
+	launchHook func(*launcher.Options)
 }
 
 // Fixture hosts. Both are reachable only through the harness's own
@@ -157,7 +162,14 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 		if seed == 0 {
 			seed = defaultSeed
 		}
-		if p, err = stealth.Derive(host, stealth.DeriveOptions{Seed: seed, ChromeMajor: h.info.Major(), Geo: o.Geo, Pinned: o.Geo != nil}); err != nil {
+		do := stealth.DeriveOptions{Seed: seed, ChromeMajor: h.info.Major(), Geo: o.Geo, Pinned: o.Geo != nil}
+		if o.Display == nil {
+			// On the real display when it can be read, as a session's persona is made.
+			if sc, ok := stealth.HostScreen(ctx); ok {
+				do.Screen = &sc
+			}
+		}
+		if p, err = stealth.Derive(host, do); err != nil {
 			return nil, fmt.Errorf("detect: deriving a persona: %w", err)
 		}
 	}
@@ -226,6 +238,9 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 	}
 	h.audit = cdp.NewAuditLog(auditCapacity)
 	lo.CDP = cdp.Options{Policy: cdp.NewPolicy(cdp.ModeStandard), Audit: h.audit, Logger: log}
+	if o.launchHook != nil {
+		o.launchHook(&lo)
+	}
 
 	lctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()

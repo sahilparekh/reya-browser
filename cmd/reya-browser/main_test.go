@@ -51,12 +51,14 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// TestUsageHidesPlannedTools: the help lists every tool with a built part (a planned tool's
+// built part, such as record's, counts) and hides tools that are not built at all.
 func TestUsageHidesPlannedTools(t *testing.T) {
 	var out bytes.Buffer
 	usage(&out)
 	for _, s := range tools.Default().All() {
-		if got := strings.Contains(out.String(), "\n  "+s.Name+" "); got == s.Planned {
-			t.Errorf("%s listed=%v planned=%v", s.Name, got, s.Planned)
+		if got := strings.Contains(out.String(), "\n  "+s.Name+" "); got != s.Servable() {
+			t.Errorf("%s listed=%v servable=%v", s.Name, got, s.Servable())
 		}
 	}
 }

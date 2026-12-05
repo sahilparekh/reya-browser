@@ -12,7 +12,8 @@ import (
 func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
 // signalProcess asks a daemon to stop (SIGTERM), or kills it.
-func signalProcess(pid int, kill bool) error {
+// start is unused: Unix has no process handle to pin the identity verifiedIdentity checked.
+func signalProcess(pid int, _ uint64, kill bool) error {
 	sig := syscall.SIGTERM
 	if kill {
 		sig = syscall.SIGKILL

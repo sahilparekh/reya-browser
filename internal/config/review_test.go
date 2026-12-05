@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func rload(t *testing.T, file string, env map[string]string, flags ...Flag) (*Loaded, error) {
@@ -78,7 +80,7 @@ func TestReviewConfigFormatsMaskToken(t *testing.T) {
 func TestReviewWarnsOnLooseTokenFile(t *testing.T) {
 	d := testDirs(t)
 	p := writeConfig(t, d, "[server]\napi_token = \"x\"\n")
-	if err := os.Chmod(p, 0o644); err != nil {
+	if err := permtest.Chmod(p, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	l, err := Load(Options{Dirs: d, Getenv: envMap(nil)})

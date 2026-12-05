@@ -783,6 +783,8 @@ func (h *Harness) environmentChecks(c *checker, obs *observation) {
 		}
 	}
 
+	h.geometryChecks(c, obs)
+
 	gl := env.WebGL
 	ev := fmt.Sprintf("%v %q %q", gl.Available, gl.Vendor, gl.Renderer)
 	soft := regexp.MustCompile(`(?i)swiftshader|llvmpipe|software`)
@@ -882,4 +884,64 @@ func popupChecks(c *checker, obs *observation) {
 	}
 	c.add("popups", "popups.identity", ip, orNone(ip, "window.open tab and target=_blank tab report the opener's identity"))
 	c.add("popups", "popups.prepared-early", ep, orNone(ep, "both tabs' first scripts, and the opener's synchronous look, saw the full identity"))
+}
+
+// geometryChecks cross-check the screen, the window and the CSS media
+// features of the page, its frames and its popups (see geometryProblems and
+// colorProblems), and on macOS the screen against the hardware the page can
+// see. In headless mode a colour mismatch alone is a known tell: headless
+// Chrome reports 8 bits and sRGB to CSS whatever its screen, and a real
+// wide-gamut display keeps its 30-bit depth.
+func (h *Harness) geometryChecks(c *checker, obs *observation) {
+	r := &obs.result
+	mac := runtime.GOOS == "darwin"
+	top := r.Page.Geo
+	p := geometryProblems(top)
+	colour := colorProblems(top, mac)
+	var pending []string
+	if top.complete() {
+		var others []namedGeometry
+		for _, f := range []*frameMessage{r.SameFrame, r.CrossFrame} {
+			if f != nil && f.Data != nil {
+				others = append(others, namedGeometry{f.Tag + "-site frame", f.Data.Geo, true})
+			}
+		}
+		for _, via := range []string{"open", "link"} {
+			if pp := obs.popups[via]; pp != nil && pp.Data != nil {
+				g := pp.Data.Geo
+				others = append(others, namedGeometry{"popup(" + via + ")", g, false})
+				if unsized(g) {
+					continue // reported by geometryAgreement
+				}
+				for _, q := range geometryProblems(g) {
+					p = append(p, "popup("+via+"): "+q)
+				}
+			}
+		}
+		var ap []string
+		ap, pending = geometryAgreement(top, others)
+		p = append(p, ap...)
+	}
+	ev := top.String()
+	if len(pending) > 0 {
+		ev += "; not compared: " + strings.Join(pending, ", ")
+	}
+	// Each colour item is a known tell in headless, whatever else is found.
+	if h.opts.Headless && len(colour) > 0 {
+		note := "headless Chrome reports 8 bits per colour and sRGB to CSS whatever its screen; the display's own depth is kept: " +
+			strings.Join(colour, "; ")
+		if len(p) > 0 {
+			c.add("environment", "environment.screen-consistency", p, ev+"; known in headless: "+strings.Join(colour, "; "))
+		} else {
+			c.set("environment", "environment.screen-consistency", Known, ev, note)
+		}
+	} else {
+		c.add("environment", "environment.screen-consistency", append(p, colour...), ev)
+	}
+	if !mac {
+		c.set("environment", "environment.screen-hardware", NA, "not macOS", "")
+		return
+	}
+	hp := hardwareProblems(top, r.Env.WebGL.Renderer)
+	c.add("environment", "environment.screen-hardware", hp, fmt.Sprintf("%s; WebGL %q", top.String(), r.Env.WebGL.Renderer))
 }

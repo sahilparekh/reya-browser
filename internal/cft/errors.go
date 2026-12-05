@@ -40,7 +40,10 @@ const (
 var ErrDownloadDisabled = errors.New("downloading Chrome for Testing is disabled")
 
 // distroHint is the advice when no official build fits the host.
-const distroHint = "Install Chromium or Google Chrome from your distribution's packages (for example `apt install chromium` or `dnf install chromium`) and Reya Browser will find it, or set browser_path."
+const distroHint = "Install Chromium or Google Chrome from your distribution's packages (for example `apt install chromium` or `dnf install chromium`) and Reya Browser will find it, or name a browser binary in REYA_BROWSER_CHROME_PATH."
+
+// windowsHint is the advice on Windows, where Chrome and Edge have native installers.
+const windowsHint = "Install Google Chrome and Reya Browser will find it, or name a browser binary (for example Microsoft Edge's msedge.exe) in REYA_BROWSER_CHROME_PATH."
 
 // UnsupportedPlatformError reports that no official build exists for the host
 // platform, or that the requested version has none for it.
@@ -59,8 +62,11 @@ func (e *UnsupportedPlatformError) Error() string {
 
 func unsupported(e *UnsupportedPlatformError) error {
 	hint := distroHint
-	if e.Platform == PlatformLinuxARM64 {
+	switch {
+	case e.Platform == PlatformLinuxARM64:
 		hint = "Official linux-arm64 builds exist only for recent versions; ask for \"stable\" or a newer version, or " + lowerFirst(distroHint)
+	case e.Platform.isWindows() || e.GOOS == "windows":
+		hint = windowsHint
 	}
 	return action.Wrap(e, CodePlatformUnsupported, e.Error(), hint)
 }
@@ -160,7 +166,7 @@ func downloadFailed(cause error, format string, args ...any) error {
 		msg += ": " + cause.Error()
 	}
 	return action.Wrap(cause, CodeDownloadFailed, msg,
-		"Retry; an interrupted download resumes where it stopped. Or install Google Chrome, or set browser_path.")
+		"Retry; an interrupted download resumes where it stopped. Or install Google Chrome, or set REYA_BROWSER_CHROME_PATH to a Chrome or Chromium binary.")
 }
 
 func installInvalid(cause error, format string, args ...any) error {
@@ -169,5 +175,5 @@ func installInvalid(cause error, format string, args ...any) error {
 		msg += ": " + cause.Error()
 	}
 	return action.Wrap(cause, CodeInstallInvalid, msg,
-		"The archive was discarded. Retry; if it keeps failing, install Google Chrome or set browser_path.")
+		"The archive was discarded. Retry; if it keeps failing, install Google Chrome or set REYA_BROWSER_CHROME_PATH to a Chrome or Chromium binary.")
 }

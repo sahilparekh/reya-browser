@@ -24,6 +24,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func runOut(args ...string) (int, string, string) {
@@ -88,7 +89,7 @@ func TestKeyCommands(t *testing.T) {
 		t.Fatalf("rotate --out: %d %q %s", code, out, errs)
 	}
 	st, err := os.Stat(kf)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || permtest.Perm(t, kf) != 0o600 {
 		t.Fatalf("key file: %v %v", st, err)
 	}
 	b, _ := os.ReadFile(kf)
@@ -183,7 +184,7 @@ func TestKeyTestCommand(t *testing.T) {
 	if code, _, _ := runOut("key", "test", "--key", key); code != 2 {
 		t.Fatal("--key accepted")
 	}
-	_ = os.Chmod(kf, 0o644)
+	_ = permtest.Chmod(kf, 0o644)
 	t.Setenv(config.KeyEnv, "")
 	if code, _, errs := runOut("key", "test", "--key-file", kf); code != 2 {
 		t.Fatalf("readable key file: %s", errs)
@@ -278,7 +279,7 @@ func selfSigned(t *testing.T, dir string) (string, string, *x509.CertPool) {
 // and never shows a key.
 func TestDoctorRemote(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.Chmod(dir, 0o700)
+	_ = permtest.Chmod(dir, 0o700)
 	dirs := config.Dirs{Data: dir}
 	cfg := config.Default(dirs)
 	if _, ok := doctorRemote(cfg, dirs); ok {
@@ -312,7 +313,7 @@ func TestDoctorRemote(t *testing.T) {
 		t.Fatalf("with a key: %s", b)
 	}
 	// A key file others can read stops every key.
-	_ = os.Chmod(filepath.Join(dir, apikey.FileName), 0o644)
+	_ = permtest.Chmod(filepath.Join(dir, apikey.FileName), 0o644)
 	if c, _ = doctorRemote(cfg, dirs); c.Status != checkFail {
 		t.Fatalf("unsafe key file: %+v", c)
 	}

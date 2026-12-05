@@ -122,6 +122,11 @@ func New(o Options) (*Manager, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	m := &Manager{o: o, log: log, shared: map[string]*instance{}, starting: map[string]chan struct{}{}, all: map[*instance]bool{}}
+	if m.o.probe.goos == "windows" && o.Mode == ModeVirtual {
+		// Virtual displays are an X server (Xvfb); Windows has none and needs none: headed
+		// browsers open on the user's desktop, headless ones need no display.
+		log.Warn("display.mode virtual has no effect on Windows: headed sessions use the desktop")
+	}
 	if m.o.probe.goos == "linux" {
 		// Nothing is made unless the directory is there already or a display is started.
 		if _, err := os.Stat(o.Dir); err == nil {

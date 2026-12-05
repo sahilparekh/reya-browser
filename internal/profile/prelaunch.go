@@ -35,8 +35,12 @@ func ClearStaleSingleton(userData string, holdsLock bool) (proc.LockResult, erro
 	}
 	switch res.Status {
 	case proc.LockHeld:
+		who := fmt.Sprintf(" (pid %d)", res.Owner.PID)
+		if res.Owner.PID == 0 {
+			who = "" // Windows names no owner
+		}
 		return res, action.New(CodeInUse,
-			fmt.Sprintf("the profile directory %s is open in another browser (pid %d)", userData, res.Owner.PID),
+			fmt.Sprintf("the profile directory %s is open in another browser%s", userData, who),
 			"Close that browser window, or ask a human to run 'reya-browser profile kill <name>' if it is stuck.")
 	case proc.LockedByOtherHost:
 		return res, action.New(CodeInUse,

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // Regression test; the comment describes the behavior before the fix.
@@ -135,16 +137,10 @@ func TestReviewSymlinksNeverReachOutside(t *testing.T) {
 	mustCreate(t, s, "src")
 	ud := filepath.Join(s.Root(), "src", UserDataDir)
 	writeFile(t, filepath.Join(ud, "Default", "Cookies"), "cookies")
-	if err := os.Symlink(outside, filepath.Join(ud, "Default", "linkdir")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(outside, "keep"), filepath.Join(ud, "Default", "linkfile")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(ud, "Default", "linkdir"))
+	permtest.Symlink(t, filepath.Join(outside, "keep"), filepath.Join(ud, "Default", "linkfile"))
 	// A destination that is a (dangling or live) symlink is refused, never written through.
-	if err := os.Symlink(outside, filepath.Join(s.Root(), "dst")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(s.Root(), "dst"))
 	if _, err := s.Clone("src", "dst", CloneOptions{}); err == nil {
 		t.Fatal("clone into a symlinked destination succeeded")
 	}
@@ -203,9 +199,7 @@ func TestReviewUnfinishedCloneSweepIsGuarded(t *testing.T) {
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, cloningMarker), "")
 	writeFile(t, filepath.Join(outside, "keep"), "x")
-	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(root, "linked"))
 	if _, err := Open(Options{Root: root}); err != nil {
 		t.Fatal(err)
 	}

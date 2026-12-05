@@ -20,7 +20,8 @@ const CodeProfileNotAllowed action.Code = "PROFILE_NOT_ALLOWED"
 
 // Limits bound what a caller may open, for an API key's restrictions.
 type Limits struct {
-	// MaxSessions bounds the sessions of the caller's tenant open at once (0: no bound).
+	// MaxSessions bounds the sessions of the caller's tenant open at once (0: half the service's
+	// limit, at least one).
 	MaxSessions int
 	// Profiles are the persistent profiles the caller may open; "*" allows any. Empty allows
 	// throwaway sessions only.

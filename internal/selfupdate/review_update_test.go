@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -12,6 +13,9 @@ import (
 // direct child: a grandchild that inherited the stdout pipe keeps cmd.Run waiting (no
 // WaitDelay), so `update` hangs with the new, unverified binary in place and the lock held.
 func TestReviewCheckStartsHangsOnForkedChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in binary is a shell script")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "reya-browser")
 	// Both sleeps exit on their own after 6s, so nothing is left running.

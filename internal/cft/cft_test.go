@@ -19,6 +19,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestPlatformFor(t *testing.T) {
@@ -33,7 +34,8 @@ func TestPlatformFor(t *testing.T) {
 		{"linux", "386", ""},
 		{"linux", "riscv64", ""},
 		{"freebsd", "amd64", ""},
-		{"windows", "amd64", ""},
+		{"windows", "amd64", PlatformWin64},
+		{"windows", "arm64", PlatformWinARM64},
 	}
 	for _, c := range cases {
 		got, err := PlatformFor(c.goos, c.goarch)
@@ -736,20 +738,23 @@ func TestCacheDirSafety(t *testing.T) {
 	if _, err := New(Options{Dir: d, Platform: PlatformLinux64}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
-		t.Errorf("created with %v", fi.Mode())
+	if p := permtest.Perm(t, d); p != 0o700 {
+		t.Errorf("created with %v", p)
 	}
 	world := filepath.Join(base, "world")
 	os.Mkdir(world, 0o700)
-	os.Chmod(world, 0o777)
+	permtest.Chmod(world, 0o777)
 	group := filepath.Join(base, "group")
 	os.Mkdir(group, 0o700)
-	os.Chmod(group, 0o770)
-	link := filepath.Join(base, "link")
-	os.Symlink(d, link)
+	permtest.Chmod(group, 0o770)
 	file := filepath.Join(base, "file")
 	os.WriteFile(file, nil, 0o600)
-	for _, bad := range []string{world, group, link, file} {
+	bads := []string{world, group, file}
+	// Windows accounts without the symlink privilege cannot set up this case.
+	if link := filepath.Join(base, "link"); os.Symlink(d, link) == nil {
+		bads = append(bads, link)
+	}
+	for _, bad := range bads {
 		_, err := New(Options{Dir: bad, Platform: PlatformLinux64})
 		var ue *UnsafeCacheError
 		if action.CodeOf(err) != CodeCacheUnsafe || !errors.As(err, &ue) {
@@ -759,11 +764,11 @@ func TestCacheDirSafety(t *testing.T) {
 	// A subdirectory loosened after the fact is refused when used.
 	m, _ := New(Options{Dir: d, Platform: PlatformLinux64})
 	os.Mkdir(filepath.Join(d, "locks"), 0o700)
-	os.Chmod(filepath.Join(d, "locks"), 0o777)
+	permtest.Chmod(filepath.Join(d, "locks"), 0o777)
 	if _, err := m.lock(context.Background(), "1.2.3.4", PlatformLinux64); action.CodeOf(err) != CodeCacheUnsafe {
 		t.Errorf("loose locks dir: %v", err)
 	}
-	if _, err := New(Options{Dir: d, Platform: "win64"}); action.CodeOf(err) != CodePlatformUnsupported {
+	if _, err := New(Options{Dir: d, Platform: "win32"}); action.CodeOf(err) != CodePlatformUnsupported {
 		t.Errorf("bad platform: %v", err)
 	}
 	if _, err := New(Options{Dir: d, Platform: PlatformLinux64, IndexBaseURL: "ftp://x"}); err == nil {

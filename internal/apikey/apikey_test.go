@@ -10,12 +10,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func newStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := permtest.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return Open(filepath.Join(dir, FileName)), dir
@@ -77,7 +79,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("the digest is not stored")
 	}
 	fi, err := os.Stat(st.Path())
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || permtest.Perm(t, st.Path()) != 0o600 {
 		t.Fatalf("mode %v %v", fi.Mode(), err)
 	}
 	got, why := st.Authenticate(whole)
@@ -242,7 +244,7 @@ func TestUnsafeFileRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(st.Path(), 0o644); err != nil {
+	if err := permtest.Chmod(st.Path(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, why := st.Authenticate(whole); why == "" {
@@ -254,7 +256,7 @@ func TestUnsafeFileRefused(t *testing.T) {
 	if _, _, err := st.Create(Spec{Name: "b"}); err == nil {
 		t.Fatal("changed an open store")
 	}
-	if err := os.Chmod(st.Path(), 0o600); err != nil {
+	if err := permtest.Chmod(st.Path(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, why := st.Authenticate(whole); why != "" {
@@ -265,9 +267,7 @@ func TestUnsafeFileRefused(t *testing.T) {
 	if err := os.Rename(st.Path(), real); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, st.Path()); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, real, st.Path())
 	if _, why := st.Authenticate(whole); why == "" {
 		t.Fatal("followed a link")
 	}

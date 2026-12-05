@@ -75,7 +75,7 @@ func classifyStartFailure(tail string, exit Exit, exited bool) error {
 	switch {
 	case strings.Contains(tail, "Running as root without --no-sandbox is not supported"):
 		return action.New(browser.CodeLaunchFailed, withLast("the browser "+status+": it refuses to run as root with its sandbox on"),
-			"Run Reya Browser as a normal user. Disabling the sandbox (--no-sandbox with allow_unsafe_args) makes the browser easier to detect and less safe.")
+			"Run Reya Browser as a normal user; the browser's sandbox needs one.")
 	case strings.Contains(tail, "No usable sandbox"),
 		strings.Contains(tail, "Failed to move to new namespace"),
 		strings.Contains(tail, "setuid sandbox"),

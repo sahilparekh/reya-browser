@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // countingAEAD counts Open calls, to prove refusals never decrypt.
@@ -943,7 +944,7 @@ func TestReviewFiles(t *testing.T) {
 	// Symlinked audit log: use is refused rather than writing elsewhere unchecked.
 	target := filepath.Join(t.TempDir(), "elsewhere.jsonl")
 	os.Rename(filepath.Join(e.dir, fileAudit), target)
-	os.Symlink(target, filepath.Join(e.dir, fileAudit))
+	permtest.Symlink(t, target, filepath.Join(e.dir, fileAudit))
 	v = e.open()
 	if p, err := v.Resolve("APP_PASSWORD", Use{Origins: []string{"https://app.test"}}); err == nil {
 		p.Wipe()
@@ -959,7 +960,7 @@ func TestReviewFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(t.TempDir(), "link")
-	os.Symlink(real, link)
+	permtest.Symlink(t, real, link)
 	_, err := e2.tryOpen(func(o *Options) { o.Sources = []KeySource{NewFileKeySource(filepath.Join(link, "k"))} })
 	if action.CodeOf(err) != CodeKeyUnavailable {
 		t.Errorf("key file inside the data dir via a symlink: %q", action.CodeOf(err))
@@ -973,7 +974,7 @@ func TestReviewSymlinkCreate(t *testing.T) {
 	e := newEnv(t)
 	os.MkdirAll(e.dir, 0o700)
 	target := filepath.Join(t.TempDir(), "created-by-vault")
-	os.Symlink(target, filepath.Join(e.dir, fileLock))
+	permtest.Symlink(t, target, filepath.Join(e.dir, fileLock))
 	_, err := e.tryOpen()
 	if action.CodeOf(err) != CodePermissions {
 		t.Fatalf("symlinked lock: %q", action.CodeOf(err))

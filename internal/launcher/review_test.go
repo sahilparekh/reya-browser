@@ -14,6 +14,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // fakeHome points the default-profile lookup at a fake home directory that
@@ -106,9 +107,7 @@ func TestReviewRemoveProfileRefusesSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, target, link)
 	b := &Browser{udd: link}
 	if err := b.removeProfile(); err == nil {
 		t.Error("removeProfile accepted a symlink")
@@ -128,9 +127,7 @@ func TestReviewDefaultDirSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(home, "g")
-	if err := os.Symlink(filepath.Dir(def), link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, filepath.Dir(def), link)
 	for _, d := range []string{
 		filepath.Join(link, "Chrome"),
 		filepath.Join(link, "CHROME", "Profile 9"),
@@ -145,7 +142,7 @@ func TestReviewDefaultDirSpellings(t *testing.T) {
 // Once the main process is reaped its process group is never signalled.
 func TestReviewNoGroupSignalAfterReap(t *testing.T) {
 	b := launchFake(t, fakeOptions(t, fakebrowser.Config{}))
-	if err := syscall.Kill(b.PID(), syscall.SIGKILL); err != nil {
+	if err := killPID(b.PID()); err != nil {
 		t.Fatal(err)
 	}
 	waitClosed(t, b.Done(), 5*time.Second, "exit")

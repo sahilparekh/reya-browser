@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
@@ -197,8 +198,8 @@ func checkPrivateFile(fi os.FileInfo, path string) error {
 		return fmt.Errorf("apikey: %s is a symbolic link", path)
 	case !fi.Mode().IsRegular():
 		return fmt.Errorf("apikey: %s is not a regular file", path)
-	case fi.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("apikey: %s is open to other users (mode %#o); make it 0600", path, fi.Mode().Perm())
+	case osperm.TooOpen(path, fi, 0o077):
+		return fmt.Errorf("apikey: %s is open to other users (%s); make it 0600", path, osperm.Describe(fi))
 	}
 	return checkOwner(fi, path)
 }
@@ -501,7 +502,7 @@ func writeFile(path string, ff *fileFormat) error {
 		return fmt.Errorf("apikey: %w", err)
 	}
 	b = append(b, '\n')
-	tf, err := os.CreateTemp(filepath.Dir(path), ".api-keys-*")
+	tf, err := osperm.CreateTempPrivate(filepath.Dir(path), ".api-keys-*")
 	if err != nil {
 		return fmt.Errorf("apikey: %w", err)
 	}
@@ -512,10 +513,6 @@ func writeFile(path string, ff *fileFormat) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := tf.Chmod(0o600); err != nil {
-		_ = tf.Close()
-		return fmt.Errorf("apikey: %w", err)
-	}
 	if _, err := tf.Write(b); err != nil {
 		_ = tf.Close()
 		return fmt.Errorf("apikey: %w", err)
@@ -527,7 +524,7 @@ func writeFile(path string, ff *fileFormat) error {
 	if err := tf.Close(); err != nil {
 		return fmt.Errorf("apikey: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := osperm.Replace(tmp, path); err != nil {
 		return fmt.Errorf("apikey: %w", err)
 	}
 	ok = true
@@ -550,8 +547,8 @@ func checkPrivateDir(dir string) error {
 		return fmt.Errorf("apikey: %s is a symbolic link", dir)
 	case !fi.IsDir():
 		return fmt.Errorf("apikey: %s is not a directory", dir)
-	case fi.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("apikey: %s is open to other users (mode %#o); make it 0700", dir, fi.Mode().Perm())
+	case osperm.TooOpen(dir, fi, 0o077):
+		return fmt.Errorf("apikey: %s is open to other users (%s); make it 0700", dir, osperm.Describe(fi))
 	}
 	return checkOwner(fi, dir)
 }

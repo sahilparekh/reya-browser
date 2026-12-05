@@ -33,7 +33,7 @@ type CloneOptions struct {
 // browser's lock files and caches, which are large, machine-specific and rebuilt on demand.
 func skipCopy(name string) bool {
 	switch name {
-	case "RunningChromeVersion", "DevToolsActivePort", "Cache", "Code Cache", "GPUCache",
+	case "RunningChromeVersion", "lockfile", "DevToolsActivePort", "Cache", "Code Cache", "GPUCache",
 		"ShaderCache", "GrShaderCache", "GraphiteDawnCache", "Crashpad":
 		return true
 	}

@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/events"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // ---- signatures ----
@@ -157,7 +159,7 @@ func TestKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if goruntime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+	if permtest.Perm(t, k.Path()) != 0o600 {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 	s1, _ := k.Secret("wh_1")
@@ -183,18 +185,16 @@ func TestKeys(t *testing.T) {
 	if s, _ := k.Secret("wh_1"); bytes.Equal(s, s1) {
 		t.Error("a running store kept the old key after rotation")
 	}
-	if goruntime.GOOS != "windows" {
-		if err := os.Chmod(k.Path(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := NewKeys(k.Path()).Secret("wh_1"); err == nil || !strings.Contains(err.Error(), "other users") {
-			t.Errorf("readable key file: %v", err)
-		}
-		link := filepath.Join(dir, "link")
-		if err := os.Symlink(k.Path(), link); err == nil {
-			if _, err := NewKeys(link).Secret("wh_1"); err == nil {
-				t.Error("symlinked key file accepted")
-			}
+	if err := permtest.Chmod(k.Path(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewKeys(k.Path()).Secret("wh_1"); err == nil || !strings.Contains(err.Error(), "other users") {
+		t.Errorf("readable key file: %v", err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(k.Path(), link); err == nil {
+		if _, err := NewKeys(link).Secret("wh_1"); err == nil {
+			t.Error("symlinked key file accepted")
 		}
 	}
 }
@@ -741,9 +741,6 @@ func contains(list []string, s string) bool {
 // The cached key is not used once the file's mode makes it readable by others, and a key file
 // replaced by a symbolic link after it was cached is refused.
 func TestKeysRecheckedOnEveryUse(t *testing.T) {
-	if goruntime.GOOS == "windows" {
-		t.Skip("file modes")
-	}
 	dir := t.TempDir()
 	k := NewKeys(filepath.Join(dir, KeyFile))
 	if err := k.Ensure(); err != nil {
@@ -752,13 +749,13 @@ func TestKeysRecheckedOnEveryUse(t *testing.T) {
 	if _, err := k.Secret("wh_1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(k.Path(), 0o640); err != nil {
+	if err := permtest.Chmod(k.Path(), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := k.Secret("wh_1"); err == nil {
 		t.Error("cached key used after the file became readable by others")
 	}
-	if err := os.Chmod(k.Path(), 0o600); err != nil {
+	if err := permtest.Chmod(k.Path(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "elsewhere")
@@ -771,7 +768,7 @@ func TestKeysRecheckedOnEveryUse(t *testing.T) {
 	if _, err := k.Secret("wh_1"); err == nil {
 		t.Error("symbolic link accepted")
 	}
-	if _, err := openNoFollow(k.Path()); err == nil {
+	if _, err := openNoFollow(k.Path()); err == nil && goruntime.GOOS != "windows" { // no O_NOFOLLOW there
 		t.Error("openNoFollow followed a symbolic link")
 	}
 }

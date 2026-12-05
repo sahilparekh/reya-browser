@@ -2,8 +2,10 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/selfupdate"
 )
 
@@ -28,6 +31,50 @@ import (
 // with the given version and exits with code.
 func fakeBinary(version string, code int) string {
 	return fmt.Sprintf("#!/bin/sh\necho \"reya-browser %s (commit test, built today)\"\nexit %d\n", version, code)
+}
+
+// releaseArchive is a release archive holding body as the binary, in this system's release
+// format: a zip with reya-browser.exe on Windows, a tar.gz with reya-browser elsewhere.
+func releaseArchive(t *testing.T, body string) []byte {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return tarGz(t, "reya-browser", body)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range []struct{ name, body string }{{"LICENSE", "license"}, {"reya-browser.exe", body}} {
+		w, err := zw.Create(f.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(f.body))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// scriptCheck stands in for running a fake binary where shell scripts cannot run (Windows): it
+// reads what the script would print and how it would exit.
+func scriptCheck(_ context.Context, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	out, code := "", 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "echo "); ok {
+			out = strings.Trim(v, `"`)
+		}
+		if v, ok := strings.CutPrefix(line, "exit "); ok {
+			fmt.Sscan(v, &code)
+		}
+	}
+	if code != 0 {
+		return out, fmt.Errorf("exit status %d", code)
+	}
+	return out, nil
 }
 
 func tarGz(t *testing.T, name, body string) []byte {
@@ -74,7 +121,8 @@ func newReleaseServer(t *testing.T, latest string, archives map[string][]byte) *
 				http.NotFound(w, r)
 				return
 			}
-			name := fmt.Sprintf("reya-browser_%s_%s_%s.tar.gz", v, runtime.GOOS, runtime.GOARCH)
+			ver, _ := selfupdate.ParseVersion(v)
+			name := selfupdate.ArchiveName(ver, runtime.GOOS, runtime.GOARCH)
 			switch parts[6] {
 			case "checksums.txt":
 				h := sha256.Sum256(a)
@@ -126,7 +174,7 @@ func newUpdateFixture(t *testing.T, current, latest string, newCode int) *update
 		if v == strings.TrimPrefix(latest, "v") {
 			code = newCode
 		}
-		archives[v] = tarGz(t, "reya-browser", fakeBinary(v, code))
+		archives[v] = releaseArchive(t, fakeBinary(v, code))
 	}
 	rs := newReleaseServer(t, latest, archives)
 	f := &updateFixture{bin: bin, rs: rs}
@@ -141,6 +189,9 @@ func newUpdateFixture(t *testing.T, current, latest string, newCode int) *update
 			f.restarts = append(f.restarts, v+" "+binary)
 			return serviceOutcome{State: "not-running"}
 		},
+	}
+	if runtime.GOOS == "windows" {
+		f.env.check = scriptCheck
 	}
 	return f
 }
@@ -300,6 +351,9 @@ func TestUpdateKeepsSymlink(t *testing.T) {
 	f := newUpdateFixture(t, "0.1.0", "v0.2.0", 0)
 	link := filepath.Join(t.TempDir(), "reya-browser")
 	if err := os.Symlink(f.bin, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symbolic link needs Developer Mode or an elevated token on Windows")
+		}
 		t.Fatal(err)
 	}
 	f.env.probe.Path = link
@@ -321,6 +375,9 @@ func TestUpdateUnwritableDirectory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write anywhere")
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod cannot make a directory unwritable on Windows")
+	}
 	f := newUpdateFixture(t, "0.1.0", "v0.2.0", 0)
 	dir := filepath.Dir(f.bin)
 	if err := os.Chmod(dir, 0o555); err != nil {
@@ -329,6 +386,24 @@ func TestUpdateUnwritableDirectory(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	code, _, errs := f.run("--yes")
 	if code != 1 || !strings.Contains(errs, "not writable") || strings.Contains(errs, "sudo") {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if f.rs.downloads.Load() != 0 || f.content(t) != fakeBinary("0.1.0", 0) {
+		t.Error("downloaded or changed something")
+	}
+}
+
+// A binary in a directory other accounts can write is not replaced: the new one would be just as
+// exposed, and the service runs it at every login.
+func TestUpdateRefusesDirectoryOthersCanWrite(t *testing.T) {
+	f := newUpdateFixture(t, "0.1.0", "v0.2.0", 0)
+	dir := filepath.Dir(f.bin)
+	if err := permtest.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = permtest.Chmod(dir, 0o700) })
+	code, _, errs := f.run("--yes")
+	if code != 1 || !strings.Contains(errs, "another account could replace") {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
 	if f.rs.downloads.Load() != 0 || f.content(t) != fakeBinary("0.1.0", 0) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/apikey"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
@@ -50,7 +50,7 @@ func takesSession(params any) bool {
 // as it exists.
 func TestKeysIsolatedEndToEnd(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := permtest.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	st := apikey.Open(filepath.Join(dir, apikey.FileName))

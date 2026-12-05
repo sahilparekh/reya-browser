@@ -315,7 +315,10 @@ export interface Notice {
 
 /** Snapshot in a result envelope. */
 export interface Snapshot {
-  /** Kind is "full" or "diff". */
+  /**
+   * Kind is "interactive" or "full" from the snapshot tool, and "full" or "diff" in the observation
+   * after an action.
+   */
   kind: string;
   refs: number;
   text: string;

@@ -3,6 +3,7 @@
 package selfupdate
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 )
@@ -21,3 +22,9 @@ func ownGroup(cmd *exec.Cmd) {
 
 // openNoFollow opens a file without following a final symlink and without waiting on a FIFO.
 const openNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
+// isDiskFull reports an out-of-space error.
+func isDiskFull(err error) bool { return errors.Is(err, syscall.ENOSPC) }
+
+// isBusy reports an error a rename may give for a moment only; renames here do not.
+func isBusy(error) bool { return false }

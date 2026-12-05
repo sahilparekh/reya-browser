@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -528,7 +529,7 @@ func TestForcedReleaseNeedsAHuman(t *testing.T) {
 	b, _ := caller("mcp:b")
 	_, _, err := h.m.Release(ctxT(t), b, "gh", true)
 	wantCode(t, err, CodeLeased)
-	if !strings.Contains(err.Error(), "reya-browser session release gh --force") {
+	if !strings.Contains(err.Error(), "DELETE /v1/sessions/gh?force=true") {
 		t.Errorf("hint = %v", err)
 	}
 	_, _, err = h.m.Close(ctxT(t), b, "gh", true)
@@ -746,7 +747,8 @@ func TestProfileOpenInAnOutsideBrowser(t *testing.T) {
 	a, _ := caller("mcp:a")
 	_, _, err := h.m.Create(ctxT(t), a, Config{Profile: "work"})
 	wantCode(t, err, profile.CodeInUse)
-	if !strings.Contains(err.Error(), "profile kill") || !strings.Contains(err.Error(), itoa(pid)) {
+	// Chrome on Windows does not name the lock's owner.
+	if !strings.Contains(err.Error(), "profile kill") || (runtime.GOOS != "windows" && !strings.Contains(err.Error(), itoa(pid))) {
 		t.Errorf("message = %v", err)
 	}
 	if h.store.InUseBy("work") != "" {

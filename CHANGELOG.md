@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to Reya Browser are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
+[docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
+
+## [0.1.0] - unreleased
+
+The first release. Everything below is new.
+
+### Added
+
+- **One binary for agents:** `reya-browser` serves the browser tools over MCP on stdin and stdout (`reya-browser mcp`), over a local HTTP API from a background service (`reya-browser start`), and as one-shot commands (`reya-browser <tool>`), from one tool registry. It drives the Chrome or Chromium already installed, or a cached Chrome for Testing (`reya-browser browser install`). macOS and Linux on x86-64 and ARM64, and Windows (new).
+- **Tools:** `open`, `snapshot`, `click`, `fill`, `act`, `batch`, `wait`, `screenshot`, `read`, `eval`, `tabs`, `dialog`, `downloads`, `network`, `console`, `events`, `session`, `profile`, `secret`, `human` and `record`, with compact accessibility snapshots and `@eN` refs, diffs after actions, and a JSON result envelope with stable error codes and hints. See [docs/tools.md](docs/tools.md).
+- **Sessions and profiles:** several isolated sessions at once, with leases so agents do not take over each other's browsers; persistent named profiles that stay signed in; per-session proxies.
+- **Secrets:** an encrypted local vault, `<secret>NAME</secret>` placeholders typed only on allowed sites, one-time codes (TOTP) computed from stored seeds, masking in every output, host-supplied secrets, secret requests answered by a person, and a secret-use log. See [docs/secrets.md](docs/secrets.md).
+- **Human in the loop:** pause, resume, takeover and handback; a local web dashboard with a live view, takeover, secret requests and the vault; `reya-browser login` to sign a profile in by hand. CAPTCHAs, bot checks and sign-in walls are recognised and handed to a person, never solved. See [docs/human-in-the-loop.md](docs/human-in-the-loop.md).
+- **Stealth measures:** consistent personas, human-like input, per-site pacing that backs off on 429 and 503, proxy-aligned time zone and language, and `reya-browser doctor --stealth` to check a setup against a built-in detection suite. See [docs/stealth.md](docs/stealth.md).
+- **Recording:** a masked action log per session, trace archives, optional screenshots and DOM recording replayed in the dashboard, and replay scripts that run a recorded task again without a model. See [docs/recording.md](docs/recording.md).
+- **Operations:** `reya-browser service install` for launchd and systemd, `reya-browser update` with checksum verification and a daily update check that can be turned off, Prometheus metrics, signed webhooks, a warm pool of started browsers, a container image and compose files, `reya-browser doctor`.
+- **Remote access:** TLS, API keys with expiry, address, tool, profile, secret and rate limits, trusted reverse proxies, and lockouts after refused credentials. See [docs/remote-access.md](docs/remote-access.md).
+- **Several machines:** a front service that places sessions on other services (nodes) and routes calls to them (experimental). See [docs/multi-node.md](docs/multi-node.md).
+- **SDKs:** Python and TypeScript clients generated from the tool registry, installable from this repository. See [docs/sdks.md](docs/sdks.md).
+- **Documentation and a public-surface snapshot** (`docs/api/surface.json`) checked in CI, with a check that flags breaking changes. See [docs/versioning.md](docs/versioning.md).
+
+### Known limitations
+
+- Releases are not signed yet; downloads are verified against the release's SHA-256 checksums only.
+- `reya-browser update` and `install.sh` have not been exercised against a published release yet.
+- Windows support is new and has seen little use; see the README's [Windows](README.md#windows) section for what differs there.

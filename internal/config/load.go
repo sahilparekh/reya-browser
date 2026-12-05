@@ -18,6 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
 )
 
@@ -109,7 +110,7 @@ func (l *Loaded) Origin(key string) (Origin, bool) {
 	return o, ok
 }
 
-// Entry is one effective setting, for `config show [--origin]`.
+// Entry is one effective setting with where it came from.
 type Entry struct {
 	Key string
 	// Value is rendered as a TOML value; secrets are masked.
@@ -493,10 +494,13 @@ func tomlType(v any) string {
 
 // loosePermissions warns when a config file holding an API token can be read by other users.
 func loosePermissions(path string) string {
-	if goos() == "windows" {
-		return ""
-	}
 	fi, err := os.Stat(path)
+	if goos() == "windows" {
+		if err != nil || !osperm.TooOpen(path, fi, 0o044) {
+			return ""
+		}
+		return fmt.Sprintf("%s holds an API token (server.api_token or server.operator_token) but other users can read it (its access list lets them in); keep it in your own profile folder or remove their access", path)
+	}
 	if err != nil || fi.Mode().Perm()&0o044 == 0 {
 		return ""
 	}
@@ -509,7 +513,15 @@ const NoUpdateCheckEnv = EnvPrefix + "NO_UPDATE_CHECK"
 
 // extraEnv lists REYA_BROWSER_* variables that are not settings but are still meaningful.
 var extraEnv = []string{HomeEnv, NoUpdateCheckEnv, EnvPrefix + "VAULT_KEY", EnvPrefix + "VAULT_KEY_FILE", EnvPrefix + "INSTALL_DIR", EnvPrefix + "REPO",
-	KeyEnv, KeyFileEnv, URLEnv, CAFileEnv}
+	KeyEnv, KeyFileEnv, URLEnv, CAFileEnv, ChromePathEnv, VerboseEnv}
+
+const (
+	// ChromePathEnv names the browser binary sessions use, ahead of discovery (read by
+	// internal/browser as EnvChromePath).
+	ChromePathEnv = EnvPrefix + "CHROME_PATH"
+	// VerboseEnv, when true, logs debug details from tool commands and operator commands.
+	VerboseEnv = EnvPrefix + "VERBOSE"
+)
 
 // Variables a client uses to reach a service on another machine (`reya-browser key test`).
 const (

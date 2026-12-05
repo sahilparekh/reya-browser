@@ -11,13 +11,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // Download states.
@@ -134,11 +134,11 @@ func prepareDownloadDir(path string) (string, error) {
 	if !fi.IsDir() {
 		return "", bad("is not a directory")
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+	if osperm.OwnedByOther(path, fi) {
 		return "", bad("belongs to another user")
 	}
-	if fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(path, 0o700); err != nil {
+	if osperm.NeedsRestrict(path, fi, 0o700) {
+		if err := osperm.Restrict(path, 0o700); err != nil {
 			return "", bad("cannot be made private")
 		}
 	}

@@ -306,6 +306,7 @@ var neverAdd = []FlagRule{
 	{Name: "disable-dev-shm-usage", Kind: KindHostManaged, Reason: "changes shared-memory behaviour; added automatically only when /dev/shm is small"},
 
 	{Name: "remote-debugging-pipe", Kind: KindManaged, Reason: "the CDP transport is managed by Reya Browser"},
+	{Name: "remote-debugging-io-pipes", Kind: KindManaged, Reason: "the CDP transport is managed by Reya Browser (Windows pipe handles)"},
 	{Name: "user-data-dir", Kind: KindManaged, Reason: "the profile directory is managed by Reya Browser; use a profile instead"},
 	{Name: "headless", Kind: KindManaged, Reason: "use the headless launch option (only --headless=new is ever used)"},
 	{Name: "no-startup-window", Kind: KindManaged, Reason: "window creation is managed by Reya Browser"},
@@ -403,7 +404,7 @@ func ValidateExtraArgs(args []string, allowUnsafe bool) error {
 			if allowUnsafe {
 				continue
 			}
-			hint = "Remove it, or set allow_unsafe_args to accept a browser that sites can detect."
+			hint = "Remove it: sites can detect a browser started with it."
 		case KindTestOnly:
 			if testBuild() {
 				continue

@@ -3,14 +3,74 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func envOf(goos, home string, vars map[string]string) env {
 	return env{goos: goos, home: home, getenv: func(k string) string { return vars[k] }}
 }
 
+// unixPaths skips a test whose expected layout is written with Unix absolute paths, which are
+// not absolute on Windows. TestResolveWindows covers the Windows layout there.
+func unixPaths(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the expected paths are Unix absolute paths, which are not absolute on Windows")
+	}
+}
+
+func TestResolveWindows(t *testing.T) {
+	home, local, roaming := "/Users/u", "/l", "/r"
+	if runtime.GOOS == "windows" {
+		home, local, roaming = `C:\Users\u`, `D:\l`, `D:\r`
+	}
+	d, err := resolve(envOf("windows", home, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(home, "AppData", "Local", "reya-browser")
+	want := Dirs{
+		Data:   data,
+		Config: filepath.Join(home, "AppData", "Roaming", "reya-browser"),
+		Cache:  filepath.Join(data, "cache"),
+		Run:    filepath.Join(data, "run"),
+		Logs:   filepath.Join(data, "logs"),
+	}
+	if d != want {
+		t.Fatalf("defaults: got %+v want %+v", d, want)
+	}
+	d, err = resolve(envOf("windows", home, map[string]string{"LOCALAPPDATA": local, "APPDATA": roaming}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = filepath.Join(local, "reya-browser")
+	want = Dirs{
+		Data:   data,
+		Config: filepath.Join(roaming, "reya-browser"),
+		Cache:  filepath.Join(data, "cache"),
+		Run:    filepath.Join(data, "run"),
+		Logs:   filepath.Join(data, "logs"),
+	}
+	if d != want {
+		t.Fatalf("APPDATA/LOCALAPPDATA: got %+v want %+v", d, want)
+	}
+	// A relative value is ignored, like a relative XDG variable.
+	if d, _ := resolve(envOf("windows", home, map[string]string{"LOCALAPPDATA": "rel"})); d.Data != filepath.Join(home, "AppData", "Local", "reya-browser") {
+		t.Fatalf("relative LOCALAPPDATA used: %+v", d)
+	}
+	h := local
+	d, err = resolve(envOf("windows", home, map[string]string{HomeEnv: h, "LOCALAPPDATA": roaming}))
+	if err != nil || d.Data != h || d.Config != h {
+		t.Fatalf("REYA_BROWSER_HOME must win: %+v %v", d, err)
+	}
+}
+
 func TestResolveDarwin(t *testing.T) {
+	unixPaths(t)
 	d, err := resolve(envOf("darwin", "/Users/u", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +91,7 @@ func TestResolveDarwin(t *testing.T) {
 }
 
 func TestResolveLinuxDefaults(t *testing.T) {
+	unixPaths(t)
 	d, err := resolve(envOf("linux", "/home/u", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +109,7 @@ func TestResolveLinuxDefaults(t *testing.T) {
 }
 
 func TestResolveLinuxXDG(t *testing.T) {
+	unixPaths(t)
 	d, err := resolve(envOf("linux", "/home/u", map[string]string{
 		"XDG_DATA_HOME":   "/x/data",
 		"XDG_CONFIG_HOME": "/x/config",
@@ -70,6 +132,7 @@ func TestResolveLinuxXDG(t *testing.T) {
 }
 
 func TestResolveHomeOverride(t *testing.T) {
+	unixPaths(t)
 	for _, goos := range []string{"darwin", "linux", "plan9"} {
 		d, err := resolve(envOf(goos, "/home/u", map[string]string{HomeEnv: "/srv/rb/"}))
 		if err != nil {
@@ -86,8 +149,8 @@ func TestResolveHomeOverride(t *testing.T) {
 }
 
 func TestResolveUnsupportedOS(t *testing.T) {
-	if _, err := resolve(envOf("windows", `C:\u`, nil)); err == nil {
-		t.Fatal("windows must be rejected until supported")
+	if _, err := resolve(envOf("plan9", "/usr/u", nil)); err == nil {
+		t.Fatal("an unsupported OS must be rejected")
 	}
 }
 
@@ -101,7 +164,7 @@ func TestEnsureCreatesPrivateDirs(t *testing.T) {
 	if err := os.MkdirAll(d.Cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(d.Cache, 0o755); err != nil {
+	if err := permtest.Chmod(d.Cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Ensure(); err != nil {
@@ -111,6 +174,12 @@ func TestEnsureCreatesPrivateDirs(t *testing.T) {
 		fi, err := os.Stat(p)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			if osperm.TooOpen(p, fi, 0o077) {
+				t.Errorf("%s: other users can reach it", p)
+			}
+			continue
 		}
 		if perm := fi.Mode().Perm(); perm != 0o700 {
 			t.Errorf("%s perm = %o, want 700", p, perm)
@@ -123,6 +192,9 @@ func TestEnsureRefusesSymlink(t *testing.T) {
 	target := t.TempDir()
 	d := Dirs{Data: root, Config: root, Cache: filepath.Join(root, "cache"), Run: filepath.Join(root, "run"), Logs: filepath.Join(root, "logs")}
 	if err := os.Symlink(target, d.Run); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symlink needs a privilege this account lacks:", err)
+		}
 		t.Fatal(err)
 	}
 	if err := d.Ensure(); err == nil {

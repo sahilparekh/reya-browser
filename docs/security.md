@@ -1,0 +1,73 @@
+# Security
+
+This page describes Reya Browser's security model in plain words: what it protects, the trust boundaries it draws, what it does not defend against, and a checklist for hardening a setup. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## What is at stake
+
+Reya Browser drives a real Chrome. Persistent profiles keep your sign-ins, and the vault keeps passwords and keys that can be typed into the sites you allow. So anyone who can drive a session can act as you on those sites, and anyone who can read the data directory can take the profiles and, with the vault key, the secrets. The design keeps three things apart: the **agent** (a model and its tools), the **operator** (the person at the machine), and **web pages** (which are untrusted, including the ones the agent visits).
+
+## Trust boundaries
+
+### The agent and the operator
+
+The agent and the operator have different credentials and different powers. See [concepts.md](concepts.md#operator-and-agent).
+
+- The **agent token** (and every [API key](remote-access.md)) can call tools: open pages, click, fill, read, take screenshots, manage its sessions and profiles, and ask for a secret.
+- The **operator token** is for the person: handing secrets over, answering secret requests, pausing and taking over sessions, forcing a session closed, reading recordings and metrics, managing webhooks, signing in to the dashboard and stopping the service. Agents never get it. The service refuses the operator token on agent routes and the agent token on operator routes (`OPERATOR_ONLY`, `AGENT_ONLY`).
+- **Secret values never reach the agent.** It types `<secret>NAME</secret>`; the value comes from the vault (or from the program that started the service), is typed only on the sites the secret allows, and is replaced by `[secret:NAME]` in every result, snapshot, log, recording and event. No agent tool can store or read a value. See [secrets.md](secrets.md#what-never-reaches-the-model) for the full list and the limits (text a page draws into a canvas, an image or a video is not masked in screenshots).
+- **CAPTCHAs, bot checks and sign-in walls go to a person.** The service recognises them and can pause the session for a human; it never solves or gets around them. See [human-in-the-loop.md](human-in-the-loop.md).
+
+An agent can still do anything the browser can do on the sites it can reach, including with your sign-ins. Agents can be misled by what pages say (prompt injection). Limit what an agent can reach: give it throwaway sessions unless it needs a profile, give each secret the narrowest sites, and use `mcp.tools` or an API key's `--tools` to take away tools it does not need (for example `eval`).
+
+### Web pages and the service
+
+Pages in the driven browser can send requests to loopback addresses, so the local API defends itself against them:
+
+- every route needs a bearer token (`UNAUTHORIZED` otherwise);
+- a request over TCP must carry a loopback `Host` (or one listed in `server.allowed_hosts`), which defeats DNS rebinding;
+- a request with a browser `Origin` that is not listed in `server.allowed_origins` is refused (`FORBIDDEN_ORIGIN`), and no CORS headers are ever sent;
+- the Unix socket is mode `0600` in a `0700` directory, which browsers cannot reach;
+- the dashboard refuses bearer tokens altogether and uses a one-time sign-in link and a SameSite=Strict cookie (see [human-in-the-loop.md](human-in-the-loop.md#how-the-dashboard-is-kept-from-agents)).
+
+Scripts the agent runs in a page (the `eval` tool) are treated as untrusted too: a site where agent script ran is marked, and secrets are not typed there until the site has been cleaned (see `secrets.scripted_sites` in [secrets.md](secrets.md#scripted-sites)).
+
+Chrome keeps its own sandbox. The service has no setting that turns it off for a normal user. On Linux as root, Chrome's sandbox cannot work, so the service adds `--no-sandbox` and warns: a compromised page would then not be confined. The Docker image runs as an unprivileged user for that reason (see [docker.md](docker.md#chromes-sandbox)).
+
+### Other users of the machine
+
+Directories are created `0700` and token and key files `0600`; a symlinked data directory is refused. Metrics take the operator token, because other local users and pages can reach the loopback port. The vault refuses a key file that others can read or write, and a key file inside the data directory.
+
+### Other machines
+
+With the defaults the service listens on loopback and a Unix socket only. Listening anywhere else needs `server.allow_remote = true`, both tokens set explicitly, and TLS (or an explicit `server.insecure_remote = true`). Agents on other machines use API keys with optional expiry, address, tool, profile, secret and rate limits; the agent token and the operator token are refused from other machines unless you allow them. Repeated refused credentials from one address lock it out for a while. See [remote-access.md](remote-access.md#threat-model).
+
+### Releases and updates
+
+`install.sh` and `reya-browser update` download release archives from GitHub over HTTPS and check them against the release's `checksums.txt` (SHA-256). Releases are not signed yet, so a checksum file from a compromised release would not be detected. `reya-browser browser install` checks Chrome for Testing downloads against the published hashes when there are some. The daily update check only reads which release is newest; it never downloads anything (see [service.md](service.md)).
+
+## What is not covered
+
+- Someone who controls your account on the machine, or can read the data directory and the vault key, has everything the service has.
+- A site can still tell that it is being automated by means the [stealth](stealth.md) measures do not cover; stealth is not a security boundary.
+- The service cannot stop an agent from doing harm on a site it is allowed to use. Reya Browser is for automating your own accounts and workflows: see the [acceptable use policy](../ACCEPTABLE_USE.md).
+- This page describes macOS and Linux. Windows support is new: the README's [Windows](../README.md#windows) section lists what differs there.
+
+## Hardening checklist
+
+- Keep the defaults: loopback and the Unix socket only, `server.allow_remote = false`, `server.operator_remote = false`, `server.agent_token_remote = false`.
+- Run as a normal user, never as root, so Chrome keeps its sandbox. In Docker, keep the provided seccomp profile instead of `seccomp=unconfined`.
+- Do not put tokens in `config.toml` in plain text unless the file is `0600`; prefer the generated token files or `server.api_token_file` and `server.operator_token_file`.
+- Keep the vault key out of the data directory (OS keyring, or `REYA_BROWSER_VAULT_KEY_FILE` pointing elsewhere), and back it up separately.
+- Give each secret the narrowest `--domains`, and `--sessions` where it applies. Avoid `--any-domain`.
+- Use throwaway sessions for agents that do not need a signed-in profile.
+- Turn off tools an agent does not need with `mcp.tools` (or a key's `--tools`), especially `eval`.
+- Leave `secrets.scripted_sites` at `auto` or set it to `refuse`.
+- Set `walls.on_detect = "pause"` if a person should look at every CAPTCHA or bot check.
+- For remote agents: TLS (`server.tls_cert`, `server.tls_key`), one API key per agent with `--expires`, `--cidr` and the fewest tools, profiles and secrets; list reverse proxies in `server.trusted_proxies`; keep the dashboard local (`dashboard.allow_remote = false`).
+- Keep `record.retention_days` short if recordings may hold personal data, and remember that `record.keep_network = "bodies"` keeps response bodies.
+- Send `secret.requested`, `stealth.wall` and `session.paused` to a [webhook](observability.md#webhooks) so a person is told when an agent waits.
+- Run `reya-browser doctor` after changing the configuration; it checks file modes, keys, certificates and the vault.
+
+## Reporting a vulnerability
+
+See [SECURITY.md](../SECURITY.md).

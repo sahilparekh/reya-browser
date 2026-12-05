@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // Upload limits used when UploadPolicy leaves them zero.
@@ -104,7 +104,7 @@ func (p UploadPolicy) roots() []string {
 }
 
 // alwaysDenied are refused even inside a root.
-var alwaysDenied = []string{"/etc", "/private/etc", "/proc", "/sys", "/dev", "/var/run", "/private/var/run"}
+var alwaysDenied = systemDenied()
 
 // homeDenied lists folders of the home (relative to it) whose files are
 // refused unless the root itself lies inside the folder: other programs'
@@ -112,8 +112,12 @@ var alwaysDenied = []string{"/etc", "/private/etc", "/proc", "/sys", "/dev", "/v
 func homeDenied() []string {
 	list := []string{".ssh", ".gnupg", ".aws", ".azure", ".config", ".local/share", ".kube", ".docker",
 		".password-store", ".mozilla", ".pki", ".gcloud", ".cache", ".thunderbird", ".var"}
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		list = append(list, "Library")
+	case "windows":
+		// Roaming and local application data: browser profiles, credentials, keys.
+		list = append(list, "AppData")
 	}
 	return list
 }
@@ -154,6 +158,14 @@ func (p UploadPolicy) open(path string) (*os.File, CheckedFile, error) {
 			fmt.Sprintf("%q is not an absolute path", path), p.hint())
 	}
 	clean := filepath.Clean(path)
+	// On Windows, nothing is touched before the path is known to be a plain local path inside a
+	// root: resolving a UNC or device path would already connect to the host or device it names.
+	if err := winpath.Guard(path); err != nil {
+		return nil, CheckedFile{}, notAllowed("is not a plain local path (network shares and devices are refused)")
+	}
+	if lexicalRootCheck && !p.lexicallyInRoot(clean) {
+		return nil, CheckedFile{}, notAllowed("is not inside an upload root")
+	}
 	real, err := filepath.EvalSymlinks(clean)
 	if err != nil {
 		// Say only "not found" for a place files may come from.
@@ -177,7 +189,7 @@ func (p UploadPolicy) open(path string) (*os.File, CheckedFile, error) {
 		return nil, CheckedFile{}, action.New(CodeUploadNotAFile, clean+" is not a regular file",
 			"Give the path of a file, not a directory or device.")
 	}
-	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(real, openUploadFlags, 0)
 	if err != nil {
 		return nil, CheckedFile{}, action.Wrap(err, CodeUploadPathNotAllowed, clean+" cannot be opened", p.hint())
 	}
@@ -186,7 +198,7 @@ func (p UploadPolicy) open(path string) (*os.File, CheckedFile, error) {
 		f.Close()
 		return nil, CheckedFile{}, notAllowed("changed while it was checked")
 	}
-	if links(ffi) > 1 {
+	if links(f, ffi) > 1 {
 		f.Close()
 		return nil, CheckedFile{}, notAllowed("has other names (hard links); copy it into " + root + " instead")
 	}
@@ -204,12 +216,35 @@ func (p UploadPolicy) open(path string) (*os.File, CheckedFile, error) {
 	return f, CheckedFile{Path: real, Name: filepath.Base(real), Size: ffi.Size()}, nil
 }
 
-// links returns the number of names of a file (1 where unknown).
-func links(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Nlink)
+// lexicalRootCheck makes open require a path spelled inside a root before it resolves anything.
+// It is on for Windows, where resolving a path can reach the network; elsewhere a path may reach
+// a root through a link (/tmp and /private/tmp on macOS), and the checks after resolving decide.
+var lexicalRootCheck = runtime.GOOS == "windows"
+
+// lexicallyInRoot reports whether clean is spelled inside one of the roots, as configured or as
+// resolved, comparing whole elements without letter case (Windows paths ignore it). It touches
+// only the roots, which come from the operator.
+func (p UploadPolicy) lexicallyInRoot(clean string) bool {
+	in := func(path, root string) bool {
+		root = filepath.Clean(root)
+		if !filepath.IsAbs(root) {
+			return false
+		}
+		rel, err := filepath.Rel(strings.ToLower(root), strings.ToLower(path))
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
+			!filepath.IsAbs(rel)
 	}
-	return 1
+	for _, r := range append([]string{p.StagingDir, p.DownloadDir}, p.Roots...) {
+		if r != "" && in(clean, r) {
+			return true
+		}
+	}
+	for _, r := range p.roots() {
+		if in(clean, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // realParent resolves the deepest existing folder above path.

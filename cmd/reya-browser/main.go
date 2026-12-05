@@ -9,8 +9,8 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cli"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/rrweb"
+	"github.com/sahilparekh/reya-browser/internal/selfupdate"
 	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
-	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
 // Set by the release build via -ldflags.
@@ -21,12 +21,28 @@ var (
 )
 
 func main() {
+	// Windows: remove binaries an earlier update moved aside and that no process runs any more.
+	if exe, err := os.Executable(); err == nil {
+		selfupdate.CleanupOld(exe)
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// simpleUsage is the -h text of the commands that take no flags.
+var simpleUsage = map[string]string{
+	"version":  "Usage: reya-browser version\n\nPrint the version, commit and build date.\n",
+	"paths":    "Usage: reya-browser paths\n\nPrint the data, config, cache, run and log directories.\n",
+	"licenses": "Usage: reya-browser licenses\n\nPrint the notices of the data and code the program bundles.\n",
+	"licences": "Usage: reya-browser licenses\n\nPrint the notices of the data and code the program bundles.\n",
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		usage(stdout)
+		return 0
+	}
+	if u, ok := simpleUsage[args[0]]; ok && helpRequested(args[1:]) {
+		fmt.Fprint(stdout, u)
 		return 0
 	}
 	switch args[0] {
@@ -100,7 +116,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			return runVault(args, env, stdout, stderr)
 		}
-		if spec, ok := cli.Lookup(tools.Default(), args[0]); ok {
+		if spec, ok := cli.Lookup(cliTools(), args[0]); ok {
 			return runTool(spec, args[1:], os.Stdin, stdout, stderr)
 		}
 		fmt.Fprintf(stderr, "reya-browser: unknown command %q; run `reya-browser help`\n", args[0])
@@ -156,9 +172,10 @@ Commands:
   webhook list | secret ID | rotate | test ID
                                    list webhook endpoints, print one's signing secret, replace
                                    the signing key, or send a signed test event
-  trace list | log SESSION [--last N] | export SESSION [--out FILE]
+  trace list | log SESSION [--last N] | export SESSION [--out FILE] | dom SESSION [on|off]
                                    the action log of what agents did: list recordings, show
-                                   one, or write a trace archive (actions, network, screenshots)
+                                   one, write a trace archive (actions, network, screenshots),
+                                   or turn a running session's DOM recording on or off
   replay list | show NAME | save SESSION NAME | import FILE | delete NAME | run NAME
                                    replay scripts: a recorded task kept as steps that run
                                    again without a model (reya-browser replay help)
@@ -166,10 +183,7 @@ Commands:
 
 Tools (reya-browser <tool> --help for flags):
 `)
-	for _, s := range tools.Default().All() {
-		if s.Planned {
-			continue
-		}
+	for _, s := range cliTools().Listed() {
 		fmt.Fprintf(w, "  %-10s %s\n", s.Name, s.Description)
 	}
 	fmt.Fprint(w, `

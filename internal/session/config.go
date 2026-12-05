@@ -7,6 +7,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // Viewport is the browser window size.
@@ -79,7 +80,9 @@ var (
 // ValidateName checks a user-chosen session name. Names that look like generated ids are
 // refused, so a name can never shadow another session's id.
 func ValidateName(name string) error {
-	if !nameRE.MatchString(name) || idRE.MatchString(name) {
+	// A Windows device name (CON, nul, COM1 ...) is refused on every OS: the session's download
+	// folder is named after it.
+	if !nameRE.MatchString(name) || idRE.MatchString(name) || winpath.IsDeviceName(name) {
 		return action.New(CodeNameInvalid, fmt.Sprintf("%q is not a valid session name", clip(name, 80)),
 			`Use 1-64 letters, digits, '_' or '-', starting with a letter or digit, and not of the form s_xxxxxx (for example "gh" or "checkout-2").`)
 	}

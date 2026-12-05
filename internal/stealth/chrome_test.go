@@ -219,7 +219,7 @@ func TestChromeHeadlessIdentity(t *testing.T) {
 
 	pg := views["page"]
 	sc, win := pg.Screen, pg.Window
-	ps, pw := p.Screen, p.Window
+	ps, pw := id.HeadlessScreen(), id.Persona().Window
 	if sc == nil || win == nil {
 		t.Fatal("page reported no screen")
 	}

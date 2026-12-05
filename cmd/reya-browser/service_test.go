@@ -5,10 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
+	"github.com/sahilparekh/reya-browser/internal/selfupdate"
 	"github.com/sahilparekh/reya-browser/internal/service"
 )
 
@@ -61,6 +64,28 @@ func TestServiceUsage(t *testing.T) {
 	}
 }
 
+// A binary other accounts could replace is never registered to run at every login.
+func TestServiceInstallRefusesBinaryOthersCanReplace(t *testing.T) {
+	env, r := testServiceEnv(t, "linux", 1000)
+	dir := t.TempDir()
+	env.Exe = filepath.Join(dir, "reya-browser")
+	if err := os.WriteFile(env.Exe, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := permtest.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = permtest.Chmod(dir, 0o700) })
+	env.CheckBinary = selfupdate.CheckBinaryLocation
+	var out, errb bytes.Buffer
+	if code := runService([]string{"install"}, env, &out, &errb); code != 1 || !strings.Contains(errb.String(), "another account could replace") {
+		t.Fatalf("exit %d, %q", code, errb.String())
+	}
+	if len(r.calls) > 0 {
+		t.Fatalf("a refused install ran %q", r.calls)
+	}
+}
+
 func TestServiceInstallRefusesRoot(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		env, r := testServiceEnv(t, goos, 0)
@@ -76,6 +101,7 @@ func TestServiceInstallRefusesRoot(t *testing.T) {
 
 // A temporary or versioned binary path is warned about, not refused.
 func TestServiceInstallWarnsAboutPassingBinaries(t *testing.T) {
+	unixJobsOnly(t)
 	env, _ := testServiceEnv(t, "darwin", 501)
 	env.Exe = "/private/var/folders/x/go-build123/b001/exe/reya-browser"
 	var out, errb bytes.Buffer
@@ -110,6 +136,9 @@ func TestInvokedPathKeepsTheLink(t *testing.T) {
 	}
 	link := filepath.Join(dir, "reya-browser")
 	if err := os.Symlink(real, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symbolic link needs Developer Mode or an elevated token on Windows")
+		}
 		t.Fatal(err)
 	}
 	if got := invokedPath(link, real); got != link {
@@ -128,6 +157,7 @@ func TestInvokedPathKeepsTheLink(t *testing.T) {
 }
 
 func TestServiceStatusSaysBinaryIsGone(t *testing.T) {
+	unixJobsOnly(t)
 	env, _ := testServiceEnv(t, "darwin", 501)
 	gone := filepath.Join(t.TempDir(), "gone", "reya-browser")
 	plist := filepath.Join(env.Home, "Library", "LaunchAgents", "ai.reya.browser.plist")
@@ -149,6 +179,7 @@ func TestServiceStatusSaysBinaryIsGone(t *testing.T) {
 }
 
 func TestServiceInstallRefusesWhileStartedByHand(t *testing.T) {
+	unixJobsOnly(t)
 	env, _ := testServiceEnv(t, "darwin", 501)
 	env.Running = func(config.Dirs) bool { return true }
 	var out, errb bytes.Buffer
@@ -158,6 +189,7 @@ func TestServiceInstallRefusesWhileStartedByHand(t *testing.T) {
 }
 
 func TestServiceInstallDarwinWritesPlist(t *testing.T) {
+	unixJobsOnly(t)
 	env, r := testServiceEnv(t, "darwin", 501)
 	var out, errb bytes.Buffer
 	// The fake fails every command, so the load fails after the plist is written.
@@ -180,6 +212,7 @@ func TestServiceInstallDarwinWritesPlist(t *testing.T) {
 }
 
 func TestServiceStatusNotInstalled(t *testing.T) {
+	unixJobsOnly(t)
 	env, _ := testServiceEnv(t, "darwin", 501)
 	var out, errb bytes.Buffer
 	if code := runService([]string{"status", "--json"}, env, &out, &errb); code != 3 || !strings.Contains(out.String(), `"installed":false`) {
@@ -191,5 +224,46 @@ func TestServiceStatusNotInstalled(t *testing.T) {
 	// systemctl --user does not answer: status says why.
 	if code := runService([]string{"status"}, env, &out, &errb); code != 1 || !strings.Contains(errb.String(), "systemctl --user cannot reach") {
 		t.Fatalf("exit %d, %q %q", code, out.String(), errb.String())
+	}
+}
+
+// unixJobsOnly skips a test of the launchd or systemd job, whose Unix paths are not absolute on
+// Windows; those run on macOS and Linux, and the Scheduled Task has tests of its own.
+func unixJobsOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd jobs take Unix paths")
+	}
+}
+
+// On Windows the job is a Scheduled Task. A directory variable of the shell that is not stored
+// for the account refuses the install (the task would not get it); a stored one goes through,
+// and nothing but schtasks is asked.
+func TestServiceInstallWindowsTask(t *testing.T) {
+	env, r := testServiceEnv(t, "windows", -1)
+	env.Exe = filepath.Join(t.TempDir(), "reya-browser.exe")
+	env.UserID = "S-1-5-21-1-2-3-1001"
+	stored := map[string]string{}
+	env.Persistent = func(n string) (string, bool) { v, ok := stored[n]; return v, ok }
+	var out, errb bytes.Buffer
+	if code := runService([]string{"install"}, env, &out, &errb); code != 1 || !strings.Contains(errb.String(), "setx REYA_BROWSER_HOME") || len(r.calls) > 0 {
+		t.Fatalf("unstored variable: exit %d, %q, calls %q", code, errb.String(), r.calls)
+	}
+	stored["REYA_BROWSER_HOME"] = env.Getenv("REYA_BROWSER_HOME")
+	errb.Reset()
+	// The fake fails every command, so registering the task fails after its record is written.
+	code := runService([]string{"install"}, env, &out, &errb)
+	dirs, _ := env.Dirs()
+	b, err := os.ReadFile(filepath.Join(dirs.Data, "reya-browser-task.xml"))
+	if code != 1 || err != nil || !strings.Contains(string(b), "<UserId>S-1-5-21-1-2-3-1001</UserId>") || strings.Contains(string(b), "REYA_BROWSER_HOME") {
+		t.Fatalf("exit %d, %q, record %v %q", code, errb.String(), err, b)
+	}
+	for _, c := range r.calls {
+		if !strings.HasPrefix(c, "schtasks ") && !strings.HasPrefix(c, "powershell.exe ") {
+			t.Errorf("asked %q", c)
+		}
+	}
+	if !strings.Contains(strings.Join(r.calls, "\n"), "schtasks /Create /TN "+service.TaskName(env.UserID)+" /XML ") {
+		t.Errorf("calls %q", r.calls)
 	}
 }

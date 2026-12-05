@@ -140,9 +140,10 @@ type DeriveOptions struct {
 	Engine string
 	// ChromeMajor is the browser's major version, recorded for drift checks.
 	ChromeMajor int
-	// Screen is the real display, when it is known (a headful browser).
-	// It is recorded as observed. Nil picks a common screen for the host OS
-	// (headless and virtual displays).
+	// Screen is the real display, when it is known (HostScreen, or read
+	// from a headful browser). It is recorded as observed, and a headless
+	// browser shows it too. Nil picks a common screen for the host OS (no
+	// readable display, virtual displays).
 	Screen *Screen
 	// Geo is the location (supplied by the caller or a GeoProvider). Nil
 	// keeps the host's own time zone and language.
@@ -292,10 +293,26 @@ func (p *Persona) ChromeChanged(major int) bool {
 	return p.Host.ChromeMajor != 0 && major != 0 && p.Host.ChromeMajor != major
 }
 
-// Screen tables for personas without an observed display. Sizes and weights
-// follow common desktop resolutions per OS; a Mac persona gets a Retina
-// display (DPR 2, 30-bit colour, menu bar above the available area), as real
-// Macs report.
+// Screen tables for personas without an observed display: a session
+// whose real display cannot be read before launch (Linux and Windows, a Mac
+// without a window server session; see HostScreen). Sizes and weights follow
+// common desktop resolutions per OS.
+//
+// A Mac persona is a Mac driving an external sRGB monitor (colour depth 24,
+// menu bar above the available area, no notch), not a built-in display.
+// Such a screen is shown by a headless browser, and headless Chrome reports
+// 8 bits per colour and an sRGB gamut to CSS ((color: 8), (color-gamut:
+// srgb), (dynamic-range: standard)) whatever its screen says; only
+// screen.colorDepth follows the --screen-info switch. The built-in
+// displays of current Macs are wide-gamut, so a real Chrome on one reports
+// screen.colorDepth 30, (color: 10) and (color-gamut: p3): an invented
+// built-in size contradicts itself in headless, and a notch laptop's size
+// also names a model whose chip the page can compare with WebGL's renderer
+// (a 16-inch MacBook Pro has no base M-series chip). Any Mac can drive an
+// external monitor, and a Mac mini or Mac Studio always does. The menu bar
+// of a display without a notch is 25 CSS pixels; the Dock is hidden (it
+// would otherwise take its height off the bottom). A 2560x1440 monitor at
+// ratio 1 is left out: a public fingerprint checker flagged it as masked.
 type screenChoice struct {
 	s      Screen
 	weight int
@@ -310,11 +327,18 @@ var (
 		{Screen{Width: 2560, Height: 1440, DPR: 1, ColorDepth: 24}, 12},
 	}
 	macScreens = []screenChoice{
-		{Screen{Width: 1440, Height: 900, AvailTop: 25, DPR: 2, ColorDepth: 30}, 30},
-		{Screen{Width: 1512, Height: 982, AvailTop: 38, DPR: 2, ColorDepth: 30}, 40},
-		{Screen{Width: 1728, Height: 1117, AvailTop: 38, DPR: 2, ColorDepth: 30}, 30},
+		// A 4K monitor at its default "looks like 1920x1080".
+		{Screen{Width: 1920, Height: 1080, AvailTop: macMenuBar, DPR: 2, ColorDepth: 24}, 45},
+		// A full-HD monitor.
+		{Screen{Width: 1920, Height: 1080, AvailTop: macMenuBar, DPR: 1, ColorDepth: 24}, 30},
+		// A 4K monitor at "looks like 2560x1440".
+		{Screen{Width: 2560, Height: 1440, AvailTop: macMenuBar, DPR: 2, ColorDepth: 24}, 25},
 	}
 )
+
+// macMenuBar is the height of the macOS menu bar on a display without a
+// notch, in CSS pixels, as Chrome reports it (screen.availTop).
+const macMenuBar = 25
 
 // windowsTaskbar is the height of the Windows taskbar below the available
 // area.
@@ -360,15 +384,25 @@ var commonWindows = [][2]int{
 // minWindow is the smallest window chooseWindow makes, if the screen allows.
 const minWindow = 640
 
+// windowCascade is where Chrome puts a window it is given no position for:
+// this far right of and below the top-left corner of the screen's available
+// area. A headless browser is never given one (see Identity.Launch), so its
+// window must fit from there.
+const windowCascade = 22
+
 // chooseWindow picks a window inside the screen's available area: either
 // nearly maximized (the available size minus up to 80 px) or a common size
-// that fits, placed near the top-left of the available area. It never returns
-// a well-known automation size.
+// that fits, placed near the top-left of the available area. It is small
+// enough to fit inside the available area from Chrome's default place too
+// (windowCascade), where a headless browser puts it. It never returns a
+// well-known automation size.
 func chooseWindow(r *rng, s Screen) Window {
+	maxW := max(s.AvailWidth-windowCascade, min(s.AvailWidth, 200))
+	maxH := max(s.AvailHeight-windowCascade, min(s.AvailHeight, 200))
 	var w, h int
 	var fits [][2]int
 	for _, c := range commonWindows {
-		if c[0] <= s.AvailWidth && c[1] <= s.AvailHeight {
+		if c[0] <= maxW && c[1] <= maxH {
 			fits = append(fits, c)
 		}
 	}
@@ -376,17 +410,32 @@ func chooseWindow(r *rng, s Screen) Window {
 		c := fits[r.intn(len(fits))]
 		w, h = c[0], c[1]
 	} else {
-		w = s.AvailWidth - r.between(0, 80)
-		h = s.AvailHeight - r.between(0, 80)
+		w = maxW - r.between(0, 80)
+		h = maxH - r.between(0, 80)
 	}
-	w = max(min(w, s.AvailWidth), min(minWindow, s.AvailWidth))
-	h = max(min(h, s.AvailHeight), min(minWindow, s.AvailHeight))
+	w = max(min(w, maxW), min(minWindow, maxW))
+	h = max(min(h, maxH), min(minWindow, maxH))
 	for bannedWindow(w, h) {
 		h -= r.between(10, 40)
 	}
 	x := s.AvailLeft + r.between(0, min(60, s.AvailWidth-w))
 	y := s.AvailTop + r.between(0, min(40, s.AvailHeight-h))
 	return Window{Width: w, Height: h, X: x, Y: y}
+}
+
+// headlessWindow is the window a headless browser shows for w on s: at
+// Chrome's default place (windowCascade), since a headless launch gives no
+// position, and shrunk to fit inside the available area from there (a
+// persona stored before windows were chosen that way can be larger). A real
+// Chrome never opens a window that reaches past the available area.
+func headlessWindow(w Window, s Screen) Window {
+	w.X, w.Y = s.AvailLeft+windowCascade, s.AvailTop+windowCascade
+	w.Width = max(min(w.Width, s.AvailWidth-windowCascade), 1)
+	w.Height = max(min(w.Height, s.AvailHeight-windowCascade), 1)
+	for bannedWindow(w.Width, w.Height) {
+		w.Height -= 16
+	}
+	return w
 }
 
 var engineName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)

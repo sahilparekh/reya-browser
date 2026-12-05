@@ -1,9 +1,10 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package vault
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 )
 
@@ -23,3 +24,9 @@ func lockFile(*os.File, bool) error {
 }
 
 func unlockFile(*os.File) error { return nil }
+
+func syncDirOS(string) (bool, error) { return false, nil }
+
+func privateOS(string, *os.File, os.FileInfo, *slog.Logger) (bool, error) { return false, nil }
+
+func keyFileOS(*os.File, os.FileInfo, string, os.FileInfo) (bool, error) { return false, nil }

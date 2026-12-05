@@ -1,0 +1,807 @@
+package main
+
+import (
+	"bytes"
+	"encoding"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/cli"
+	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/httpapi"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/webhook"
+)
+
+// formatVersion is the version of surface.json's own layout.
+const formatVersion = 1
+
+// Surface is the public surface of the service as checked into docs/api/surface.json.
+type Surface struct {
+	Comment       string         `json:"$comment"`
+	Format        int            `json:"format"`
+	API           int            `json:"api"`
+	ClientHeader  string         `json:"client_header"`
+	Tools         []Tool         `json:"tools"`
+	Envelope      []Object       `json:"result_envelope"`
+	ErrorCodes    []ErrorCode    `json:"error_codes"`
+	Events        Events         `json:"events"`
+	Routes        []Route        `json:"routes"`
+	Config        []ConfigKey    `json:"config"`
+	Env           []EnvVar       `json:"env"`
+	CLI           []Command      `json:"cli"`
+	ToolExitCodes map[string]int `json:"tool_exit_codes"`
+}
+
+// Tool is one served tool.
+type Tool struct {
+	Name               string      `json:"name"`
+	Title              string      `json:"title"`
+	Description        string      `json:"description"`
+	Annotations        Annotations `json:"annotations"`
+	ReadOnlyActions    []string    `json:"read_only_actions,omitempty"`
+	DestructiveActions []string    `json:"destructive_actions,omitempty"`
+	HumanActions       []string    `json:"human_actions,omitempty"`
+	// CLICommand is false for a tool that has no `reya-browser <tool>` command (a tool only part of
+	// which is built is served over MCP and HTTP, but not as a one-shot command).
+	CLICommand  bool            `json:"cli_command"`
+	Positionals []string        `json:"cli_positionals,omitempty"`
+	Aliases     []string        `json:"cli_aliases,omitempty"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	Examples    []Example       `json:"examples,omitempty"`
+}
+
+// Annotations are a tool's behaviour hints.
+type Annotations struct {
+	ReadOnly    bool `json:"read_only"`
+	Destructive bool `json:"destructive"`
+	Idempotent  bool `json:"idempotent"`
+	OpenWorld   bool `json:"open_world"`
+}
+
+// Example is one invocation of a tool.
+type Example struct {
+	CLI  string `json:"cli"`
+	Args string `json:"args"`
+}
+
+// Object is one type of the result envelope.
+type Object struct {
+	Name   string  `json:"name"`
+	Fields []Field `json:"fields"`
+}
+
+// Field is one member of an envelope type.
+type Field struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Required bool   `json:"required"`
+	Doc      string `json:"doc,omitempty"`
+}
+
+// ErrorCode is one stable error code.
+type ErrorCode struct {
+	Code     string   `json:"code"`
+	Status   int      `json:"http_status"`
+	Meaning  string   `json:"meaning,omitempty"`
+	Packages []string `json:"packages"`
+}
+
+// Events are the event types.
+type Events struct {
+	// Envelope is the JSON members of every event.
+	Envelope []string `json:"envelope"`
+	// Webhook are the types a webhook endpoint may receive.
+	Webhook []string `json:"webhook"`
+	// WebhookDefault is webhooks.events when the configuration sets none.
+	WebhookDefault []string `json:"webhook_default"`
+	// WebhookTest is the type of a test delivery.
+	WebhookTest string `json:"webhook_test"`
+	// InCode are the event and notice types found in the service's packages (best effort):
+	// Event… constants, literal types handed to publishing helpers, and literal Type members of
+	// struct literals.
+	InCode []string `json:"in_code"`
+}
+
+// Route is one HTTP route.
+type Route struct {
+	Pattern string            `json:"pattern"`
+	Methods map[string]string `json:"methods"`
+}
+
+// ConfigKey is one configuration key.
+type ConfigKey struct {
+	Key     string   `json:"key"`
+	Type    string   `json:"type"`
+	Default string   `json:"default"`
+	Env     []string `json:"env"`
+	Doc     string   `json:"doc,omitempty"`
+}
+
+// EnvVar is an environment variable that is not a configuration key.
+type EnvVar struct {
+	Name    string `json:"name"`
+	Purpose string `json:"purpose"`
+}
+
+// Command is one CLI command (not a tool command).
+type Command struct {
+	Command   string   `json:"command"`
+	Aliases   []string `json:"aliases,omitempty"`
+	Flags     []string `json:"flags"`
+	ExitCodes []int    `json:"exit_codes,omitempty"`
+}
+
+// build collects the surface from the code. cliCommands is the CLI part, gathered separately
+// (it runs the binary).
+func build(root string, cliCommands []Command) (*Surface, error) {
+	s := &Surface{
+		Comment:      "Generated by docs/gen from the service's code; do not edit. See docs/versioning.md.",
+		Format:       formatVersion,
+		API:          httpapi.API,
+		ClientHeader: httpapi.ClientHeader,
+		CLI:          cliCommands,
+	}
+	var err error
+	if s.Tools, err = buildTools(); err != nil {
+		return nil, err
+	}
+	if s.Envelope, err = buildEnvelope(root); err != nil {
+		return nil, err
+	}
+	if s.ErrorCodes, err = buildErrorCodes(root); err != nil {
+		return nil, err
+	}
+	if s.Events, err = buildEvents(root); err != nil {
+		return nil, err
+	}
+	if s.Routes, err = buildRoutes(); err != nil {
+		return nil, err
+	}
+	if s.Config, err = buildConfig(root); err != nil {
+		return nil, err
+	}
+	s.Env = buildEnv()
+	s.ToolExitCodes = map[string]int{}
+	for _, c := range s.ErrorCodes {
+		r := tools.ErrorResult(action.New(action.Code(c.Code), "", ""))
+		if n := cli.ExitCode(r); n != 1 {
+			s.ToolExitCodes[c.Code] = n
+		}
+	}
+	return s, nil
+}
+
+// encode renders a value as indented JSON with <, > and & left readable.
+func encode(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return unescapeHTML(buf.Bytes()), nil
+}
+
+// unescapeHTML undoes the escaping of <, > and & inside JSON strings that the schema library
+// does itself, leaving every other escape as it is.
+func unescapeHTML(b []byte) []byte {
+	repl := map[string]byte{"003c": '<', "003e": '>', "0026": '&'}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' || i+1 >= len(b) {
+			out = append(out, b[i])
+			continue
+		}
+		if b[i+1] == 'u' && i+5 < len(b) {
+			if r, ok := repl[string(b[i+2:i+6])]; ok {
+				out = append(out, r)
+				i += 5
+				continue
+			}
+		}
+		out = append(out, b[i], b[i+1])
+		i++
+	}
+	return out
+}
+
+// ---- tools ----
+
+// served returns the tools the service serves with the default tool filter, in catalog order,
+// each with the schema it is served on (the same way sdk/gen finds them).
+func served() ([]*tools.ToolSpec, error) {
+	h := map[string]tools.Handler{}
+	for _, s := range tools.All() {
+		if s.Servable() {
+			h[s.Name] = tools.NotImplemented
+		}
+	}
+	reg, err := tools.Default().Bind(h)
+	if err != nil {
+		return nil, err
+	}
+	return reg.Listed(), nil
+}
+
+func buildTools() ([]Tool, error) {
+	specs, err := served()
+	if err != nil {
+		return nil, err
+	}
+	var out []Tool
+	for _, s := range specs {
+		raw, err := json.Marshal(s.Schema())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Name, err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return nil, err
+		}
+		t := Tool{
+			Name: s.Name, Title: s.Title, Description: s.Description,
+			Annotations: Annotations{ReadOnly: s.Annotations.ReadOnly, Destructive: s.Annotations.Destructive,
+				Idempotent: s.Annotations.Idempotent, OpenWorld: s.Annotations.OpenWorld},
+			ReadOnlyActions: s.ReadOnlyActions, DestructiveActions: s.DestructiveActions, HumanActions: s.HumanActions,
+			CLICommand:  !catalogPlanned(s.Name),
+			Positionals: s.CLI.Positionals, Aliases: s.CLI.Aliases,
+			InputSchema: json.RawMessage(compact.Bytes()),
+		}
+		for _, e := range s.Examples {
+			t.Examples = append(t.Examples, Example{CLI: e.CLI, Args: e.Args})
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// catalogPlanned reports whether a tool has no built part at all, so the command line answers
+// NOT_IMPLEMENTED for it (the command line serves a planned tool's built part, as MCP does).
+func catalogPlanned(name string) bool {
+	s, ok := tools.Default().Lookup(name)
+	return ok && !s.Servable()
+}
+
+// ---- the result envelope ----
+
+func buildEnvelope(root string) ([]Object, error) {
+	docs, err := structDocs(filepath.Join(root, "internal", "tools"), filepath.Join(root, "internal", "action"))
+	if err != nil {
+		return nil, err
+	}
+	var objs []Object
+	seen := map[reflect.Type]bool{}
+	var queue []reflect.Type
+	var typeName func(t reflect.Type) string
+	typeName = func(t reflect.Type) string {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		switch {
+		case t == reflect.TypeFor[[]byte]():
+			return "string (base64)"
+		case t.Kind() == reflect.Interface:
+			return "any"
+		}
+		switch t.Kind() {
+		case reflect.String:
+			return "string"
+		case reflect.Bool:
+			return "boolean"
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			return "integer"
+		case reflect.Float32, reflect.Float64:
+			return "number"
+		case reflect.Slice:
+			return "array of " + typeName(t.Elem())
+		case reflect.Struct:
+			if !seen[t] {
+				seen[t] = true
+				queue = append(queue, t)
+			}
+			return objectName(t)
+		}
+		return t.String()
+	}
+	queue = append(queue, reflect.TypeFor[tools.Result]())
+	seen[reflect.TypeFor[tools.Result]()] = true
+	for len(queue) > 0 {
+		t := queue[0]
+		queue = queue[1:]
+		o := Object{Name: objectName(t)}
+		for _, f := range reflect.VisibleFields(t) {
+			if f.Anonymous || !f.IsExported() {
+				continue
+			}
+			jn, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if jn == "-" {
+				continue
+			}
+			if jn == "" {
+				jn = f.Name
+			}
+			optional := strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero")
+			o.Fields = append(o.Fields, Field{Name: jn, Type: typeName(f.Type), Required: !optional,
+				Doc: docs[path.Base(t.PkgPath())+"."+t.Name()+"."+f.Name]})
+		}
+		if t == reflect.TypeFor[tools.Result]() {
+			// The image rides beside the envelope's own fields (see tools.AppendImageJSON).
+			o.Fields = append(o.Fields, Field{Name: "image", Type: typeName(reflect.TypeFor[tools.Image]()),
+				Doc: "Inline image content (a screenshot): its MIME type and base64 data."})
+		}
+		objs = append(objs, o)
+	}
+	return objs, nil
+}
+
+func objectName(t reflect.Type) string {
+	if t == reflect.TypeFor[action.Error]() {
+		return "ErrorInfo"
+	}
+	return t.Name()
+}
+
+// structDocs reads the doc comments of struct fields in the given package directories, keyed
+// "package.Type.Field", on one line.
+func structDocs(dirs ...string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, dir := range dirs {
+		fset := token.NewFileSet()
+		entries, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range entries {
+			if strings.HasSuffix(p, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, p, nil, parser.ParseComments)
+			if err != nil {
+				return nil, err
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				ts, ok := n.(*ast.TypeSpec)
+				if !ok {
+					return true
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok {
+					return false
+				}
+				for _, fl := range st.Fields.List {
+					doc := commentText(fl.Doc)
+					if doc == "" {
+						doc = commentText(fl.Comment)
+					}
+					for _, n := range fl.Names {
+						if doc != "" {
+							out[f.Name.Name+"."+ts.Name.Name+"."+n.Name] = doc
+						}
+					}
+				}
+				return false
+			})
+		}
+	}
+	return out, nil
+}
+
+func commentText(g *ast.CommentGroup) string {
+	if g == nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(g.Text()), " ")
+}
+
+// ---- error codes ----
+
+// buildErrorCodes collects every string constant of type action.Code declared in the service's
+// packages (the rule sdk/gen uses), with its doc comment, its packages and its HTTP status.
+func buildErrorCodes(root string) ([]ErrorCode, error) {
+	type info struct {
+		meaning string
+		pkgs    map[string]bool
+	}
+	byCode := map[string]*info{}
+	dir := filepath.Join(root, "internal")
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if n := d.Name(); n == "testdata" || strings.HasPrefix(n, ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			rel, _ := filepath.Rel(root, p)
+			return fmt.Errorf("cannot read the error codes: %s does not parse: %w", rel, err)
+		}
+		rel, _ := filepath.Rel(dir, filepath.Dir(p))
+		pkg := filepath.ToSlash(rel)
+		inAction := f.Name.Name == "action"
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if !isCodeType(vs.Type, inAction) || len(vs.Values) != len(vs.Names) {
+					continue
+				}
+				doc := commentText(vs.Doc)
+				if doc == "" {
+					doc = commentText(vs.Comment)
+				}
+				if doc == "" && len(gd.Specs) == 1 {
+					doc = commentText(gd.Doc)
+				}
+				for i, name := range vs.Names {
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					code, err := strconv.Unquote(lit.Value)
+					if err != nil || code == "" {
+						continue
+					}
+					in := byCode[code]
+					if in == nil {
+						in = &info{pkgs: map[string]bool{}}
+						byCode[code] = in
+					}
+					in.pkgs[pkg] = true
+					if m := meaning(name.Name, doc); m != "" && (in.meaning == "" || pkg == "action") {
+						in.meaning = m
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ErrorCode, 0, len(byCode))
+	for c, in := range byCode {
+		var pkgs []string
+		for p := range in.pkgs {
+			pkgs = append(pkgs, p)
+		}
+		sort.Strings(pkgs)
+		out = append(out, ErrorCode{Code: c, Status: httpapi.StatusFor(action.Code(c)), Meaning: in.meaning, Packages: pkgs})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+	return out, nil
+}
+
+func isCodeType(e ast.Expr, inAction bool) bool {
+	switch t := e.(type) {
+	case *ast.SelectorExpr:
+		x, ok := t.X.(*ast.Ident)
+		return ok && x.Name == "action" && t.Sel.Name == "Code"
+	case *ast.Ident:
+		return inAction && t.Name == "Code"
+	}
+	return false
+}
+
+// meaning turns a constant's doc comment into a sentence: "CodeX: the thing." and "CodeX means
+// the thing." both give "The thing."
+func meaning(name, doc string) string {
+	doc = strings.TrimSpace(doc)
+	if rest, ok := strings.CutPrefix(doc, name); ok {
+		rest = strings.TrimSpace(rest)
+		rest = strings.TrimPrefix(rest, ":")
+		for _, w := range []string{"means ", "is ", "reports "} {
+			if r, ok := strings.CutPrefix(strings.TrimSpace(rest), w); ok {
+				rest = r
+				break
+			}
+		}
+		doc = strings.TrimSpace(rest)
+	}
+	if doc == "" {
+		return ""
+	}
+	return strings.ToUpper(doc[:1]) + doc[1:]
+}
+
+// ---- events ----
+
+var eventName = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z_]+)+$`)
+
+// buildEvents lists the webhook event sets and the event type constants declared in the code: a
+// string constant named Event… whose value is a dotted lower-case name.
+func buildEvents(root string) (Events, error) {
+	ev := Events{
+		Envelope:       []string{"seq", "session", "tab", "type", "ts", "data"},
+		Webhook:        sortedCopy(webhook.AllowedEvents),
+		WebhookDefault: sortedCopy(webhook.DefaultEvents),
+		WebhookTest:    webhook.TestEventType,
+	}
+	found := map[string]bool{}
+	for _, e := range webhook.AllowedEvents {
+		found[e] = true
+	}
+	dir := filepath.Join(root, "internal")
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if n := d.Name(); n == "testdata" || strings.HasPrefix(n, ".") || n == "testsite" || n == "testbin" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		addLit := func(e ast.Expr) {
+			if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, err := strconv.Unquote(lit.Value); err == nil && eventName.MatchString(v) {
+					found[v] = true
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				// publish("network.request", …) and publishLocked(…): a literal type handed to a
+				// publishing helper.
+				var name string
+				switch fn := n.Fun.(type) {
+				case *ast.Ident:
+					name = fn.Name
+				case *ast.SelectorExpr:
+					name = fn.Sel.Name
+				}
+				if strings.HasPrefix(strings.ToLower(name), "publish") && len(n.Args) > 0 {
+					addLit(n.Args[0])
+				}
+			case *ast.KeyValueExpr:
+				// events.Event{Type: "network.intercepted"} and tools.Notice{Type: "cluster.partial"}:
+				// a literal type in a struct literal.
+				if k, ok := n.Key.(*ast.Ident); ok && k.Name == "Type" {
+					addLit(n.Value)
+				}
+			}
+			return true
+		})
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, name := range vs.Names {
+					if !strings.HasPrefix(name.Name, "Event") || i >= len(vs.Values) {
+						continue
+					}
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					if v, err := strconv.Unquote(lit.Value); err == nil && eventName.MatchString(v) {
+						found[v] = true
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ev, err
+	}
+	for e := range found {
+		ev.InCode = append(ev.InCode, e)
+	}
+	sort.Strings(ev.InCode)
+	return ev, nil
+}
+
+func sortedCopy(s []string) []string {
+	out := append([]string(nil), s...)
+	sort.Strings(out)
+	return out
+}
+
+// ---- routes ----
+
+func buildRoutes() ([]Route, error) {
+	reg, err := tools.Default().Bind(map[string]tools.Handler{})
+	if err != nil {
+		return nil, err
+	}
+	srv, err := httpapi.New(httpapi.Options{Registry: reg,
+		AgentToken: "surface-agent-token-0000", OperatorToken: "surface-operator-token-0000"})
+	if err != nil {
+		return nil, err
+	}
+	var out []Route
+	for _, ri := range srv.Routes() {
+		out = append(out, Route{Pattern: ri.Pattern, Methods: ri.Methods})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Pattern < out[j].Pattern })
+	return out, nil
+}
+
+// ---- configuration ----
+
+// placeholder directories, replaced by <data> and so on in defaults.
+var placeholderDirs = config.Dirs{Data: "/@data", Config: "/@config", Cache: "/@cache", Run: "/@run", Logs: "/@logs"}
+
+func buildConfig(root string) ([]ConfigKey, error) {
+	l, err := config.Load(config.Options{Dirs: placeholderDirs,
+		Getenv: func(string) string { return "" }, Environ: func() []string { return nil }})
+	if err != nil {
+		return nil, fmt.Errorf("loading the defaults: %w", err)
+	}
+	defaults := map[string]string{}
+	for _, e := range l.Entries() {
+		v := e.Value
+		for p, name := range map[string]string{placeholderDirs.Data: "<data>", placeholderDirs.Config: "<config>",
+			placeholderDirs.Cache: "<cache>", placeholderDirs.Run: "<run>", placeholderDirs.Logs: "<logs>"} {
+			v = strings.ReplaceAll(v, p, name)
+		}
+		defaults[e.Key] = v
+	}
+	docs, err := structDocs(filepath.Join(root, "internal", "config"))
+	if err != nil {
+		return nil, err
+	}
+	var out []ConfigKey
+	var walk func(t reflect.Type, prefix string)
+	walk = func(t reflect.Type, prefix string) {
+		siblings := map[string]string{}
+		for i := range t.NumField() {
+			if n := t.Field(i).Tag.Get("toml"); n != "" && n != "-" {
+				siblings[t.Field(i).Name] = n
+			}
+		}
+		prevDoc := ""
+		for i := range t.NumField() {
+			sf := t.Field(i)
+			name := sf.Tag.Get("toml")
+			if name == "" || name == "-" {
+				continue
+			}
+			key := prefix + name
+			if sf.Type.Kind() == reflect.Struct && !reflect.PointerTo(sf.Type).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+				walk(sf.Type, key+".")
+				continue
+			}
+			env := []string{config.EnvName(key)}
+			if e := sf.Tag.Get("env"); e != "" {
+				env = append(env, e)
+			}
+			doc := docs["config."+t.Name()+"."+sf.Name]
+			if doc == "" && containsWord(prevDoc, sf.Name) {
+				// "TLSCert and TLSKey are …" documents both fields above the first.
+				doc = prevDoc
+			}
+			prevDoc = doc
+			out = append(out, ConfigKey{Key: key, Type: configType(sf.Type), Default: defaults[key], Env: env,
+				Doc: prose(doc, sf.Name, siblings)})
+		}
+	}
+	walk(reflect.TypeFor[config.Config](), "")
+	// Every key the loader knows must be here, and nothing else.
+	if got, want := len(out), len(config.Keys()); got != want {
+		return nil, fmt.Errorf("found %d configuration keys, the loader knows %d", got, want)
+	}
+	for i, k := range config.Keys() {
+		if out[i].Key != k {
+			return nil, fmt.Errorf("configuration key %d is %q here and %q in the loader", i, out[i].Key, k)
+		}
+	}
+	return out, nil
+}
+
+var goWord = regexp.MustCompile(`\b[A-Z][A-Za-z0-9]*\b`)
+
+func containsWord(text, word string) bool {
+	for _, w := range goWord.FindAllString(text, -1) {
+		if w == word {
+			return true
+		}
+	}
+	return false
+}
+
+// prose rewrites a configuration field's doc comment for readers of the configuration file: Go
+// field names of the same table become their keys, and a leading "Name is" is dropped.
+func prose(doc, goName string, siblings map[string]string) string {
+	if doc == "" {
+		return ""
+	}
+	doc = goWord.ReplaceAllStringFunc(doc, func(w string) string {
+		if k, ok := siblings[w]; ok {
+			return "`" + k + "`"
+		}
+		return w
+	})
+	self := "`" + siblings[goName] + "`"
+	if rest, ok := strings.CutPrefix(doc, self); ok {
+		rest = strings.TrimSpace(rest)
+		for _, w := range []string{"is ", "are ", ": "} {
+			if r, ok := strings.CutPrefix(rest, w); ok && r != "" {
+				return strings.ToUpper(r[:1]) + r[1:]
+			}
+		}
+	}
+	return doc
+}
+
+func configType(t reflect.Type) string {
+	switch t {
+	case reflect.TypeFor[config.Duration]():
+		return "duration"
+	case reflect.TypeFor[config.Secret]():
+		return "string (secret)"
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int:
+		return "integer"
+	case reflect.Float64:
+		return "number"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.String {
+			return "list of strings"
+		}
+	}
+	return t.String()
+}
+
+// ---- environment variables that are not configuration keys ----
+
+func buildEnv() []EnvVar {
+	out := []EnvVar{
+		{config.HomeEnv, "one directory for data, configuration, cache, run files and logs (absolute path)"},
+		{config.NoUpdateCheckEnv, "true turns off the background service's daily update check (as update.check = false)"},
+		{config.EnvPrefix + "VAULT_KEY", "the vault key itself, when there is no OS keyring"},
+		{config.EnvPrefix + "VAULT_KEY_FILE", "a file holding the vault key, when there is no OS keyring"},
+		{config.KeyEnv, "an API key for client commands (key test) and the SDKs"},
+		{config.KeyFileEnv, "a file (mode 0600) holding an API key"},
+		{config.URLEnv, "the address of a service on another machine"},
+		{config.CAFileEnv, "PEM certificates to trust for that service, besides the system's"},
+		{browser.EnvChromePath, "the browser binary sessions use, ahead of discovery"},
+		{config.EnvPrefix + "REPO", "owner/name of the GitHub repository releases come from (install.sh, update)"},
+		{config.EnvPrefix + "INSTALL_DIR", "where install.sh puts the binary"},
+		{config.EnvPrefix + "VERBOSE", "true logs debug details from tool commands and operator commands"},
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}

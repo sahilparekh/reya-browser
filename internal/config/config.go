@@ -166,7 +166,7 @@ type Sessions struct {
 	Max int `toml:"max"`
 	// IdleTimeout closes a session after this long without calls; 0 never closes it.
 	IdleTimeout Duration `toml:"idle_timeout"`
-	// Engine is the default browser engine: chrome or cloak.
+	// Engine is the default browser engine. Only chrome is available in this build.
 	Engine string `toml:"engine"`
 	// EvictAfter is how long a session must have been idle before it may be closed to make room
 	// for a new one when the limit is reached.
@@ -354,7 +354,8 @@ type MCP struct {
 	Tools string `toml:"tools"`
 	// ToolPrefix is prepended to tool names for clients that don't namespace tools.
 	ToolPrefix string `toml:"tool_prefix"`
-	// Structured adds structured content and output schemas to results.
+	// Structured adds the JSON result envelope to each tool result as structuredContent. No tool
+	// declares an output schema.
 	Structured bool `toml:"structured"`
 	// MaxTokens is the default cap on returned observation text.
 	MaxTokens int `toml:"max_tokens"`
@@ -375,8 +376,8 @@ type Update struct {
 
 // Webhooks configures event delivery to HTTP endpoints.
 type Webhooks struct {
-	// URLs receive event notifications. They often embed tokens, so `config show` masks their
-	// userinfo and query strings. Each must be https, or http to a loopback address (any http
+	// URLs receive event notifications. They often embed tokens, so `reya-browser webhook list`, the
+	// service's logs and its error messages show only their scheme and host. Each must be https, or http to a loopback address (any http
 	// with allow_http); this is checked when the service starts. Each endpoint gets its own
 	// signing secret (`reya-browser webhook secret ID`).
 	URLs []string `toml:"urls" redact:"url"`
@@ -718,7 +719,11 @@ func (c *Config) Validate() error {
 	}
 	c.Pool.check(c.Sessions.Max, bad)
 	c.Cluster.check(bad)
-	oneOf("sessions.engine", c.Sessions.Engine, "chrome", "cloak")
+	if c.Sessions.Engine == "cloak" {
+		bad("sessions.engine", "%q is not available in this build; use chrome", c.Sessions.Engine)
+	} else {
+		oneOf("sessions.engine", c.Sessions.Engine, "chrome")
+	}
 	c.Browser.Headless = strings.ToLower(strings.TrimSpace(c.Browser.Headless))
 	oneOf("browser.headless", c.Browser.Headless, "auto", "true", "false")
 	oneOf("policy.dialog.alert", c.Policy.Dialog.Alert, "accept", "dismiss", "ask")

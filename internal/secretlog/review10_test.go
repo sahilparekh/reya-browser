@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // Concurrent writers on one Log, rotating often: every entry is kept (Keep is large enough to
@@ -38,8 +40,8 @@ func TestReviewConcurrentAppendsWithRotation(t *testing.T) {
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, FileName+"*"))
 	for _, m := range matches {
-		if fi, err := os.Lstat(m); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("%s: %v %v", m, fi.Mode(), err)
+		if _, err := os.Lstat(m); err != nil || permtest.Perm(t, m) != 0o600 {
+			t.Errorf("%s: not private (%v)", m, err)
 		}
 	}
 }
@@ -81,9 +83,7 @@ func TestReviewSymlinkedLogFileIsRefused(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("keep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, FileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(dir, FileName))
 	l, err := Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestReviewOpenKeepsALooseDirectory(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o755); err != nil {
+	if err := permtest.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	l, err := Open(dir, Options{})
@@ -113,8 +113,8 @@ func TestReviewOpenKeepsALooseDirectory(t *testing.T) {
 	if err := l.Append(Entry{Action: ActionUsed, Name: "ACME_PASS"}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
-		t.Errorf("the log's directory is %v, not 0700", fi.Mode().Perm())
+	if got := permtest.Perm(t, dir); got != 0o700 {
+		t.Errorf("the log's directory is %v, not 0700", got)
 	}
 }
 

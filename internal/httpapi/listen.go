@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
@@ -103,8 +104,10 @@ func ListenUnix(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("httpapi: %w", err)
 	}
-	// The directory is private, so nobody else can reach the socket before its mode is set.
-	if err := os.Chmod(path, 0o600); err != nil {
+	// The directory is private, so nobody else can reach the socket before its mode is set. On
+	// Windows the socket file is given the private access list: connecting to an AF_UNIX
+	// socket there needs write access to the file.
+	if err := osperm.Restrict(path, 0o600); err != nil {
 		_ = l.Close()
 		return nil, fmt.Errorf("httpapi: %w", err)
 	}
@@ -138,8 +141,8 @@ func checkPrivateDir(dir string) error {
 		return fmt.Errorf("httpapi: socket directory %s is a symbolic link", dir)
 	case !fi.IsDir():
 		return fmt.Errorf("httpapi: %s is not a directory", dir)
-	case fi.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("httpapi: socket directory %s is open to other users (mode %#o); make it 0700", dir, fi.Mode().Perm())
+	case osperm.TooOpen(dir, fi, 0o077):
+		return fmt.Errorf("httpapi: socket directory %s is open to other users (%s); make it 0700", dir, osperm.Describe(fi))
 	}
 	return checkOwner(fi, dir)
 }

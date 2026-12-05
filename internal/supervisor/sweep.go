@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/proc"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // SweepOptions configures SweepOrphans.
@@ -221,6 +223,10 @@ func userDataDir(args []string) string {
 			if v, ok := strings.CutPrefix(a, pre); ok {
 				return v
 			}
+			// Chrome on Windows takes switches in any letter case.
+			if runtime.GOOS == "windows" && len(a) > len(pre) && strings.EqualFold(a[:len(pre)], pre) {
+				return a[len(pre):]
+			}
 		}
 	}
 	return ""
@@ -231,8 +237,17 @@ func userDataDir(args []string) string {
 func inside(dir string, roots []string) bool {
 	forms := func(p string) []string {
 		out := []string{filepath.Clean(p)}
-		if r, err := filepath.EvalSymlinks(p); err == nil && filepath.Clean(r) != out[0] {
+		// dir comes from another process's command line: on Windows a share or device path is
+		// never resolved (that would connect to it).
+		if winpath.Guard(p) != nil {
+			out = nil
+		} else if r, err := filepath.EvalSymlinks(p); err == nil && filepath.Clean(r) != out[0] {
 			out = append(out, filepath.Clean(r))
+		}
+		if runtime.GOOS == "windows" { // paths there are case-insensitive
+			for i := range out {
+				out[i] = strings.ToLower(out[i])
+			}
 		}
 		return out
 	}

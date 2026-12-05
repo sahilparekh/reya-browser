@@ -7,6 +7,7 @@ import "testing"
 // REYA_BROWSER_HOME, XDG variables and macOS paths resolve to the documented table,
 // including the config file path.
 func TestDirsTable(t *testing.T) {
+	unixPaths(t)
 	cases := []struct {
 		name       string
 		goos, home string

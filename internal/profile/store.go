@@ -35,6 +35,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
 )
 
@@ -102,8 +103,8 @@ func Open(o Options) (*Store, error) {
 	if err := plainDir(root); err != nil {
 		return nil, err
 	}
-	if fi, err := os.Stat(root); err == nil && fi.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(root, 0o700); err != nil {
+	if fi, err := os.Stat(root); err == nil && osperm.TooOpen(root, fi, 0o077) {
+		if err := osperm.Restrict(root, 0o700); err != nil {
 			return nil, ioErr(err, "tighten permissions on "+root)
 		}
 	}

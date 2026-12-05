@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestUploadAllowList(t *testing.T) {
@@ -36,15 +38,17 @@ func TestUploadAllowList(t *testing.T) {
 	inData := mk(filepath.Join(data, "vault.json"), "{}")
 	sessDL := mk(filepath.Join(data, "sessions", "s1", "downloads", "r.csv"), "x")
 	linkOut := filepath.Join(root, "escape.txt")
-	if err := os.Symlink(outside, linkOut); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, linkOut)
 	linkIn := filepath.Join(sibling, "into-root.txt")
-	if err := os.Symlink(ok, linkIn); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, ok, linkIn)
 	pol := UploadPolicy{Roots: []string{root, filepath.Join(data, "sessions", "s1", "downloads"), data}, DataDir: data, MaxBytes: 50}
 
+	// On Windows a path must be spelled inside a root before anything is resolved, so a link from
+	// outside into a root is refused there.
+	intoRootWant := ""
+	if lexicalRootCheck {
+		intoRootWant = string(CodeUploadPathNotAllowed)
+	}
 	cases := []struct {
 		name string
 		path string
@@ -53,7 +57,7 @@ func TestUploadAllowList(t *testing.T) {
 		{"plain file", ok, ""},
 		{"nested", nested, ""},
 		{"NFD name", nfd, ""},
-		{"symlink into the root", linkIn, ""},
+		{"symlink into the root", linkIn, intoRootWant},
 		{"session download", sessDL, ""},
 		{"relative", "doc.txt", string(CodeUploadPathNotAllowed)},
 		{"empty", "", string(CodeUploadPathNotAllowed)},
@@ -67,7 +71,7 @@ func TestUploadAllowList(t *testing.T) {
 		{"traversal", filepath.Join(root, "..", "bc", "x.txt"), string(CodeUploadPathNotAllowed)},
 		{"too large", big, string(CodeUploadTooLarge)},
 		{"data dir", inData, string(CodeUploadPathNotAllowed)},
-		{"system file", "/etc/hosts", string(CodeUploadPathNotAllowed)},
+		{"system file", systemFile(), string(CodeUploadPathNotAllowed)},
 	}
 	for _, c := range cases {
 		f, err := pol.Check(c.path)
@@ -82,9 +86,9 @@ func TestUploadAllowList(t *testing.T) {
 		}
 	}
 	// A root that is / still refuses system folders.
-	everything := UploadPolicy{Roots: []string{"/"}}
-	if _, err := everything.Check("/etc/hosts"); code(err) != CodeUploadPathNotAllowed {
-		t.Errorf("/etc/hosts under /: %v", err)
+	everything := UploadPolicy{Roots: []string{filepath.VolumeName(systemFile()) + string(filepath.Separator)}}
+	if _, err := everything.Check(systemFile()); code(err) != CodeUploadPathNotAllowed {
+		t.Errorf("%s under the root of its volume: %v", systemFile(), err)
 	}
 	if runtime.GOOS == "darwin" {
 		home := filepath.Join(base, "home")
@@ -145,4 +149,12 @@ func TestUploadAllowListNormalization(t *testing.T) {
 	if _, err := (UploadPolicy{Roots: []string{root}}).Check(g); code(err) != CodeUploadPathNotAllowed {
 		t.Errorf("a different folder passed: %v", err)
 	}
+}
+
+// systemFile is a file in a system folder of this OS.
+func systemFile() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "etc", "hosts")
+	}
+	return "/etc/hosts"
 }

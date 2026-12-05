@@ -116,7 +116,14 @@ func TestExpand(t *testing.T) {
 	_, err = v.Expand(ctx, ExpandRequest{Use: use, Text: "<secret>APP_USER</secret> <secret>MISSING_ONE</secret>"})
 	wantCode(t, err, CodeUnknown)
 
-	// TOTP needs the generator; with it the code comes back as a secret segment.
+	// The built-in generator gives a six-digit code as a secret segment.
+	segs, err = v.Expand(ctx, ExpandRequest{Use: use, Text: "<totp>APP_TOTP</totp>"})
+	if err != nil || len(segs) != 1 || !segs[0].TOTP || segs[0].Secret.Len() != 6 {
+		t.Fatalf("built-in totp: %v", err)
+	}
+	WipeSegments(segs)
+	// Without a generator, <totp> is refused; a replacement generator is used instead.
+	v.SetTOTP(nil)
 	_, err = v.Expand(ctx, ExpandRequest{Use: use, Text: "<totp>APP_TOTP</totp>"})
 	wantCode(t, err, CodePlaceholderInvalid)
 	v.SetTOTP(func(seed *Plain, _ time.Time) (*Plain, error) {

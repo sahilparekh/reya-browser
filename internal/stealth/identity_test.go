@@ -2,7 +2,6 @@ package stealth
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -71,8 +70,9 @@ func TestLaunchHeadfulMac(t *testing.T) {
 	}
 }
 
-// Headless macOS: user agent, screen and window position at launch; the
-// locale per target, since the macOS language argument would open a tab.
+// Headless macOS: user agent and screen at launch, the window's size but no
+// position (it stays at Chrome's default place, which it was fitted to);
+// the locale per target, since the macOS language argument would open a tab.
 func TestLaunchHeadlessMac(t *testing.T) {
 	p := derive(t, macHost, DeriveOptions{Seed: 1, Geo: berlinGe})
 	id := identity(t, p, Runtime{Host: macHost, Headless: true})
@@ -81,10 +81,13 @@ func TestLaunchHeadlessMac(t *testing.T) {
 	want := []string{
 		"--user-agent=" + ua.String,
 		"--screen-info=" + screenInfoSwitch(p.Screen),
-		fmt.Sprintf("--window-position=%d,%d", p.Window.X, p.Window.Y),
 	}
 	if !slices.Equal(l.Args, want) || l.Position != nil {
 		t.Errorf("args %v position %v\nwant %v", l.Args, l.Position, want)
+	}
+	if w := id.Persona().Window; l.Window.Width != w.Width || l.Window.Height != w.Height ||
+		w.X != p.Screen.AvailLeft+windowCascade || w.Y != p.Screen.AvailTop+windowCascade {
+		t.Errorf("window %+v, persona's headless window %+v", l.Window, w)
 	}
 	if hasArg(l.Args, "-AppleLanguages") || hasArg(l.Args, "--lang") {
 		t.Errorf("locale argument in headless macOS: %v", l.Args)
@@ -226,7 +229,9 @@ func ctx5(t *testing.T) context.Context {
 // differs.
 func TestApply(t *testing.T) {
 	conn, fake := cdptest.Start(t, cdp.Options{})
-	p := derive(t, macHost, DeriveOptions{Seed: 1, Geo: berlinGe})
+	// A wide-gamut display observed in a headful run: headless shows it as it is.
+	retina := Screen{Width: 1512, Height: 982, AvailWidth: 1512, AvailHeight: 944, AvailTop: 38, DPR: 2, ColorDepth: 30}
+	p := derive(t, macHost, DeriveOptions{Seed: 1, Geo: berlinGe, Screen: &retina})
 	id := identity(t, p, Runtime{Host: macHost, Headless: true})
 	fake.Handle(emulation.CommandGetScreenInfos, func(cdptest.Request) (any, error) {
 		return map[string]any{"screenInfos": []map[string]any{{

@@ -1,0 +1,6 @@
+# Acknowledged breaking changes to the public surface (docs/api/surface.json).
+#
+# `go run ./docs/gen -compare OLD` fails on a breaking change whose id is not listed here.
+# To make an intended breaking change, add the id it prints on a line of its own, and describe
+# the change under "Breaking" in CHANGELOG.md. Empty this list after each release.
+# See docs/versioning.md.

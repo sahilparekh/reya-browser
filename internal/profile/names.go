@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // NamePattern is the allowed form of a profile name, after lower-casing.
@@ -26,7 +27,9 @@ func NormalizeName(name string) (string, error) {
 		}
 	}
 	n := strings.ToLower(name)
-	if !nameRE.MatchString(n) || n == ReservedName {
+	// A Windows device name (con, nul, com1 ...) is refused on every OS: the profile's folder is
+	// named after it.
+	if !nameRE.MatchString(n) || n == ReservedName || winpath.IsDeviceName(n) {
 		return "", invalidName(name)
 	}
 	return n, nil

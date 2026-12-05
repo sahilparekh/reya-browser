@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/targets"
 	"github.com/sahilparekh/reya-browser/internal/testsite"
 	"github.com/sahilparekh/reya-browser/internal/worlds"
@@ -129,9 +129,7 @@ func TestReviewClaimNameConcurrentSameName(t *testing.T) {
 	}
 	// A dangling symlink with the wanted name is not followed.
 	out := filepath.Join(t.TempDir(), "target")
-	if err := os.Symlink(out, filepath.Join(dir, "link.txt")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, out, filepath.Join(dir, "link.txt"))
 	src := filepath.Join(dir, "guid-x")
 	os.WriteFile(src, []byte("x"), 0o600)
 	p, err := ClaimName(dir, "link.txt", src)
@@ -164,10 +162,10 @@ func TestReviewAllowListRefusals(t *testing.T) {
 	write(filepath.Join(root, ".env"), "x")
 	write(filepath.Join(data, "profiles", "p1", "Cookies"), "x")
 	write(filepath.Join(data, "sessions", "s2", "downloads", "r.csv"), "x")
-	os.Symlink(secret, filepath.Join(root, "link"))
-	os.Symlink(outside, filepath.Join(root, "dirlink"))
-	os.Symlink(filepath.Join(root, ".env"), filepath.Join(root, "visible"))
-	if err := syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
+	permtest.Symlink(t, secret, filepath.Join(root, "link"))
+	permtest.Symlink(t, outside, filepath.Join(root, "dirlink"))
+	permtest.Symlink(t, filepath.Join(root, ".env"), filepath.Join(root, "visible"))
+	if err := mkfifo(filepath.Join(root, "fifo")); err != nil {
 		t.Logf("mkfifo: %v", err)
 	}
 	p := UploadPolicy{Roots: []string{root}, Home: base}

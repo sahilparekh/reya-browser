@@ -3,7 +3,9 @@ package display
 import (
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +30,17 @@ func listenUnix(t *testing.T, path string) {
 	}()
 }
 
+// shortDir is a directory with a short path, for Unix sockets (macOS allows 104 bytes).
+func shortDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "rbx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
 func envOf(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }
@@ -50,6 +63,9 @@ func TestParseX(t *testing.T) {
 }
 
 func TestDetect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("X11 and Wayland detection is never used on Windows (see TestDetectWindows)")
+	}
 	x11 := shortDir(t)
 	listenUnix(t, filepath.Join(x11, "X5"))
 	// A socket file nobody listens on any more: a server that was killed.

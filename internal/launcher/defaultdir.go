@@ -53,6 +53,17 @@ func defaultChromeDirs(e defaultDirEnv) []string {
 			"chromium", "microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev",
 			"BraveSoftware/Brave-Browser", "vivaldi",
 		}
+	case "windows":
+		base = filepath.Join(e.home, "AppData", "Local")
+		if x := e.getenv("LOCALAPPDATA"); x != "" && filepath.IsAbs(x) {
+			base = filepath.Clean(x)
+		}
+		names = []string{
+			"Google/Chrome/User Data", "Google/Chrome Beta/User Data", "Google/Chrome Dev/User Data",
+			"Google/Chrome SxS/User Data", "Google/Chrome for Testing/User Data", "Chromium/User Data",
+			"Microsoft/Edge/User Data", "Microsoft/Edge Beta/User Data", "Microsoft/Edge Dev/User Data",
+			"Microsoft/Edge SxS/User Data", "BraveSoftware/Brave-Browser/User Data", "Vivaldi/User Data",
+		}
 	default:
 		return nil
 	}
@@ -96,7 +107,7 @@ func checkNotDefaultDirIn(e defaultDirEnv, dir string) error {
 // CheckManagedRoot refuses a directory that is too wide to manage: one that
 // is not absolute, or that is, contains or lies inside a browser's default
 // profile directory, or that is or contains the home directory (compared
-// through symlinks, and case-insensitively on macOS). Profiles are only
+// through symlinks, and case-insensitively on macOS and Windows). Profiles are only
 // removed, and processes only swept by --user-data-dir, inside managed
 // roots; other applications' helper processes carry --user-data-dir too, so
 // a wide root would reach them.
@@ -123,12 +134,12 @@ func insideAny(goos, dir string, roots []string) bool {
 }
 
 // within reports whether dir equals root or lies inside it, comparing the
-// cleaned and the symlink-resolved spellings. macOS file systems are
-// normally case-insensitive, so the comparison is too there.
+// cleaned and the symlink-resolved spellings. macOS and Windows file systems
+// are normally case-insensitive, so the comparison is too there.
 func within(goos, dir, root string) bool {
 	for _, d := range spellings(dir) {
 		for _, r := range spellings(root) {
-			if goos == "darwin" {
+			if goos == "darwin" || goos == "windows" {
 				d, r = strings.ToLower(d), strings.ToLower(r)
 			}
 			if d == r || strings.HasPrefix(d, strings.TrimSuffix(r, string(filepath.Separator))+string(filepath.Separator)) {

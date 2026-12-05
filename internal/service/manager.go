@@ -22,9 +22,14 @@ type Runner interface {
 type ExecRunner struct{}
 
 // Run implements Runner. A program that is not installed gives an error wrapping
-// exec.ErrNotFound.
+// exec.ErrNotFound. On Windows, schtasks and powershell are run from the system directory,
+// never looked up on PATH.
 func (ExecRunner) Run(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	path, err := systemProgram(name)
+	if err != nil {
+		return "", fmt.Errorf("locating %s: %w", name, err)
+	}
+	out, err := exec.Command(path, args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -33,7 +38,10 @@ type Manager struct {
 	GOOS string
 	UID  int
 	User string
-	// Dir holds the plist (~/Library/LaunchAgents) or the unit (~/.config/systemd/user).
+	// UserID is, on Windows, who the Scheduled Task runs as: the user's SID or DOMAIN\user.
+	UserID string
+	// Dir holds the plist (~/Library/LaunchAgents), the unit (~/.config/systemd/user), or on
+	// Windows the copy of the Scheduled Task's definition.
 	Dir string
 	// LingerDir is systemd-logind's linger directory; empty means /var/lib/systemd/linger.
 	LingerDir string
@@ -61,6 +69,9 @@ type State struct {
 
 // installedExe reads the program path back from a job file Plist or Unit wrote.
 func installedExe(goos, content string) string {
+	if goos == "windows" {
+		return taskExe(content)
+	}
 	if goos == "darwin" {
 		_, rest, ok := strings.Cut(content, "<key>ProgramArguments</key>")
 		if !ok {
@@ -84,6 +95,9 @@ func installedExe(goos, content string) string {
 
 // Path is where the job's file lives.
 func (m Manager) Path() string {
+	if m.GOOS == "windows" {
+		return taskRecord(m.Dir)
+	}
 	if m.GOOS == "darwin" {
 		return filepath.Join(m.Dir, Label+".plist")
 	}
@@ -97,6 +111,8 @@ func (m Manager) Render(s Spec) (string, error) {
 		return Plist(s)
 	case "linux":
 		return Unit(s)
+	case "windows":
+		return TaskXML(s, m.UserID)
 	}
 	return "", fmt.Errorf("service: %s has no supported service manager", m.GOOS)
 }
@@ -176,9 +192,12 @@ func (m Manager) Install(s Spec, w io.Writer) error {
 	}
 	_, perr := os.Stat(m.pendingPath())
 	stale := perr == nil
-	if m.GOOS == "darwin" {
+	switch m.GOOS {
+	case "darwin":
 		err = m.installLaunchd(stale, w)
-	} else {
+	case "windows":
+		err = m.installTask(content, stale, w)
+	default:
 		err = m.installSystemd(stale, w)
 	}
 	if err == nil {
@@ -292,6 +311,10 @@ func (m Manager) Uninstall(w io.Writer) error {
 			}
 			fmt.Fprintln(w, "stopped and disabled", UnitName)
 		}
+	case "windows":
+		if err := m.uninstallTask(w); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("service: %s has no supported service manager", m.GOOS)
 	}
@@ -360,6 +383,16 @@ func (m Manager) Status(s Spec) (State, error) {
 		enabled, active = strings.TrimSpace(enabled), strings.TrimSpace(active)
 		st.Loaded, st.Running = enabled == "enabled", active == "active"
 		st.Detail = "enabled: " + enabled + ", active: " + active
+	case "windows":
+		if !m.registered() {
+			return st, nil
+		}
+		st.Loaded = true
+		state := m.taskState()
+		st.Running = state == "Running"
+		if state != "" {
+			st.Detail = "state " + state
+		}
 	}
 	return st, nil
 }

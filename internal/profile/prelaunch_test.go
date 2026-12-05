@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
@@ -30,15 +31,9 @@ func singleton(t *testing.T, dir, host string, pid int) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(fmt.Sprintf("%s-%d", host, pid), filepath.Join(dir, proc.LockFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(t.TempDir(), "sock"), filepath.Join(dir, proc.SocketFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("12345", filepath.Join(dir, proc.CookieFileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, fmt.Sprintf("%s-%d", host, pid), filepath.Join(dir, proc.LockFileName))
+	permtest.Symlink(t, filepath.Join(t.TempDir(), "sock"), filepath.Join(dir, proc.SocketFileName))
+	permtest.Symlink(t, "12345", filepath.Join(dir, proc.CookieFileName))
 	writeFile(t, filepath.Join(dir, proc.VersionFileName), "140.0.0.0")
 }
 
@@ -54,6 +49,7 @@ func lockFilesLeft(t *testing.T, dir string) []string {
 }
 
 func TestPrepareClearsLocksOfADeadBrowser(t *testing.T) {
+	unixLocks(t)
 	s, bus := newStore(t)
 	sub := bus.Subscribe(events.Filter{Session: events.AllSessions}, 64)
 	defer sub.Close()
@@ -80,6 +76,7 @@ func TestPrepareClearsLocksOfADeadBrowser(t *testing.T) {
 }
 
 func TestClearStaleSingleton(t *testing.T) {
+	unixLocks(t)
 	host, _ := os.Hostname()
 
 	t.Run("pid reused by another program", func(t *testing.T) {
@@ -179,8 +176,8 @@ func TestSanitizePrefs(t *testing.T) {
 			t.Errorf("%s = %s, want %s", k, got, v)
 		}
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode: %v %v", fi, err)
+	if m := permtest.Perm(t, path); m != 0o600 {
+		t.Errorf("mode %v", m)
 	}
 
 	// A corrupt file is set aside and replaced.
@@ -218,16 +215,12 @@ func TestPrefsSymlinksAreRefused(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ud, "Default"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, prefsPath(ud)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, target, prefsPath(ud))
 	if err := SanitizePrefs(ud); err == nil {
 		t.Error("a symlinked Preferences file was used")
 	}
 	ud2 := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(ud2, "Default")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, outside, filepath.Join(ud2, "Default"))
 	err := SanitizePrefs(ud2)
 	wantCode(t, err, CodePathRefused)
 	if b, _ := os.ReadFile(target); string(b) != `{"keep":true}` {

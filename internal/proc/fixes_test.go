@@ -8,19 +8,21 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func lockedDir(t *testing.T, pid string) (string, func() (string, error)) {
 	t.Helper()
 	dir := t.TempDir()
 	host := hostname(t)
-	must(t, os.Symlink(host+"-"+pid, filepath.Join(dir, LockFileName)))
+	permtest.Symlink(t, host+"-"+pid, filepath.Join(dir, LockFileName))
 	return dir, func() (string, error) { return host, nil }
 }
 
 // TestLockKeptForLiveBrowserWithOtherSpelling: a live Chrome started by hand with a relative or
 // differently cased --user-data-dir keeps its lock, because its executable is a browser.
 func TestLockKeptForLiveBrowserWithOtherSpelling(t *testing.T) {
+	unixLocks(t)
 	for _, args := range [][]string{
 		{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--user-data-dir=profiles/work"},
 		{"/opt/google/chrome/chrome", "--user-data-dir=/DATA/Profiles/WORK"},

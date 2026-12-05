@@ -19,6 +19,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cft"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/stealth/detect"
 	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
@@ -351,10 +352,18 @@ func doctorVault(dirs config.Dirs) doctorCheck {
 	keys = append(keys, "OS keyring")
 	c.Details["key_sources"] = keys
 	c.Status, c.Summary = checkOK, "present; key from "+strings.Join(keys, ", then ")+" (not unlocked by doctor)"
-	if fi.Mode().Perm()&0o077 != 0 {
-		c.Status, c.Summary = checkWarn, fmt.Sprintf("present, but %s is accessible to other users (mode %o)", dir, fi.Mode().Perm())
+	if osperm.TooOpen(dir, fi, 0o077) {
+		c.Status, c.Summary = checkWarn, fmt.Sprintf("present, but %s is accessible to other users (%s)", dir, describeOpen(fi))
 	}
 	return c
+}
+
+// describeOpen says what makes fi open to others: "mode 755" on Unix, the access list on Windows.
+func describeOpen(fi fs.FileInfo) string {
+	if goruntime.GOOS == "windows" {
+		return osperm.Describe(fi)
+	}
+	return fmt.Sprintf("mode %o", fi.Mode().Perm())
 }
 
 // doctorProfiles checks that the profile folders are private to the user.
@@ -376,7 +385,7 @@ func doctorProfiles(dirs config.Dirs) doctorCheck {
 		return c
 	}
 	var open []string
-	if fi.Mode().Perm()&0o022 != 0 {
+	if osperm.TooOpen(root, fi, 0o022) {
 		open = append(open, root)
 	}
 	entries, err := os.ReadDir(root)
@@ -391,8 +400,8 @@ func doctorProfiles(dirs config.Dirs) doctorCheck {
 		}
 		n++
 		for _, p := range []string{filepath.Join(root, e.Name()), filepath.Join(root, e.Name(), "user-data")} {
-			if fi, err := os.Lstat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
-				open = append(open, fmt.Sprintf("%s (mode %o)", p, fi.Mode().Perm()))
+			if fi, err := os.Lstat(p); err == nil && osperm.TooOpen(p, fi, 0o077) {
+				open = append(open, fmt.Sprintf("%s (%s)", p, describeOpen(fi)))
 			}
 		}
 	}

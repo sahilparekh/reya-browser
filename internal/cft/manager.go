@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // Official endpoints.
@@ -361,9 +362,9 @@ func ensureSafeDir(dir string, create bool) error {
 		return unsafeCache(dir, "it is a symlink")
 	case !fi.IsDir():
 		return unsafeCache(dir, "it is not a directory")
-	case fi.Mode().Perm()&0o022 != 0:
-		return unsafeCache(dir, fmt.Sprintf("mode %#o lets other users write to it", fi.Mode().Perm()))
-	case ownedByOther(fi):
+	case osperm.TooOpen(dir, fi, 0o022):
+		return unsafeCache(dir, osperm.Describe(fi)+" lets other users write to it")
+	case ownedByOther(dir, fi):
 		return unsafeCache(dir, "it belongs to another user")
 	}
 	return nil

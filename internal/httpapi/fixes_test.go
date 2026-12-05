@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +83,9 @@ func TestUnixSocketSkipsTheHostCheckOnly(t *testing.T) {
 func TestUnixSocketKeptUnlessRefused(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root connects whatever the mode")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a socket its owner cannot connect to; mode 0 has no such effect on Windows")
 	}
 	path := filepath.Join(shortDir(t), "rb.sock")
 	l, err := net.Listen("unix", path)

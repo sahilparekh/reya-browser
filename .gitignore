@@ -5,6 +5,7 @@ ROADMAP.md
 
 # Build output
 /reya-browser
+/reya-browser.exe
 /dist/
 /*.test
 *.out

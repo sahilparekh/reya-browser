@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 func keysEqual(a, b []byte) bool {
@@ -365,7 +367,7 @@ func (v *Vault) resealLocked(keys2 *keySet) (*vaultFile, map[string]*record, []*
 	return f, out, retired, nil
 }
 
-// InitSource names where `secret key init` puts a new key.
+// InitSource names where Init puts a new key.
 type InitSource string
 
 // Init sources.
@@ -458,7 +460,8 @@ func Init(dir string, o InitOptions) (*InitResult, error) {
 
 // writeKeyFile creates path (0600, must not exist) holding the encoded key.
 func writeKeyFile(path string, key []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Private from the moment it exists (on Windows, whatever its folder hands down).
+	f, err := osperm.CreatePrivate(path)
 	if err != nil {
 		return wrapErr(err, CodeKeyUnavailable, "cannot create the key file (it must not exist yet)")
 	}

@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 )
 
@@ -89,19 +87,9 @@ func TestReviewPartialWriteSwallowsNextEntry(t *testing.T) {
 	}
 
 	// Let the file grow by 40 more bytes only: the next line is written in part.
-	signal.Ignore(syscall.SIGXFSZ)
-	defer signal.Reset(syscall.SIGXFSZ)
-	var old syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
-		t.Skip(err)
-	}
-	lim := old
-	lim.Cur = uint64(fi.Size() + 40)
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &lim); err != nil {
-		t.Skip(err)
-	}
+	restore := limitFileSize(t, fi.Size()+40)
 	_, _, werr := s.Append(ref, &Entry{Tool: "click", Args: json.RawMessage(`{"target":"` + strings.Repeat("a", 200) + `"}`), OK: true})
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+	if err := restore(); err != nil {
 		t.Fatal(err)
 	}
 	if werr == nil {

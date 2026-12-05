@@ -31,6 +31,7 @@ var probeCollect = async function () {
       };
     } catch (e) { r.highError = String(e); }
   }
+  if (typeof window !== 'undefined' && self.screen) r.geo = await probeGeometryLaidOut();
   try {
     var res = await fetch('/probe/echo', { cache: 'no-store' });
     r.headers = await res.json();
@@ -82,4 +83,43 @@ var probeMarkers = function (win, doc) {
     }
   }
   return out;
+};
+
+// probeGeometry reads the screen and window the way fingerprinting scripts
+// do, from every API that tells: screen, the window's place and sizes, the
+// visual viewport, and the CSS media features that describe the display.
+// They must all describe one display and one window on it.
+var probeGeometry = function () {
+  var s = screen, W = window, mm = function (q) { try { return W.matchMedia(q).matches; } catch (e) { return false; } };
+  var g = {
+    screen: [s.width, s.height, s.availWidth, s.availHeight, s.availLeft, s.availTop, s.colorDepth, s.pixelDepth],
+    win: [W.outerWidth, W.outerHeight, W.innerWidth, W.innerHeight, W.screenX, W.screenY],
+    dpr: W.devicePixelRatio,
+    vv: W.visualViewport ? [W.visualViewport.width, W.visualViewport.height, W.visualViewport.scale] : null,
+    media: {
+      deviceWidth: mm('(device-width: ' + s.width + 'px)'), deviceHeight: mm('(device-height: ' + s.height + 'px)'),
+      aspect: mm('(device-aspect-ratio: ' + s.width + '/' + s.height + ')'),
+      resolution: mm('(resolution: ' + W.devicePixelRatio + 'dppx)'),
+      color: [6, 8, 10, 12, 16].filter(function (c) { return mm('(color: ' + c + ')'); }),
+      p3: mm('(color-gamut: p3)'), rec2020: mm('(color-gamut: rec2020)'), hdr: mm('(dynamic-range: high)'),
+      landscape: mm('(orientation: landscape)')
+    }
+  };
+  return g;
+};
+
+// probeGeometryLaidOut is probeGeometry once the window has its size: a
+// frame in a renderer of its own (a cross-site frame) can run before its
+// view size arrives and read 0 for every window metric, as in a real Chrome;
+// that is a matter of timing, not something the browser shows for good.
+// It gives up after three seconds and reports what it read (waited says how
+// long it waited, in milliseconds).
+var probeGeometryLaidOut = async function () {
+  var start = Date.now(), g = probeGeometry();
+  while ((g.win[0] <= 0 || g.win[2] <= 0) && Date.now() - start < 3000) {
+    await new Promise(function (r) { setTimeout(r, 50); });
+    g = probeGeometry();
+  }
+  g.waited = Date.now() - start;
+  return g;
 };

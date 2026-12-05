@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -71,7 +70,7 @@ func FuzzReviewAllowList(f *testing.F) {
 			f.Fatal(err)
 		}
 	}
-	_ = syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600)
+	_ = mkfifo(filepath.Join(root, "fifo"))
 	p := UploadPolicy{Roots: []string{root}, Home: base, DataDir: filepath.Join(base, "data")}
 	for _, s := range []string{"ok.txt", "out", "outdir/secret", "sub/up", "sub/self/self/ok.txt", "visible", "gitdir/config",
 		"sub/deep/rel", "../outside/secret", "sub/../../outside/secret", "fifo", "OK.TXT", "sub/loop", ".env", "./ok.txt", "//ok.txt"} {

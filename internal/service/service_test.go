@@ -1,3 +1,8 @@
+// The launchd and systemd job files take Unix paths, which are not absolute on Windows; these
+// tests run on macOS and Linux. task_test.go covers the Scheduled Task on every system.
+
+//go:build !windows
+
 package service
 
 import (

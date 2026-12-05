@@ -426,10 +426,17 @@ func Usage(spec *tools.ToolSpec) string {
 		b.WriteString("  --headless, --headed   start the session without or with a window\n")
 	}
 	b.WriteString("  --json                 print the JSON result\n  --args JSON            the whole argument object\n")
-	if len(spec.Examples) > 0 {
+	var examples []string
+	for _, e := range spec.Examples {
+		// A planned tool's built part shares the full tool's examples: keep the ones it accepts.
+		if e.Args == "" || spec.Validate(json.RawMessage(e.Args)) == nil {
+			examples = append(examples, e.CLI)
+		}
+	}
+	if len(examples) > 0 {
 		b.WriteString("\nExamples:\n")
-		for _, e := range spec.Examples {
-			b.WriteString("  reya-browser " + e.CLI + "\n")
+		for _, e := range examples {
+			b.WriteString("  reya-browser " + e + "\n")
 		}
 	}
 	return b.String()
@@ -450,7 +457,7 @@ func ExitCode(r *tools.Result) int {
 		return 3
 	case tools.CodeTimeout, "WAIT_TIMEOUT", "NAVIGATION_TIMEOUT":
 		return 4
-	case "HUMAN_IN_CONTROL":
+	case "SESSION_PAUSED": // a person has control of the session
 		return 5
 	case tools.CodeCancelled:
 		return 130

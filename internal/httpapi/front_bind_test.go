@@ -3,13 +3,13 @@ package httpapi
 import (
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/cluster"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
@@ -17,7 +17,7 @@ import (
 func frontKeyFixture(t *testing.T, opt func(*Options)) (*fixture, string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := permtest.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	st := apikey.Open(filepath.Join(dir, apikey.FileName))

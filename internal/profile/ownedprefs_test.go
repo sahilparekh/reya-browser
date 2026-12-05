@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func readPrefsMap(t *testing.T, userData string) map[string]any {
@@ -35,8 +37,8 @@ func TestApplyOwnedPrefs(t *testing.T) {
 		"intl.accept_languages": "de-DE,de"}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(rec); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("record: %v %v", fi, err)
+	if m := permtest.Perm(t, rec); m != 0o600 {
+		t.Fatalf("record mode %v", m)
 	}
 	// The user changes the language in the browser.
 	if err := MergePrefs(ud, map[string]any{"intl.accept_languages": "fr-FR"}); err != nil {

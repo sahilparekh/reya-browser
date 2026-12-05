@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // maxNameBytes caps a saved file name, in UTF-8 bytes.
@@ -35,7 +37,9 @@ const partialExt = ".crdownload"
 // hidden and never "." or ".."), and it is cut to 200 UTF-8 bytes keeping
 // an extension of up to 16 bytes. A name like the browser's own files (a
 // download id, or one ending in .crdownload) gets an underscore so it cannot
-// be mistaken for one. Nothing left gives "download".
+// be mistaken for one. Characters Windows does not allow in a name (<>:"|?*) become "_" and a
+// Windows device name (CON, NUL.txt, COM1.pdf ...) gets a leading "_", on every OS. Nothing
+// left gives "download".
 func SafeName(name string) string {
 	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
 		name = name[i+1:]
@@ -53,7 +57,9 @@ func SafeName(name string) string {
 			b.WriteRune(r)
 		}
 	}
-	name = strings.Trim(b.String(), ". \t")
+	// Characters and device names Windows refuses are rewritten on every OS: a file saved here
+	// may be opened on Windows later.
+	name = strings.Trim(winpath.SafeComponent(strings.Trim(b.String(), ". \t")), ". \t")
 	if name == "" {
 		return fallbackName
 	}

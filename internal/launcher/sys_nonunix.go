@@ -1,16 +1,28 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package launcher
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"syscall"
 )
 
 const lockThreadForChild = false
 
-func sysProcAttr() *syscall.SysProcAttr { return nil }
+type procSys struct{}
+
+func attachPipes(*exec.Cmd, *os.File, *os.File) error {
+	return errors.New("launching a browser is not supported on this system")
+}
+
+func (p *process) afterStart() error { return nil }
+
+func (p *process) afterReap() {}
+
+func (p *process) killGroup(syscall.Signal) error { return errors.ErrUnsupported }
+
+func exitSignal(*os.ProcessState) (string, bool) { return "", false }
 
 func waitExited(int) error { return errors.ErrUnsupported }
-
-func killGroup(int, syscall.Signal) error { return errors.ErrUnsupported }

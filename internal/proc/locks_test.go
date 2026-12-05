@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
@@ -19,9 +20,7 @@ func seedLocks(t *testing.T, dir, target string) {
 		SocketFileName: "/nonexistent/scoped_dir/SingletonSocket",
 		CookieFileName: "1234567890",
 	} {
-		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
+		permtest.Symlink(t, to, filepath.Join(dir, name))
 	}
 	if err := os.WriteFile(filepath.Join(dir, VersionFileName), []byte("140.0.0.0"), 0o600); err != nil {
 		t.Fatal(err)
@@ -51,6 +50,7 @@ func hostname(t *testing.T) string {
 // TestClearStaleLockDeadPID: a lock naming this host and a dead pid is cleared,
 // with every lock file removed.
 func TestClearStaleLockDeadPID(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := cmd.Run(); err != nil {
@@ -76,6 +76,7 @@ func TestClearStaleLockDeadPID(t *testing.T) {
 // TestClearStaleLockLivePID: a lock held by a live process running with this
 // user-data-dir is kept. A live pid whose argv lacks the dir (pid reuse) is stale and cleared.
 func TestClearStaleLockLivePID(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	fc := fakechrome.Start(t, fakechrome.Options{UserDataDir: dir})
 	seedLocks(t, dir, hostname(t)+"-"+strconv.Itoa(fc.PID))
@@ -110,6 +111,7 @@ func TestClearStaleLockLivePID(t *testing.T) {
 // TestClearStaleLockOtherHost: a lock naming another hostname is kept and reported
 // as locked_by_other_host, unless the caller allows clearing it.
 func TestClearStaleLockOtherHost(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	seedLocks(t, dir, "otherhost-1")
 	res, err := ClearStaleLocks(dir, LockOptions{})
@@ -129,15 +131,14 @@ func TestClearStaleLockOtherHost(t *testing.T) {
 }
 
 func TestClearStaleLocksAbsentAndMalformed(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	res, err := ClearStaleLocks(dir, LockOptions{})
 	if err != nil || res.Status != LockAbsent || len(res.Removed) != 0 {
 		t.Fatalf("empty dir: %+v %v", res, err)
 	}
 	// Companions without a lock are orphans.
-	if err := os.Symlink("/nonexistent", filepath.Join(dir, SocketFileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, "/nonexistent", filepath.Join(dir, SocketFileName))
 	res, err = ClearStaleLocks(dir, LockOptions{})
 	if err != nil || res.Status != LockAbsent || !slices.Equal(res.Removed, []string{SocketFileName}) {
 		t.Fatalf("orphan socket: %+v %v", res, err)
@@ -150,17 +151,14 @@ func TestClearStaleLocksAbsentAndMalformed(t *testing.T) {
 }
 
 func TestClearStaleLocksNeverFollowsSymlinks(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	victim := filepath.Join(t.TempDir(), "victim")
 	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(victim, filepath.Join(dir, CookieFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(hostname(t)+"-999999999", filepath.Join(dir, LockFileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, victim, filepath.Join(dir, CookieFileName))
+	permtest.Symlink(t, hostname(t)+"-999999999", filepath.Join(dir, LockFileName))
 	if _, err := ClearStaleLocks(dir, LockOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,13 +168,12 @@ func TestClearStaleLocksNeverFollowsSymlinks(t *testing.T) {
 }
 
 func TestLockOwner(t *testing.T) {
+	unixLocks(t)
 	dir := t.TempDir()
 	if _, ok, err := LockOwner(dir); ok || err != nil {
 		t.Fatalf("absent: ok=%v err=%v", ok, err)
 	}
-	if err := os.Symlink("my-mac-host.local-4321", filepath.Join(dir, LockFileName)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, "my-mac-host.local-4321", filepath.Join(dir, LockFileName))
 	l, ok, err := LockOwner(dir)
 	if !ok || err != nil || l.Host != "my-mac-host.local" || l.PID != 4321 {
 		t.Fatalf("got %+v ok=%v err=%v", l, ok, err)

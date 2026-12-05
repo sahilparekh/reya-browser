@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
 
@@ -19,12 +20,8 @@ func TestRunRecordsRoundTrip(t *testing.T) {
 	if err := WriteRunRecord(dir, r); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(filepath.Join(dir, "s_ab12.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("perm = %o", fi.Mode().Perm())
+	if m := permtest.Perm(t, filepath.Join(dir, "s_ab12.json")); m != 0o600 {
+		t.Errorf("perm = %o", m)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

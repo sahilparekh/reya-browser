@@ -23,6 +23,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
@@ -297,17 +298,17 @@ func TestCrashesSpreadOutKeepRestarting(t *testing.T) {
 func TestNeverRestartLeavesTheSessionCrashed(t *testing.T) {
 	h := start(t, fakebrowser.Config{}, nil)
 	old := h.instance(t)
-	if err := syscall.Kill(old.Browser.PID(), syscall.SIGKILL); err != nil {
+	if err := killPID(old.Browser.PID()); err != nil {
 		t.Fatal(err)
 	}
 	d := h.event(t, EventCrashed)
-	if d["signal"] != syscall.SIGKILL.String() {
+	if !killedBy(d["signal"]) {
 		t.Errorf("crashed = %v", d)
 	}
 	h.waitState(t, StateCrashed)
 	err := h.s.Err()
 	var ae *action.Error
-	if !errors.As(err, &ae) || ae.Code != browser.CodeCrashed || ae.Hint == "" || !strings.Contains(ae.Message, "killed") {
+	if !errors.As(err, &ae) || ae.Code != browser.CodeCrashed || ae.Hint == "" || (runtime.GOOS != "windows" && !strings.Contains(ae.Message, "killed")) {
 		t.Errorf("Err = %#v", err)
 	}
 	recs, _ := proc.ReadRunRecords(filepath.Join(h.o.RunDir, proc.RunRecordSubdir))
@@ -380,7 +381,7 @@ func TestUnresponsiveBrowserIsKilled(t *testing.T) {
 	if codeOf(h.s.Err()) != browser.CodeUnresponsive {
 		t.Errorf("Err = %v", h.s.Err())
 	}
-	if e, _ := inst.Browser.Exit(); e.Signal != syscall.SIGKILL.String() {
+	if e, _ := inst.Browser.Exit(); !killedBy(e.Signal) {
 		t.Errorf("exit = %+v, want SIGKILL", e)
 	}
 }
@@ -581,9 +582,9 @@ func stranded(t *testing.T, runDir, root string) (int, string) {
 // naming a daemon pid that has exited.
 func detachedOrphan(t *testing.T, runDir, root string) (int, string) {
 	t.Helper()
-	dead := exec.Command("true")
+	dead := exec.Command(fakebrowser.Path(t), "-test.run=^$") // a process that is gone at once
 	if err := dead.Run(); err != nil {
-		t.Skip("no true(1)")
+		t.Fatal(err)
 	}
 	udd := filepath.Join(root, "profiles", "orphan", "user-data")
 	if err := os.MkdirAll(udd, 0o700); err != nil {
@@ -788,9 +789,9 @@ func TestSweepLeavesLiveDaemonsAlone(t *testing.T) {
 func TestSweepRemovesStaleRecords(t *testing.T) {
 	root := t.TempDir()
 	runDir := filepath.Join(root, "run")
-	dead := exec.Command("true")
+	dead := exec.Command(fakebrowser.Path(t), "-test.run=^$") // a process that is gone at once
 	if err := dead.Run(); err != nil {
-		t.Skip("no true(1)")
+		t.Fatal(err)
 	}
 	rec := proc.RunRecord{Session: "gone", PID: dead.Process.Pid, UserDataDir: filepath.Join(root, "profiles", "gone"),
 		DaemonPID: dead.Process.Pid, StartedAt: time.Now(), Owned: true}
@@ -833,9 +834,7 @@ func TestSweepRefusesRootsThatAreTooWide(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	victim := bystander(t, filepath.Join(home, "other-app", "profile"))
 	link := filepath.Join(t.TempDir(), "to-home")
-	if err := os.Symlink(home, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, home, link)
 	for _, root := range []string{home, filepath.Dir(home), link, "/"} {
 		res, err := SweepOrphans(context.Background(), SweepOptions{Roots: []string{root}})
 		if err == nil || len(res.Reaped) != 0 {
@@ -845,4 +844,22 @@ func TestSweepRefusesRootsThatAreTooWide(t *testing.T) {
 	if !alive(victim) {
 		t.Error("a refused sweep ended a process")
 	}
+}
+
+// killPID ends pid at once: SIGKILL on Unix, TerminateProcess on Windows.
+func killPID(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
+}
+
+// killedBy reports whether sig is what a hard kill leaves: SIGKILL on Unix; on Windows, where a
+// terminated process has only an exit code, no signal at all.
+func killedBy(sig any) bool {
+	if runtime.GOOS == "windows" {
+		return sig == nil || sig == ""
+	}
+	return sig == syscall.SIGKILL.String()
 }

@@ -13,6 +13,7 @@ import (
 // Kinds of native display.
 const (
 	KindMacOS   = "macos"
+	KindWindows = "windows"
 	KindX11     = "x11"
 	KindWayland = "wayland"
 )
@@ -25,7 +26,7 @@ const detectTimeout = time.Second
 
 // Native is the display a headed browser would use on its own.
 type Native struct {
-	// Kind is KindMacOS, KindX11 or KindWayland; "" when there is no usable display.
+	// Kind is KindMacOS, KindWindows, KindX11 or KindWayland; "" when there is no usable display.
 	Kind string `json:"kind,omitempty"`
 	// Name is the DISPLAY or WAYLAND_DISPLAY value that was used.
 	Name string `json:"name,omitempty"`
@@ -43,6 +44,8 @@ func (n Native) String() string {
 	switch n.Kind {
 	case KindMacOS:
 		return "the macOS display"
+	case KindWindows:
+		return "the Windows desktop"
 	case KindX11:
 		return "X display " + n.Name
 	case KindWayland:
@@ -78,7 +81,7 @@ func (e probeEnv) withDefaults() probeEnv {
 	return e
 }
 
-// Detect finds the native display: on macOS always; elsewhere an X server named by DISPLAY whose
+// Detect finds the native display: on macOS and Windows always (the user's desktop); elsewhere an X server named by DISPLAY whose
 // socket accepts a connection, else a Wayland compositor named by WAYLAND_DISPLAY whose socket
 // does.
 func Detect() Native { return detect(probeEnv{}) }
@@ -86,8 +89,10 @@ func Detect() Native { return detect(probeEnv{}) }
 func detect(e probeEnv) Native {
 	e = e.withDefaults()
 	switch e.goos {
-	case "darwin", "windows":
+	case "darwin":
 		return Native{Kind: KindMacOS}
+	case "windows":
+		return Native{Kind: KindWindows}
 	}
 	var n Native
 	if d := e.getenv("DISPLAY"); d != "" {

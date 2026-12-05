@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
 )
@@ -20,9 +21,7 @@ func TestForceCloseRefusesForeignPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(s.Root(), "linked")
-	if err := os.Symlink(filepath.Join(outside, "work"), link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, filepath.Join(outside, "work"), link)
 	roots := []string{s.Root()}
 	for _, dir := range []string{
 		"", "/", "/tmp/x", "relative/user-data", s.Root(),
@@ -53,6 +52,7 @@ func TestForceCloseRefusesForeignPaths(t *testing.T) {
 }
 
 func TestForceCloseEndsOnlyThatProfile(t *testing.T) {
+	unixLocks(t)
 	s, bus := newStore(t)
 	sub := bus.Subscribe(events.Filter{Session: events.AllSessions, Types: []string{EventForceClosed}}, 16)
 	defer sub.Close()

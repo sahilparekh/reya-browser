@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // maxTokenFile bounds what ReadTokenFile reads.
@@ -34,7 +36,7 @@ func WriteTokenFile(path, token string) error {
 	if err := checkPrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".token-*")
+	f, err := osperm.CreateTempPrivate(filepath.Dir(path), ".token-*")
 	if err != nil {
 		return fmt.Errorf("httpapi: token file: %w", err)
 	}
@@ -45,10 +47,6 @@ func WriteTokenFile(path, token string) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("httpapi: token file: %w", err)
-	}
 	if _, err := io.WriteString(f, token+"\n"); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("httpapi: token file: %w", err)
@@ -60,7 +58,7 @@ func WriteTokenFile(path, token string) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("httpapi: token file: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := osperm.Replace(tmp, path); err != nil {
 		return fmt.Errorf("httpapi: token file: %w", err)
 	}
 	ok = true
@@ -83,8 +81,8 @@ func ReadTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("httpapi: token file %s is a symbolic link", path)
 	case !fi.Mode().IsRegular():
 		return "", fmt.Errorf("httpapi: token file %s is not a regular file", path)
-	case fi.Mode().Perm()&0o077 != 0:
-		return "", fmt.Errorf("httpapi: token file %s is open to other users (mode %#o); make it 0600", path, fi.Mode().Perm())
+	case osperm.TooOpen(path, fi, 0o077):
+		return "", fmt.Errorf("httpapi: token file %s is open to other users (%s); make it 0600", path, osperm.Describe(fi))
 	}
 	if err := checkOwner(fi, path); err != nil {
 		return "", err

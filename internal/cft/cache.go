@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // ManifestName is the file written beside a complete build. A build without it
@@ -65,7 +67,7 @@ func (m *Manager) readInstall(version string, p Platform) (Install, bool) {
 		return Install{}, false
 	}
 	mfPath := filepath.Join(dir, ManifestName)
-	if fi, err := os.Lstat(mfPath); err != nil || !fi.Mode().IsRegular() || ownedByOther(fi) || fi.Size() > 1<<20 {
+	if fi, err := os.Lstat(mfPath); err != nil || !fi.Mode().IsRegular() || ownedByOther(mfPath, fi) || fi.Size() > 1<<20 {
 		return Install{}, false
 	}
 	b, err := os.ReadFile(mfPath)
@@ -78,7 +80,7 @@ func (m *Manager) readInstall(version string, p Platform) (Install, bool) {
 	}
 	exe := p.executable(dir)
 	fi, err := os.Lstat(exe)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o100 == 0 || fi.Mode().Perm()&0o022 != 0 || ownedByOther(fi) {
+	if err != nil || !fi.Mode().IsRegular() || !executableFile(exe, fi) || osperm.TooOpen(exe, fi, 0o022) || ownedByOther(exe, fi) {
 		return Install{}, false
 	}
 	return Install{Manifest: mf, Dir: dir, Path: exe}, true
@@ -180,7 +182,7 @@ func (m *Manager) Install(ctx context.Context, spec string) (Install, error) {
 		if m.opts.NeverDownload && action.CodeOf(rerr) == CodeDownloadDisabled {
 			return Install{}, action.Wrap(ErrDownloadDisabled, CodeDownloadDisabled,
 				fmt.Sprintf("no cached Chrome for Testing matches %q and downloading is off", s.String()),
-				"Install Google Chrome, set browser_path, or run `reya-browser browser install` to download Chrome for Testing.")
+				"Install Google Chrome, set REYA_BROWSER_CHROME_PATH to a Chrome or Chromium binary, or run `reya-browser browser install` to download Chrome for Testing.")
 		}
 		return Install{}, rerr
 	}
@@ -282,7 +284,7 @@ func (m *Manager) unpack(ctx context.Context, r Release, got fetched) (Install, 
 	}
 	exe := r.Platform.executable(staging)
 	fi, err := os.Lstat(exe)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o100 == 0 {
+	if err != nil || !fi.Mode().IsRegular() || !executableFile(exe, fi) {
 		return Install{}, installInvalid(err, "the archive has no executable %s", r.Platform.ExecutableRel())
 	}
 	if !m.opts.SkipLibraryCheck && (r.Platform == hostLinuxPlatform() || m.opts.forceLibCheck) {
@@ -370,6 +372,10 @@ func (m *Manager) probeVersionIn(ctx context.Context, exe, dir string) (string, 
 	if m.opts.probe != nil {
 		return m.opts.probe(ctx, exe)
 	}
+	if runtime.GOOS == "windows" {
+		// chrome.exe --version prints nothing on Windows: read the file's version instead.
+		return browser.FileVersionOutput(exe)
+	}
 	timeout := m.opts.ProbeTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
@@ -453,6 +459,10 @@ func (m *Manager) PruneInUse(keep int, protect ...string) (removed, inUse []stri
 			os.RemoveAll(trash)
 			removed = append(removed, in.Version)
 			os.Remove(vdir) // only succeeds when no other platform is there
+		} else if runtime.GOOS == "windows" {
+			// Windows keeps no lock on a build directory (see tryFileLock); a running browser's
+			// open files make the rename fail instead.
+			inUse = append(inUse, in.Version)
 		}
 		unlock()
 	}

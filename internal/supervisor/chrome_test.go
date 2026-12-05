@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -45,10 +44,10 @@ func TestChromeCrashRestartsAndRestoresTabs(t *testing.T) {
 	if _, err := old.Targets.WaitFor(ctx, isApp); err != nil {
 		t.Fatalf("the tab never showed its URL: %v", err)
 	}
-	if err := syscall.Kill(old.Browser.PID(), syscall.SIGKILL); err != nil {
+	if err := killPID(old.Browser.PID()); err != nil {
 		t.Fatal(err)
 	}
-	if d := h.event(t, EventCrashed); d["signal"] != syscall.SIGKILL.String() {
+	if d := h.event(t, EventCrashed); !killedBy(d["signal"]) {
 		t.Errorf("crashed = %v", d)
 	}
 	h.event(t, EventRestarted)

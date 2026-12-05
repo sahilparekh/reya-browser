@@ -9,6 +9,14 @@
 //	run         <data>/run                                    ${XDG_RUNTIME_DIR}/reya-browser, else <data>/run
 //	logs        ~/Library/Logs/reya-browser                   <data>/logs
 //
+// On Windows:
+//
+//	data        %LOCALAPPDATA%\reya-browser   (else %USERPROFILE%\AppData\Local\reya-browser)
+//	config      %APPDATA%\reya-browser        (else %USERPROFILE%\AppData\Roaming\reya-browser)
+//	cache       <data>\cache
+//	run         <data>\run
+//	logs        <data>\logs
+//
 // REYA_BROWSER_HOME overrides everything: data = $REYA_BROWSER_HOME, with config.toml, cache/, run/
 // and logs/ under it. Tests and Docker use it.
 package config
@@ -18,6 +26,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 const appName = "reya-browser"
@@ -93,8 +104,17 @@ func resolve(e env) (Dirs, error) {
 			Run:    run,
 			Logs:   filepath.Join(data, "logs"),
 		}, nil
+	case "windows":
+		data := filepath.Join(appData(e, "LOCALAPPDATA", "AppData/Local"), appName)
+		return Dirs{
+			Data:   data,
+			Config: filepath.Join(appData(e, "APPDATA", "AppData/Roaming"), appName),
+			Cache:  filepath.Join(data, "cache"),
+			Run:    filepath.Join(data, "run"),
+			Logs:   filepath.Join(data, "logs"),
+		}, nil
 	default:
-		return Dirs{}, fmt.Errorf("unsupported OS %q: reya-browser supports darwin and linux", e.goos)
+		return Dirs{}, fmt.Errorf("unsupported OS %q: reya-browser supports darwin, linux and windows", e.goos)
 	}
 }
 
@@ -107,8 +127,13 @@ func xdg(e env, name, fallback string) string {
 	return filepath.Join(e.home, filepath.FromSlash(fallback))
 }
 
+// appData returns $name if it is an absolute path, else <home>/<fallback>.
+func appData(e env, name, fallback string) string { return xdg(e, name, fallback) }
+
 // Ensure creates every directory with mode 0700 and tightens existing ones that are group/world
 // accessible. Symlinked directories are refused: they could redirect the vault or the socket.
+// On Windows "private" is an access list that admits only the current user, SYSTEM and
+// Administrators (package osperm); a new directory gets it before anything is written inside.
 func (d Dirs) Ensure() error {
 	for _, p := range []string{d.Data, d.Config, d.Cache, d.Run, d.Logs} {
 		if err := ensureDir(p); err != nil {
@@ -125,6 +150,12 @@ func ensureDir(p string) error {
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", p, err)
 		}
+		if runtime.GOOS == "windows" {
+			// MkdirAll's mode means nothing there: the folder inherits its parent's access list.
+			if err := osperm.Restrict(p, 0o700); err != nil {
+				return fmt.Errorf("make %s private: %w", p, err)
+			}
+		}
 		return nil
 	case err != nil:
 		return fmt.Errorf("stat %s: %w", p, err)
@@ -132,8 +163,10 @@ func ensureDir(p string) error {
 		return fmt.Errorf("refusing to use %s: it is a symlink", p)
 	case !fi.IsDir():
 		return fmt.Errorf("%s exists and is not a directory", p)
-	case fi.Mode().Perm()&0o077 != 0:
-		if err := os.Chmod(p, 0o700); err != nil {
+	case osperm.OwnedByOther(p, fi) && runtime.GOOS == "windows":
+		return fmt.Errorf("refusing to use %s: it belongs to another user", p)
+	case osperm.TooOpen(p, fi, 0o077):
+		if err := osperm.Restrict(p, 0o700); err != nil {
 			return fmt.Errorf("tighten permissions on %s: %w", p, err)
 		}
 	}

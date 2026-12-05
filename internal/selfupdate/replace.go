@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -22,9 +23,35 @@ const tempPrefix = ".reya-browser-update-"
 // ErrBusy is returned when another update of the same binary is under way.
 var ErrBusy = errors.New("another `reya-browser update` is running for this binary; try again when it has finished")
 
+// renameAside is how the new binary goes in. Where a running program's file cannot be replaced
+// (Windows), the old binary is renamed to <binary>.old first, which a running file allows, and
+// the new one is renamed into the free name. Elsewhere a copy is kept as <binary>.old and one
+// rename replaces the binary. Tests switch it to run the Windows way on any system.
+var renameAside = runtime.GOOS == "windows"
+
+// asidePrefix names a previous <binary>.old that was still running when a later update needed
+// its name; CleanupOld removes it once nothing runs from it.
+const asidePrefix = tempPrefix + "aside-"
+
+// busyFor bounds the retries of a rename that another program blocks for a moment.
+const busyFor = 3 * time.Second
+
+// renameRetry is os.Rename, retried for up to busyFor while the error says the file is busy (on
+// Windows a scanner or indexer may hold a fresh file open for a moment).
+func renameRetry(from, to string) error {
+	deadline := time.Now().Add(busyFor)
+	for {
+		err := os.Rename(from, to)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // diskFull explains an out-of-space error.
 func diskFull(err error) error {
-	if errors.Is(err, syscall.ENOSPC) {
+	if isDiskFull(err) {
 		return fmt.Errorf("the disk is full: %w", err)
 	}
 	return err
@@ -58,9 +85,12 @@ func CheckWritable(target string) error {
 	f, err := os.CreateTemp(dir, tempPrefix+"probe-*")
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
+			how := "install.sh into a directory you own (--dir ~/.local/bin)"
+			if runtime.GOOS == "windows" {
+				how = "install.ps1, which installs into your own %LOCALAPPDATA%\\Programs\\reya-browser"
+			}
 			return fmt.Errorf("%s is not writable by this user, so %s cannot be replaced. "+
-				"Run `reya-browser update` as the user who owns it, or reinstall with install.sh "+
-				"into a directory you own (--dir ~/.local/bin)", dir, filepath.Base(target))
+				"Run `reya-browser update` as the user who owns it, or reinstall with %s", dir, filepath.Base(target), how)
 		}
 		return diskFull(err)
 	}
@@ -132,7 +162,7 @@ func Replace(ctx context.Context, archive, target string, o Options) (Replaced, 
 	}
 	check := o.Check
 	if check == nil {
-		check = CheckStarts
+		check = defaultCheck
 	}
 	fi, err := os.Stat(target)
 	if err != nil {
@@ -161,11 +191,17 @@ func Replace(ctx context.Context, archive, target string, o Options) (Replaced, 
 	}
 
 	old := target + ".old"
-	if err := keepCopy(target, old); err != nil {
-		return Replaced{}, fmt.Errorf("keeping the previous binary as %s: %w", old, diskFull(err))
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return Replaced{}, err
+	if renameAside {
+		if err := swapAside(tmpName, target, old); err != nil {
+			return Replaced{}, err
+		}
+	} else {
+		if err := keepCopy(target, old); err != nil {
+			return Replaced{}, fmt.Errorf("keeping the previous binary as %s: %w", old, diskFull(err))
+		}
+		if err := os.Rename(tmpName, target); err != nil {
+			return Replaced{}, err
+		}
 	}
 	syncDir(dir)
 
@@ -181,6 +217,61 @@ func Replace(ctx context.Context, archive, target string, o Options) (Replaced, 
 		return Replaced{Old: old}, rb
 	}
 	return Replaced{Old: old, Output: out}, nil
+}
+
+// swapAside renames target to old and then tmp to target, for systems where the running binary
+// cannot be replaced but can be renamed. An old that is itself still running (a service on the
+// binary of an earlier update) cannot be replaced either: it is renamed out of the way first,
+// for CleanupOld to remove later. If the new binary cannot be renamed in, old goes back.
+func swapAside(tmp, target, old string) error {
+	if err := renameRetry(target, old); err != nil {
+		if _, serr := os.Lstat(old); serr != nil {
+			return fmt.Errorf("moving the previous binary to %s: %w", old, err)
+		}
+		stale := filepath.Join(filepath.Dir(target), asidePrefix+fmt.Sprint(time.Now().UnixNano()))
+		if err := renameRetry(old, stale); err != nil {
+			return fmt.Errorf("moving the earlier %s out of the way: %w", old, err)
+		}
+		if err := renameRetry(target, old); err != nil {
+			_ = renameRetry(stale, old)
+			return fmt.Errorf("moving the previous binary to %s: %w", old, err)
+		}
+	}
+	if err := renameRetry(tmp, target); err != nil {
+		if rerr := renameRetry(old, target); rerr != nil {
+			return fmt.Errorf("putting the new binary in place: %w; putting the previous one back failed too (%v): rename %s to %s by hand", err, rerr, old, target)
+		}
+		return fmt.Errorf("putting the new binary in place: %w; the previous binary is back", err)
+	}
+	return nil
+}
+
+// CleanupOld removes previous binaries an earlier update moved out of the way while they still
+// ran (Windows only: elsewhere none are ever left). The kept <binary>.old stays. It never waits:
+// while an update holds the lock, or when nothing is left over, it does nothing.
+func CleanupOld(exe string) {
+	if !renameAside || exe == "" {
+		return
+	}
+	target, err := ResolveTarget(exe)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(target)
+	matches, _ := filepath.Glob(filepath.Join(dir, asidePrefix+"*"))
+	if len(matches) == 0 {
+		return
+	}
+	unlock, err := Lock(target)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	for _, m := range matches {
+		if fi, err := os.Lstat(m); err == nil && fi.Mode().IsRegular() {
+			_ = os.Remove(m) // fails while a process still runs from it; the next start retries
+		}
+	}
 }
 
 // keepCopy makes old a copy of target: a hard link when the file system allows, else a full copy
@@ -211,7 +302,7 @@ func restore(old, target string) error {
 			return err
 		}
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := renameRetry(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -249,6 +340,9 @@ func syncDir(dir string) {
 		d.Close()
 	}
 }
+
+// defaultCheck is the check Replace runs when Options.Check is nil; tests change it.
+var defaultCheck = CheckStarts
 
 // ReportedVersion reads the version from what `reya-browser version` printed
 // ("reya-browser 0.2.0 (commit …, built …)").

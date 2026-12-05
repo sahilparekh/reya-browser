@@ -9,8 +9,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
 
 // maxLinkTarget bounds a symlink entry's target length.
@@ -68,9 +71,22 @@ func entryName(name string) (string, error) {
 		if c == "." || c == ".." {
 			return "", refuse("entry %q leaves the destination", name)
 		}
+		if windowsNames {
+			if why := windowsNameProblem(c); why != "" {
+				return "", refuse("entry %q %s", name, why)
+			}
+		}
 	}
 	return rel, nil
 }
+
+// windowsNames applies the Windows file-name rules to entry names: on Windows a name the file
+// system rewrites or reinterprets could alias another entry or a device.
+var windowsNames = runtime.GOOS == "windows"
+
+// windowsNameProblem says what is wrong with one path element on Windows, or "" (see
+// winpath.NameProblem).
+func windowsNameProblem(c string) string { return winpath.NameProblem(c) }
 
 // planArchive checks the whole central directory before anything is written:
 // entry count, names, kinds, sizes, duplicates, files under files or

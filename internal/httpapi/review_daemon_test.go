@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
@@ -40,9 +41,7 @@ func TestReviewTokenFileReplacesALinkNotItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "api-token")
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, target, path)
 	if _, err := ReadTokenFile(path); err == nil {
 		t.Error("a token was read through a symbolic link")
 	}
@@ -54,7 +53,7 @@ func TestReviewTokenFileReplacesALinkNotItsTarget(t *testing.T) {
 		t.Error("the link's target was overwritten")
 	}
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+	if err != nil || !fi.Mode().IsRegular() || permtest.Perm(t, path) != 0o600 {
 		t.Errorf("token file: %v %v", fi.Mode(), err)
 	}
 	if got, err := ReadTokenFile(path); err != nil || got != tok {

@@ -15,7 +15,7 @@ builds:
     binary: reya-browser
     env:
       - CGO_ENABLED=0
-    goos: [darwin, linux]
+    goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
@@ -25,7 +25,11 @@ builds:
 archives:
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files: [LICENSE, README.md]
+    # Windows gets a .zip holding reya-browser.exe (install.ps1 and `reya-browser update` expect it).
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md, CHANGELOG.md, SECURITY.md, ACCEPTABLE_USE.md, CONTRIBUTING.md, docs/*.md, docs/api/*]
 
 checksum:
   name_template: checksums.txt

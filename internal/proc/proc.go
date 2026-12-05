@@ -16,10 +16,44 @@ package proc
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/sahilparekh/reya-browser/internal/winpath"
 )
+
+// onWindows: paths there are case-insensitive, use either separator, and Chrome there takes switches
+// in any letter case and with a "/" prefix too.
+var onWindows = runtime.GOOS == "windows"
+
+// trimSep removes trailing path separators.
+func trimSep(s string) string {
+	if onWindows {
+		return strings.TrimRight(s, `/\`)
+	}
+	return strings.TrimRight(s, "/")
+}
+
+// sameSpelling compares two path spellings as the file system does.
+func sameSpelling(a, b string) bool {
+	if onWindows {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// cutSwitch returns the value of arg when it is the switch with prefix pre.
+func cutSwitch(arg, pre string) (string, bool) {
+	if onWindows {
+		if len(arg) >= len(pre) && strings.EqualFold(arg[:len(pre)], pre) {
+			return arg[len(pre):], true
+		}
+		return "", false
+	}
+	return strings.CutPrefix(arg, pre)
+}
 
 // Process is one entry of the process table.
 type Process struct {
@@ -50,15 +84,19 @@ func IsNotFound(err error) bool { return errors.Is(err, errNotFound) }
 type system interface {
 	list() ([]Process, error)
 	info(pid int) (Process, error)
-	signal(pid int, sig syscall.Signal) error
+	// signal sends sig to pid. start is the identity recorded when pid was found (Process.Start);
+	// where the OS allows it (Windows), the signal goes to the process only if it still matches.
+	signal(pid int, start uint64, sig syscall.Signal) error
 }
 
 // osSys is the real operating system.
 type osSys struct{}
 
-func (osSys) list() ([]Process, error)                 { return listProcesses() }
-func (osSys) info(pid int) (Process, error)            { return processInfo(pid) }
-func (osSys) signal(pid int, sig syscall.Signal) error { return sendSignal(pid, sig) }
+func (osSys) list() ([]Process, error)      { return listProcesses() }
+func (osSys) info(pid int) (Process, error) { return processInfo(pid) }
+func (osSys) signal(pid int, start uint64, sig syscall.Signal) error {
+	return sendSignal(pid, start, sig)
+}
 
 // List returns a snapshot of the process table. Entries the caller may not read (another user's
 // argv) are still listed, with Args nil.
@@ -114,8 +152,8 @@ func NewDirMatcher(dir string) DirMatcher {
 	var forms []string
 	var resolved string
 	add := func(s string) {
-		s = strings.TrimRight(s, "/")
-		if s == "" || slices.Contains(forms, s) {
+		s = trimSep(s)
+		if s == "" || slices.ContainsFunc(forms, func(f string) bool { return sameSpelling(f, s) }) {
 			return
 		}
 		forms = append(forms, s)
@@ -126,28 +164,35 @@ func NewDirMatcher(dir string) DirMatcher {
 		resolved = filepath.Clean(real)
 		add(resolved)
 	}
-	if resolved == "/" { // "/" is never a profile; it must match nothing
+	if resolved == "/" || (onWindows && trimSep(resolved) == filepath.VolumeName(resolved)) { // a root is never a profile; it must match nothing
 		resolved = ""
 	}
 	return DirMatcher{forms: forms, real: resolved}
 }
 
-// switchPrefixes are the spellings Chrome accepts for a switch on POSIX systems.
-var switchPrefixes = []string{"--user-data-dir=", "-user-data-dir="}
+// switchPrefixes are the spellings Chrome accepts for the switch (Windows adds "/").
+var switchPrefixes = func() []string {
+	if onWindows {
+		return []string{"--user-data-dir=", "-user-data-dir=", "/user-data-dir="}
+	}
+	return []string{"--user-data-dir=", "-user-data-dir="}
+}()
 
 // MatchArg reports whether a single argv element is a --user-data-dir switch naming the directory.
 func (m DirMatcher) MatchArg(arg string) bool {
 	for _, pre := range switchPrefixes {
-		v, ok := strings.CutPrefix(arg, pre)
+		v, ok := cutSwitch(arg, pre)
 		if !ok {
 			continue
 		}
-		v = strings.TrimRight(v, "/")
-		if slices.Contains(m.forms, v) {
+		v = trimSep(v)
+		if slices.ContainsFunc(m.forms, func(f string) bool { return sameSpelling(f, v) }) {
 			return true
 		}
-		if m.real != "" && filepath.IsAbs(v) {
-			if r, err := filepath.EvalSymlinks(v); err == nil && filepath.Clean(r) == m.real {
+		// v comes from another process's command line: on Windows a UNC or device path is never
+		// resolved (that would connect to the host or device it names), and so never matches.
+		if m.real != "" && filepath.IsAbs(v) && winpath.Guard(v) == nil {
+			if r, err := filepath.EvalSymlinks(v); err == nil && sameSpelling(filepath.Clean(r), m.real) {
 				return true
 			}
 		}
@@ -237,12 +282,15 @@ func exeMatches(p Process, exes []string) bool {
 }
 
 func samePath(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
+	if sameSpelling(filepath.Clean(a), filepath.Clean(b)) {
 		return true
+	}
+	if winpath.Guard(a) != nil || winpath.Guard(b) != nil {
+		return false // an argv[0] from another process naming a share or device is never resolved
 	}
 	ra, err1 := filepath.EvalSymlinks(a)
 	rb, err2 := filepath.EvalSymlinks(b)
-	return err1 == nil && err2 == nil && ra == rb
+	return err1 == nil && err2 == nil && sameSpelling(ra, rb)
 }
 
 // browserNames are lower-case fragments of Chromium-family executable names.

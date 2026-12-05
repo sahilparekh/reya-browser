@@ -35,7 +35,7 @@ A node is an ordinary service (reya-browser start, with server.bind and TLS set)
 key made on it:
 
   on the node:   reya-browser key create front-1 --front --out front.key
-  on the front:  reya-browser node add node-1 --url https://node-1.example:7777 --key-file front.key
+  on the front:  reya-browser node add node-1 --url https://node-1.example:9333 --key-file front.key
 
 The key is copied into this data directory (mode 0600), and is never printed or logged. It is
 sent only to the node's address, over HTTPS; plain http is accepted for a loopback address, or

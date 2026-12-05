@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
@@ -25,7 +25,7 @@ import (
 func keyStore(t *testing.T) *apikey.Store {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := permtest.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return apikey.Open(filepath.Join(dir, apikey.FileName))
@@ -735,7 +735,7 @@ func TestUnreadableKeyFileClosesNothing(t *testing.T) {
 		o.KeyCheck = 10 * time.Millisecond
 	})
 	c := f.keyClient(key, "a")
-	if err := os.Chmod(st.Path(), 0o644); err != nil {
+	if err := permtest.Chmod(st.Path(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.do(req{method: "GET", path: "/v1/version", token: key}); r.status != 401 {
@@ -748,7 +748,7 @@ func TestUnreadableKeyFileClosesNothing(t *testing.T) {
 	if cl := fs.closed(); len(cl) > 0 {
 		t.Fatalf("sessions closed while the file could not be read: %v", cl)
 	}
-	if err := os.Chmod(st.Path(), 0o600); err != nil {
+	if err := permtest.Chmod(st.Path(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.do(req{method: "POST", path: "/v1/echo", token: key, client: c, body: "{}"}); r.status != 200 {

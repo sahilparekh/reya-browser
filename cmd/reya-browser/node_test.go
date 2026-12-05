@@ -10,6 +10,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/cluster"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // The node commands keep the node's key private: it is read from a 0600 file, stored 0600, and
@@ -48,7 +49,7 @@ func TestNodeCommands(t *testing.T) {
 	kdir := t.TempDir()
 	open := filepath.Join(kdir, "open.key")
 	_ = os.WriteFile(open, []byte(key+"\n"), 0o644)
-	_ = os.Chmod(open, 0o644)
+	_ = permtest.Chmod(open, 0o644)
 	if code, _, errs := runAll("node", "add", "n1", "--url", "https://127.0.0.1:1", "--key-file", open); code != 1 || !strings.Contains(errs, "0600") {
 		t.Fatalf("a key file open to others: %d %s", code, errs)
 	}
@@ -74,7 +75,7 @@ func TestNodeCommands(t *testing.T) {
 	}
 	st := cluster.OpenStore(dirs.Data)
 	fi, err := os.Stat(filepath.Join(dirs.Data, cluster.KeyDir, "n1.key"))
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || permtest.Perm(t, filepath.Join(dirs.Data, cluster.KeyDir, "n1.key")) != 0o600 {
 		t.Fatalf("stored key: %v %v", fi, err)
 	}
 	if k, err := st.Key("n1"); err != nil || k != key {

@@ -1,3 +1,5 @@
+//go:build unix
+
 package display
 
 import (
@@ -198,15 +200,4 @@ func readSetup(r io.Reader, cookie []byte) (bool, error) {
 	name := string(rest[:nameLen])
 	data := rest[pad(nameLen) : pad(nameLen)+dataLen]
 	return name == CookieName && string(data) == string(cookie), nil
-}
-
-// shortDir is a directory with a short path, for Unix sockets (macOS allows 104 bytes).
-func shortDir(t *testing.T) string {
-	t.Helper()
-	d, err := os.MkdirTemp("/tmp", "rbx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(d) })
-	return d
 }

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // Test06STORE01: after adding the canaries (and using them, so the
@@ -73,12 +76,8 @@ func Test06STORE02(t *testing.T) {
 
 	checkMode := func(path string, want os.FileMode) {
 		t.Helper()
-		fi, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi.Mode().Perm() != want {
-			t.Errorf("%s mode %v, want %v", filepath.Base(path), fi.Mode().Perm(), want)
+		if got := permtest.Perm(t, path); got != want {
+			t.Errorf("%s mode %v, want %v", filepath.Base(path), got, want)
 		}
 	}
 	checkMode(e.dir, 0o700)
@@ -87,10 +86,10 @@ func Test06STORE02(t *testing.T) {
 	}
 
 	// Loosen everything, then reopen: tightened, with a warning.
-	if err := os.Chmod(e.dir, 0o755); err != nil {
+	if err := permtest.Chmod(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(e.dir, fileVault), 0o644); err != nil {
+	if err := permtest.Chmod(filepath.Join(e.dir, fileVault), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var logs logBuffer
@@ -102,13 +101,15 @@ func Test06STORE02(t *testing.T) {
 		t.Errorf("no warning logged when tightening permissions")
 	}
 
-	// A file owned by someone else.
-	orig := currentUID
-	currentUID = func() int { return orig() + 1 }
-	t.Cleanup(func() { currentUID = orig })
-	_, err = e.tryOpen()
-	wantCode(t, err, CodePermissions)
-	currentUID = orig
+	// A file owned by someone else (Windows decides by the owner SID, which a test cannot fake).
+	if runtime.GOOS != "windows" {
+		orig := currentUID
+		currentUID = func() int { return orig() + 1 }
+		t.Cleanup(func() { currentUID = orig })
+		_, err = e.tryOpen()
+		wantCode(t, err, CodePermissions)
+		currentUID = orig
+	}
 
 	// A symlinked vault.json is refused.
 	e2 := newEnv(t)
@@ -118,9 +119,7 @@ func Test06STORE02(t *testing.T) {
 	if err := os.Rename(filepath.Join(e2.dir, fileVault), target); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(e2.dir, fileVault)); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, target, filepath.Join(e2.dir, fileVault))
 	_, err = e2.tryOpen()
 	wantCode(t, err, CodePermissions)
 }

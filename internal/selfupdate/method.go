@@ -23,6 +23,9 @@ const (
 	MethodMise     Method = "mise"
 	MethodAsdf     Method = "asdf"
 	MethodAqua     Method = "aqua"
+	MethodScoop    Method = "scoop"
+	MethodWinget   Method = "winget"
+	MethodChoco    Method = "chocolatey"
 	// MethodContainer is a binary inside a container image: update the image instead.
 	MethodContainer Method = "container"
 	// MethodDev is a development build (version "dev"), which has no release to compare with.
@@ -108,7 +111,18 @@ func Detect(p Probe) Install {
 		}
 		return strings.HasPrefix(filepath.Clean(p.Path), filepath.Clean(dir)+string(filepath.Separator))
 	}
+	// Windows paths are matched case-insensitively with forward slashes, and only when the path
+	// is one (a drive letter or a UNC share), so no Unix path can take these branches.
+	win := strings.ToLower(strings.ReplaceAll(p.Path, `\`, "/"))
+	isWin := len(win) > 2 && (win[1] == ':' && win[2] == '/' || strings.HasPrefix(win, "//"))
+	winHas := func(sub string) bool { return isWin && strings.Contains(win, sub) }
 	switch {
+	case winHas("/scoop/apps/") || winHas("/scoop/shims/"):
+		in.Method, in.Command = MethodScoop, "scoop update reya-browser"
+	case winHas("/microsoft/winget/packages/") || winHas("/microsoft/winget/links/"):
+		in.Method, in.Command = MethodWinget, "winget upgrade "+wingetID(p.Path)
+	case winHas("/chocolatey/"):
+		in.Method, in.Command = MethodChoco, "choco upgrade reya-browser"
 	case exists("/.dockerenv") || exists("/run/.containerenv") || getenv("container") != "":
 		in.Method = MethodContainer
 		in.Reason = "this binary runs in a container: pull or build a newer image instead (an update inside the container would be lost when it is recreated)"
@@ -150,6 +164,21 @@ func Detect(p Probe) Install {
 		in.Command = "go install " + ModulePath + "/cmd/reya-browser@latest"
 	}
 	return in
+}
+
+// wingetID reads the package id from a winget install path
+// (...\WinGet\Packages\<Id>_<source>\reya-browser.exe): "--id <Id>", or the program name when
+// the path does not say.
+func wingetID(p string) string {
+	parts := strings.Split(strings.ReplaceAll(p, `\`, "/"), "/")
+	for i, part := range parts {
+		if strings.EqualFold(part, "Packages") && i+2 < len(parts) && i > 0 && strings.EqualFold(parts[i-1], "WinGet") {
+			if id, _, ok := strings.Cut(parts[i+1], "_"); ok && id != "" && !strings.ContainsAny(id, " \"&|<>^%") {
+				return "--id " + id
+			}
+		}
+	}
+	return "reya-browser"
 }
 
 // managedBy explains that a tool owns the binary.

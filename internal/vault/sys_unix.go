@@ -4,6 +4,7 @@ package vault
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"syscall"
 )
@@ -50,3 +51,12 @@ func lockFile(f *os.File, exclusive bool) error {
 func unlockFile(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
+
+// syncDirOS leaves syncing the directory to syncDir.
+func syncDirOS(string) (bool, error) { return false, nil }
+
+// privateOS leaves the checks to the mode-bit rules.
+func privateOS(string, *os.File, os.FileInfo, *slog.Logger) (bool, error) { return false, nil }
+
+// keyFileOS leaves the checks to keyFileAllowed.
+func keyFileOS(*os.File, os.FileInfo, string, os.FileInfo) (bool, error) { return false, nil }

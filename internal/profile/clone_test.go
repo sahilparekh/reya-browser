@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestCloneCopiesLoginsAndSkipsCaches(t *testing.T) {
+	unixLocks(t)
 	s, _ := newStore(t)
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return created }
@@ -39,14 +42,10 @@ func TestCloneCopiesLoginsAndSkipsCaches(t *testing.T) {
 		writeFile(t, filepath.Join(ud, f), "junk")
 	}
 	host, _ := os.Hostname()
-	if err := os.Symlink(host+"-999999", filepath.Join(ud, "SingletonLock")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, host+"-999999", filepath.Join(ud, "SingletonLock"))
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "secret"), "outside")
-	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(ud, "Default", "link")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, filepath.Join(outside, "secret"), filepath.Join(ud, "Default", "link"))
 
 	later := created.Add(48 * time.Hour)
 	s.now = func() time.Time { return later }

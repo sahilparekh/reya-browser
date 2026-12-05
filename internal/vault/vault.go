@@ -165,7 +165,7 @@ type Vault struct {
 	audit *auditLog
 	usage *usageStore
 
-	totp TOTPFunc // set by SetTOTP; guarded by mu
+	totp TOTPFunc // GenerateTOTP unless SetTOTP replaced it; guarded by mu
 
 	maskMu     sync.Mutex
 	mask       *MaskTable
@@ -208,6 +208,7 @@ func Open(dir string, opts Options) (*Vault, error) {
 		readOnly: opts.ReadOnly,
 		scratch:  opts.Scratch,
 		records:  map[string]*record{},
+		totp:     GenerateTOTP,
 	}
 	if v.dataDir == "" {
 		v.dataDir = filepath.Dir(dir)
@@ -391,13 +392,13 @@ func (v *Vault) create() error {
 			wipe(master)
 			return wrapErr(err, CodeKeyUnavailable,
 				"no key source can hold a new vault key: the OS keyring is not available. "+
-					"Run `reya-browser secret key init --key-source env` (prints a key once) or `--key-source file:PATH`")
+					"Put a key in a file outside the data directory (`umask 077; openssl rand -base64 32 > FILE`) and set REYA_BROWSER_VAULT_KEY_FILE=FILE, or set REYA_BROWSER_VAULT_KEY to the key itself")
 		}
 		v.keySource, v.keyFromStore = v.store.Name(), true
 	default:
 		return newErr(CodeKeyUnavailable,
 			"no key source is configured for a new vault. "+
-				"Run `reya-browser secret key init --key-source env` (prints a key once) or `--key-source file:PATH`")
+				"Put a key in a file outside the data directory (`umask 077; openssl rand -base64 32 > FILE`) and set REYA_BROWSER_VAULT_KEY_FILE=FILE, or set REYA_BROWSER_VAULT_KEY to the key itself")
 	}
 	keys, err := deriveKeys(master, vaultID)
 	wipe(master)

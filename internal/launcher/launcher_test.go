@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/launcher/fakebrowser"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
@@ -76,8 +78,8 @@ func TestLaunchHandshakeAndGracefulClose(t *testing.T) {
 	if !b.Ephemeral() || !strings.HasPrefix(filepath.Base(b.UserDataDir()), "udd-test-") {
 		t.Errorf("profile %q is not an ephemeral udd-test-* directory", b.UserDataDir())
 	}
-	if fi, err := os.Stat(b.UserDataDir()); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Errorf("profile dir: %v, mode %v", err, fi.Mode())
+	if m := permtest.Perm(t, b.UserDataDir()); m != 0o700 {
+		t.Errorf("profile dir mode %v", m)
 	}
 
 	a, err := fakebrowser.ReadArgs(argsFile)
@@ -195,6 +197,10 @@ func TestDefaultChromeDirTable(t *testing.T) {
 		{"linux xdg", env("linux", map[string]string{"XDG_CONFIG_HOME": home + "/xdg"}), home + "/xdg/chromium", true},
 		{"linux case matters", env("linux", nil), home + "/.config/Google-Chrome", false},
 		{"linux ours", env("linux", nil), home + "/.local/share/reya-browser/tmp/udd-x", false},
+		{"windows chrome", env("windows", nil), filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data"), true},
+		{"windows edge other case", env("windows", nil), filepath.Join(home, "appdata", "local", "microsoft", "edge", "user data", "Default"), true},
+		{"windows localappdata", env("windows", map[string]string{"LOCALAPPDATA": filepath.Join(home, "lad")}), filepath.Join(home, "lad", "Chromium", "User Data"), true},
+		{"windows ours", env("windows", nil), filepath.Join(home, "AppData", "Local", "reya-browser", "profiles", "work"), false},
 	}
 	for _, c := range cases {
 		err := checkNotDefaultDirIn(c.env, c.dir)
@@ -209,9 +215,7 @@ func TestDefaultChromeDirTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(home, "link")
-	if err := os.Symlink(def, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, def, link)
 	if err := checkNotDefaultDirIn(env("linux", nil), link); action.CodeOf(err) != browser.CodeDefaultChromeDir {
 		t.Errorf("symlinked default dir not refused: %v", err)
 	}
@@ -231,6 +235,9 @@ func TestForbiddenExtraArgRefusedBeforeStart(t *testing.T) {
 }
 
 func TestGracefulCloseEscalatesToSIGKILL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SIGTERM a process can ignore; both signals terminate")
+	}
 	o := fakeOptions(t, fakebrowser.Config{IgnoreTERM: true, IgnoreClose: true})
 	b := launchFake(t, o)
 	start := time.Now()
@@ -308,12 +315,16 @@ func waitChildren(t *testing.T, b *Browser, n int) []int {
 
 func TestExternalKillIsObserved(t *testing.T) {
 	b := launchFake(t, fakeOptions(t, fakebrowser.Config{}))
-	if err := syscall.Kill(b.PID(), syscall.SIGKILL); err != nil {
+	if err := killPID(b.PID()); err != nil {
 		t.Fatal(err)
 	}
 	waitClosed(t, b.Done(), 2*time.Second, "exit detection")
 	e, ok := b.Exit()
-	if !ok || e.Signal != syscall.SIGKILL.String() || e.Requested || e.Code != -1 {
+	wantSignal, wantCode := syscall.SIGKILL.String(), -1
+	if runtime.GOOS == "windows" {
+		wantSignal, wantCode = "", 1 // TerminateProcess(1): no signal, an exit code
+	}
+	if !ok || e.Signal != wantSignal || e.Requested || e.Code != wantCode {
 		t.Errorf("exit = %+v, %v; want an unrequested SIGKILL", e, ok)
 	}
 	waitClosed(t, b.Conn().Done(), 2*time.Second, "connection end")
@@ -449,9 +460,7 @@ func TestManagedRootsMustNotBeTooWide(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	link := filepath.Join(t.TempDir(), "to-home")
-	if err := os.Symlink(home, link); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, home, link)
 	def := DefaultChromeDirs()
 	for _, c := range []struct {
 		root string
@@ -597,4 +606,13 @@ func TestLaunchUnsetEnv(t *testing.T) {
 	if got := b.Options().UnsetEnv; !slices.Equal(got, o.UnsetEnv) {
 		t.Errorf("a relaunch would unset %v", got)
 	}
+}
+
+// killPID ends pid at once: SIGKILL on Unix, TerminateProcess on Windows.
+func killPID(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
 }

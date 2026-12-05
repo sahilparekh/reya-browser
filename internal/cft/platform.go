@@ -10,21 +10,24 @@ import (
 // Platform is a Chrome for Testing platform key as it appears in the index.
 type Platform string
 
-// Platforms this package installs. The index also lists win32 and win64,
-// which Reya Browser does not run on.
+// Platforms this package installs. The index also lists win32, which Reya
+// Browser does not run on.
 const (
 	PlatformMacARM64   Platform = "mac-arm64"
 	PlatformMacX64     Platform = "mac-x64"
 	PlatformLinux64    Platform = "linux64"
 	PlatformLinuxARM64 Platform = "linux-arm64"
+	PlatformWin64      Platform = "win64"
+	PlatformWinARM64   Platform = "win-arm64"
 )
 
 // PlatformFor maps a GOOS/GOARCH pair to its platform key. Pairs with no
-// official build (linux/386, freebsd, windows, ...) give a
+// official build (linux/386, freebsd, windows/386, ...) give a
 // CodePlatformUnsupported error whose cause is *UnsupportedPlatformError.
 //
 // linux-arm64 has been published since 153.0.8001.0; for older versions
-// Resolve reports the platform as unsupported for that version.
+// Resolve reports the platform as unsupported for that version. The same
+// applies to win-arm64 for versions the index publishes no build of.
 func PlatformFor(goos, goarch string) (Platform, error) {
 	switch goos + "/" + goarch {
 	case "darwin/arm64":
@@ -35,6 +38,10 @@ func PlatformFor(goos, goarch string) (Platform, error) {
 		return PlatformLinux64, nil
 	case "linux/arm64":
 		return PlatformLinuxARM64, nil
+	case "windows/amd64":
+		return PlatformWin64, nil
+	case "windows/arm64":
+		return PlatformWinARM64, nil
 	}
 	return "", unsupported(&UnsupportedPlatformError{GOOS: goos, GOARCH: goarch})
 }
@@ -44,7 +51,7 @@ func HostPlatform() (Platform, error) { return PlatformFor(runtime.GOOS, runtime
 
 func (p Platform) valid() bool {
 	switch p {
-	case PlatformMacARM64, PlatformMacX64, PlatformLinux64, PlatformLinuxARM64:
+	case PlatformMacARM64, PlatformMacX64, PlatformLinux64, PlatformLinuxARM64, PlatformWin64, PlatformWinARM64:
 		return true
 	}
 	return false
@@ -52,13 +59,19 @@ func (p Platform) valid() bool {
 
 func (p Platform) isMac() bool { return strings.HasPrefix(string(p), "mac-") }
 
+func (p Platform) isWindows() bool { return strings.HasPrefix(string(p), "win") }
+
 // ExecutableRel is the browser executable's path inside an unpacked archive,
 // slash-separated, e.g. "chrome-linux64/chrome" or
-// "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing".
+// "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+// or "chrome-win64/chrome.exe".
 func (p Platform) ExecutableRel() string {
 	top := "chrome-" + string(p)
 	if p.isMac() {
 		return top + "/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+	}
+	if p.isWindows() {
+		return top + "/chrome.exe"
 	}
 	return top + "/chrome"
 }

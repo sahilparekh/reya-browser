@@ -10,15 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // --- Origin and transport ---------------------------------------------------
@@ -306,7 +305,7 @@ func TestReviewModesAndLyingSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || fi.Mode().Perm()&0o022 != 0 {
+		if fi.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || permtest.Perm(t, filepath.Join(dest, n))&0o022 != 0 {
 			t.Errorf("%s extracted with %v", n, fi.Mode())
 		}
 	}
@@ -549,10 +548,10 @@ func TestReviewCacheRootNotRecheckedOnUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(m.dir, 0o777); err != nil {
+	if err := permtest.Chmod(m.dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(m.dir, 0o700)
+	defer permtest.Chmod(m.dir, 0o700)
 	plantBuild(t, m, "999.0.0.1")
 	if ins, err := m.Installed("999"); err == nil && len(ins) > 0 {
 		t.Errorf("Installed trusts %s in a world-writable cache", ins[0].Path)
@@ -660,9 +659,7 @@ func TestReviewSubdirSymlinkRefused(t *testing.T) {
 	c.addRelease("Stable", "140.0.1.2", PlatformLinux64)
 	m := newManager(t, c, PlatformLinux64)
 	elsewhere := t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Join(m.dir, "downloads")); err != nil {
-		t.Fatal(err)
-	}
+	permtest.Symlink(t, elsewhere, filepath.Join(m.dir, "downloads"))
 	if _, err := m.Install(context.Background(), "stable"); action.CodeOf(err) != CodeCacheUnsafe {
 		t.Errorf("symlinked downloads dir: %v", err)
 	}
@@ -672,38 +669,6 @@ func TestReviewSubdirSymlinkRefused(t *testing.T) {
 }
 
 // --- ELF ---------------------------------------------------------------------------
-
-// A DT_NEEDED entry naming a FIFO (or a terminal, /dev/stdin, ...) blocks
-// MissingLibraries forever: elf.Open on a FIFO waits for a writer and there
-// is no timeout or context. During Install this hangs while holding the
-// install lock.
-func TestReviewMissingLibrariesBlocksOnFIFO(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no FIFOs")
-	}
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "fifo")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skip("mkfifo:", err)
-	}
-	bin := filepath.Join(dir, "chrome")
-	writeELF(t, bin, 62, []string{fifo}, "")
-	done := make(chan struct{})
-	go func() {
-		MissingLibraries(bin, dir)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Error("MissingLibraries still blocked after 2s on a FIFO named by DT_NEEDED")
-		// Unblock the reader so no goroutine is left behind.
-		if f, err := os.OpenFile(fifo, os.O_WRONLY, 0); err == nil {
-			f.Close()
-		}
-		<-done
-	}
-}
 
 // Library search order: RPATH (only without RUNPATH), LD_LIBRARY_PATH,
 // RUNPATH, then the system directories; $ORIGIN and ${ORIGIN} expand.
@@ -765,7 +730,7 @@ func TestReviewParseSpecEdges(t *testing.T) {
 	if compareVersions("10.0.0.0", "9.0.0.0") != 1 || compareVersions("x", "1.0.0.0") != -1 {
 		t.Error("compareVersions")
 	}
-	for _, pair := range [][2]string{{"linux", "386"}, {"linux", "riscv64"}, {"windows", "amd64"}, {"freebsd", "amd64"}, {"darwin", "386"}, {"", ""}} {
+	for _, pair := range [][2]string{{"linux", "386"}, {"linux", "riscv64"}, {"windows", "386"}, {"freebsd", "amd64"}, {"darwin", "386"}, {"", ""}} {
 		if _, err := PlatformFor(pair[0], pair[1]); action.CodeOf(err) != CodePlatformUnsupported {
 			t.Errorf("%v: %v", pair, err)
 		}

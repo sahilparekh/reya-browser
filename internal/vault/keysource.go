@@ -233,12 +233,11 @@ func (s *FileKeySource) Load(req KeyRequest) ([]byte, error) {
 	if err != nil {
 		return nil, wrapErr(err, CodeKeyUnavailable, "cannot check the key file's directory")
 	}
-	fileUID, ok1 := fileOwner(fi)
-	dirUID, ok2 := fileOwner(di)
-	if !ok1 || !ok2 {
-		return nil, newErr(CodeKeyUnavailable, "cannot determine the owner of the key file on this system")
-	}
-	if err := keyFileAllowed(fileUID, fi.Mode(), dirUID, di.Mode(), currentUID()); err != nil {
+	if handled, err := keyFileOS(f, fi, filepath.Dir(path), di); handled {
+		if err != nil {
+			return nil, err
+		}
+	} else if err := keyFileUnix(fi, di); err != nil {
 		return nil, err
 	}
 	if fi.Size() > 1024 {
@@ -254,6 +253,19 @@ func (s *FileKeySource) Load(req KeyRequest) ([]byte, error) {
 		return nil, newErr(CodeKeyUnavailable, "the key file does not hold a base64url-encoded 32-byte key")
 	}
 	return key, nil
+}
+
+// keyFileUnix applies keyFileAllowed to the key file and its directory.
+func keyFileUnix(fi, di os.FileInfo) error {
+	fileUID, ok1 := fileOwner(fi)
+	dirUID, ok2 := fileOwner(di)
+	if !ok1 || !ok2 {
+		return newErr(CodeKeyUnavailable, "cannot determine the owner of the key file on this system")
+	}
+	if err := keyFileAllowed(fileUID, fi.Mode(), dirUID, di.Mode(), currentUID()); err != nil {
+		return err
+	}
+	return nil
 }
 
 // KeyringBackend is the minimal keyring API: the shape of github.com/zalando/go-keyring.
@@ -364,7 +376,7 @@ func (s *KeyringSource) Delete(vaultID string, slot Slot) error {
 
 // KeyConfig selects the default key sources.
 type KeyConfig struct {
-	// Keyring enables the OS keyring (config vault.keyring, default true).
+	// Keyring enables the OS keyring (the service and the CLI always pass true).
 	Keyring bool
 	// Configured is true only for the configured data directory. Scratch and test
 	// vaults pass false and never touch the host keyring.
