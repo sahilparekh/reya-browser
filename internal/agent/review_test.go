@@ -190,6 +190,27 @@ const reviewForm = `<!doctype html><meta charset="utf-8"><title>%s</title>
 <form onsubmit="event.preventDefault()"><input id="user" aria-label="User"><input id="pw" type="password" aria-label="Password">
 <input id="c" aria-label="Other"></form>`
 
+// browserTest skips in -short mode or without Chrome, and otherwise takes a browser slot for
+// the test. A top-level test runs in parallel with the others: each test has its own browser,
+// test site and service, and the slots (shared with every other test binary) bound how many
+// browsers run at once, so this only fills the slots the package left idle. Subtests stay
+// sequential within their parent.
+func browserTest(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping a real-browser test in -short mode")
+	}
+	chrometest.Require(t)
+	if _, again := parallelTests.LoadOrStore(t, true); !again && !strings.Contains(t.Name(), "/") {
+		t.Parallel()
+	}
+	browserslot.Acquire(t)
+}
+
+// parallelTests holds the tests browserTest has seen, so a test that starts a second rig does not
+// call t.Parallel twice.
+var parallelTests sync.Map
+
 func startRig(t *testing.T) *rig {
 	t.Helper()
 	return startRigWith(t, nil)
@@ -198,11 +219,7 @@ func startRig(t *testing.T) *rig {
 // startRigWith is startRig with a change to the engine's options.
 func startRigWith(t *testing.T, mod func(*runtime.Options)) *rig {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping a real-browser test in -short mode")
-	}
-	chrometest.Require(t)
-	browserslot.Acquire(t)
+	browserTest(t)
 	site := testsite.Start(t)
 	for _, host := range []string{"app.test", "evil.test"} {
 		host := host

@@ -12,7 +12,6 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -117,11 +116,7 @@ func TestReviewStopOnDialogClaimsNothingDoneAfterEval(t *testing.T) {
 // An operator's forced close must not go through that read check: it closes the session as the
 // manager's own Close allows.
 func TestReviewCloseSessionForceBlockedByPrivateReads(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping a real-browser test in -short mode")
-	}
-	chrometest.Require(t)
-	browserslot.Acquire(t)
+	browserTest(t)
 	site := testsite.Start(t)
 	lo := chrometest.Options(t, site)
 	svc, a, _ := reviewService(t, func(o *runtime.Options) {

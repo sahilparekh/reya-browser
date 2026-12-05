@@ -198,6 +198,7 @@ func TestReviewReadShowsMiddleOfSplitSecretAfterTyping(t *testing.T) {
 func TestReviewPacingSkipsSchemelessAddress(t *testing.T) {
 	r := startRigWith(t, func(o *runtime.Options) { o.Config.Pace.Mode = "standard" })
 	wallPages(r)
+	r.must("open", `{"url":"about:blank"}`) // starts the browser; a page without a host is not paced
 	start := time.Now()
 	paced := false
 	for i := range 5 {
@@ -207,8 +208,10 @@ func TestReviewPacingSkipsSchemelessAddress(t *testing.T) {
 		}
 		paced = paced || noticeOf(res, "stealth.paced") != nil
 	}
-	if !paced {
-		t.Errorf("five quick page loads of one site without a scheme were never paced (%s)", time.Since(start))
+	// The budget (12 a minute, a burst of 3) refills while the opens run: five of them need no
+	// pacing only when they took 10 s on their own.
+	if took := time.Since(start); !paced && took < 10*time.Second {
+		t.Errorf("five quick page loads of one site without a scheme were never paced (%s)", took)
 	}
 }
 

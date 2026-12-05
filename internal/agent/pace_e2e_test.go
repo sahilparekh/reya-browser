@@ -95,9 +95,17 @@ func TestWallNoticeOnChallengePage(t *testing.T) {
 
 // With pacing on, a fourth quick navigation to one site waits for the per-site budget, and a
 // 429 with Retry-After holds back the next request to that site.
+//
+// The budget (12 navigations a minute, a burst of 3) refills while the first opens run, so how
+// long the fourth open itself waits depends on how long they took. What the rule guarantees is
+// measured from before the first open: the fourth cannot finish within 5 s of it. Likewise a
+// Retry-After of 3 s holds the next request until 3 s after the 429 arrived, which is after the
+// open that got it started. Each paced call must also have slept the wait its notice reports.
 func TestPacingDelaysAndBacksOff(t *testing.T) {
 	r := startRigWith(t, func(o *runtime.Options) { o.Config.Pace.Mode = "standard" })
 	wallPages(r)
+	r.must("open", `{"url":"about:blank"}`) // starts the browser; a page without a host is not paced
+	first := time.Now()
 	for i := range 3 {
 		_, res := r.call("open", fmt.Sprintf(`{"url":"https://app.test/wall/plain?n=%d"}`, i))
 		if res.IsError() || noticeOf(res, "stealth.paced") != nil {
@@ -106,30 +114,63 @@ func TestPacingDelaysAndBacksOff(t *testing.T) {
 	}
 	start := time.Now()
 	text, res := r.call("open", `{"url":"https://app.test/wall/plain?n=4"}`)
-	took := time.Since(start)
-	if n := noticeOf(res, "stealth.paced"); n == nil || !strings.Contains(n.Text, "app.test") {
+	took, since := time.Since(start), time.Since(first)
+	switch n := noticeOf(res, "stealth.paced"); {
+	case n == nil && since >= 5*time.Second:
+		// The opens took so long that the budget had refilled: nothing to wait for.
+		t.Logf("four opens took %s; the fourth needed no wait", since)
+	case n == nil || !strings.Contains(n.Text, "app.test"):
 		t.Fatalf("the fourth open was not paced (%s):\n%s", took, text)
-	}
-	if took < 3*time.Second {
-		t.Errorf("the fourth open took %s; the budget asks for about 5s", took)
+	default:
+		if since < 5*time.Second-pacedSlack {
+			t.Errorf("four opens of one site finished %s after the first began; the budget asks for at least 5s", since)
+		}
+		checkPacedWait(t, n, took)
 	}
 
 	// The server asks for 3 seconds: the next request to that site waits for them.
-	r.must("open", `{"url":"https://evil.test/wall/slow-down"}`)
 	start = time.Now()
+	r.must("open", `{"url":"https://evil.test/wall/slow-down"}`)
+	mid := time.Now()
 	text, res = r.call("open", `{"url":"https://evil.test/wall/ok"}`)
-	took = time.Since(start)
-	n := noticeOf(res, "stealth.paced")
-	if n == nil || !strings.Contains(n.Text, "asked us to slow down") {
+	took, since = time.Since(mid), time.Since(start)
+	switch n := noticeOf(res, "stealth.paced"); {
+	case n == nil && since >= 3*time.Second:
+		t.Logf("the two opens took %s; the back-off had passed", since)
+	case n == nil || !strings.Contains(n.Text, "asked us to slow down"):
 		t.Fatalf("no back-off after a 429:\n%s", text)
-	}
-	if took < 2*time.Second {
-		t.Errorf("the open after a 429 took %s; Retry-After asked for 3s", took)
+	default:
+		if since < 3*time.Second-pacedSlack {
+			t.Errorf("the open after a 429 finished %s after the 429 was requested; Retry-After asked for 3s", since)
+		}
+		checkPacedWait(t, n, took)
 	}
 
 	// A per-call override can only slow down: "standard" on a standard session changes nothing,
 	// and the parameter is accepted.
 	if _, res := r.call("open", `{"url":"https://evil.test/wall/ok","pace":"standard"}`); res.IsError() {
 		t.Errorf("pace override: %+v", res.Error)
+	}
+}
+
+// pacedSlack absorbs the rounding of reported waits and of the pacer's float arithmetic.
+const pacedSlack = 100 * time.Millisecond
+
+// checkPacedWait checks that a paced call took at least the wait its stealth.paced notice reports
+// ("Waited 2.9s before this navigation on ...").
+func checkPacedWait(t *testing.T, n *tools.Notice, took time.Duration) {
+	t.Helper()
+	rest, ok := strings.CutPrefix(n.Text, "Waited ")
+	if !ok {
+		t.Errorf("paced notice without a wait: %q", n.Text)
+		return
+	}
+	waited, err := time.ParseDuration(strings.Fields(rest)[0])
+	if err != nil || waited <= 0 {
+		t.Errorf("paced notice with an unreadable wait: %q", n.Text)
+		return
+	}
+	if took < waited-pacedSlack {
+		t.Errorf("the call took %s but reports waiting %s", took, waited)
 	}
 }

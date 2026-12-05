@@ -281,6 +281,12 @@ func evaluateBlocked(here bool) error {
 		"Submit the form or leave that page first; to look at this page meanwhile, use snapshot, and act with click or fill.")
 }
 
+// guardReadTimeout bounds reading one tab's frames for the evaluate guard. A tab whose frames
+// cannot be read counts as reaching the secret, so a short budget would refuse script on an
+// unrelated tab whenever a renderer is slow to answer, as on a loaded machine. Nothing waits on
+// the guard while holding a request, so it can afford to wait longer than frameReadTimeout.
+const guardReadTimeout = 10 * time.Second
+
 // EvaluateGuard refuses caller-supplied script and raw reads on a tab ("" means the active tab)
 // that can reach a document holding a secret.
 func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
@@ -300,7 +306,7 @@ func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
 	if len(holders) == 0 {
 		return nil
 	}
-	r := b.reacher(ctx)
+	r := b.reacherWithin(ctx, guardReadTimeout)
 	for _, h := range holders {
 		if r.reaches(tab, h) {
 			return evaluateBlocked(h == tab)

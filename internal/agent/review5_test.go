@@ -20,7 +20,6 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/runtime"
@@ -58,11 +57,7 @@ func startRig5(t *testing.T) *rig {
 // captures the page's own console calls.
 func startRig5Debug(t *testing.T) *rig {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping a real-browser test in -short mode")
-	}
-	chrometest.Require(t)
-	browserslot.Acquire(t)
+	browserTest(t)
 	site := testsite.Start(t)
 	lo := chrometest.Options(t, site)
 	lo.CDP.Policy = cdp.NewPolicy(cdp.ModeOff)

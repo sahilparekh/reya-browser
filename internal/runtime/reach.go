@@ -140,18 +140,37 @@ func (b *Browser) docOrigin(ctx context.Context, s *cdp.Session, frame string) (
 // is sandboxed (that only narrows what it reaches); any other frame counts with its document's
 // origin.
 func (b *Browser) tabSites(ctx context.Context, tab string) (map[string]bool, bool) {
-	sites, _, ok := b.tabFrames(ctx, tab)
+	return b.tabSitesWithin(ctx, tab, frameReadTimeout)
+}
+
+// tabSitesWithin is tabSites with a budget for reading the frames.
+func (b *Browser) tabSitesWithin(ctx context.Context, tab string, budget time.Duration) (map[string]bool, bool) {
+	sites, _, ok := b.tabFramesWithin(ctx, tab, budget)
 	return sites, ok
 }
 
+// frameReadTimeout bounds reading a tab's frames. It is short: some callers read them while a
+// request of the tab is held (a route deciding on a paused request), and a tab whose document
+// request is held cannot answer until it is let go.
+const frameReadTimeout = 2 * time.Second
+
 // tabFrames is tabSites with the web origins of the tab's frames too.
 func (b *Browser) tabFrames(ctx context.Context, tab string) (map[string]bool, []string, bool) {
+	return b.tabFramesWithin(ctx, tab, frameReadTimeout)
+}
+
+// tabFramesWithin is tabFrames with a budget for reading the frames. A tab with a JavaScript
+// dialog open is not asked: its page answers nothing until the dialog closes.
+func (b *Browser) tabFramesWithin(ctx context.Context, tab string, budget time.Duration) (map[string]bool, []string, bool) {
 	tg, err := b.Tabs.Target(tab)
 	if err != nil {
 		return nil, nil, false
 	}
+	if b.Tabs.Blocked(tab) != nil {
+		return nil, nil, false
+	}
 	hasOpener := b.hasOpener(tab, tg)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	sites := map[string]bool{}
 	var origins []string
@@ -284,20 +303,26 @@ func (b *Browser) openerGroups() map[string]string {
 type reacher struct {
 	b      *Browser
 	ctx    context.Context
+	budget time.Duration // for reading one tab's frames
 	groups map[string]string
 	sites  map[string]map[string]bool
 	known  map[string]bool
 }
 
 func (b *Browser) reacher(ctx context.Context) *reacher {
-	return &reacher{b: b, ctx: ctx, groups: b.openerGroups(), sites: map[string]map[string]bool{}, known: map[string]bool{}}
+	return b.reacherWithin(ctx, frameReadTimeout)
+}
+
+// reacherWithin is reacher with a budget for reading each tab's frames.
+func (b *Browser) reacherWithin(ctx context.Context, budget time.Duration) *reacher {
+	return &reacher{b: b, ctx: ctx, budget: budget, groups: b.openerGroups(), sites: map[string]map[string]bool{}, known: map[string]bool{}}
 }
 
 func (r *reacher) sitesOf(tab string) (map[string]bool, bool) {
 	if s, ok := r.sites[tab]; ok {
 		return s, r.known[tab]
 	}
-	s, ok := r.b.tabSites(r.ctx, tab)
+	s, ok := r.b.tabSitesWithin(r.ctx, tab, r.budget)
 	r.sites[tab], r.known[tab] = s, ok
 	return s, ok
 }

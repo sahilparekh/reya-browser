@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -30,11 +29,7 @@ import (
 // stealthRig is a rig whose service options a test may adjust (after the fixture site exists).
 func stealthRig(t *testing.T, mod func(*runtime.Options, *testsite.Site)) *rig {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping a real-browser test in -short mode")
-	}
-	chrometest.Require(t)
-	browserslot.Acquire(t)
+	browserTest(t)
 	site := testsite.Start(t)
 	page := func(path, body string) {
 		site.HandleFunc("app.test", "GET "+path, func(w http.ResponseWriter, _ *http.Request) {

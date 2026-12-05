@@ -11,7 +11,6 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
-	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -100,11 +99,7 @@ func TestReviewSecretInOpaqueAndInheritedFrames(t *testing.T) {
 // restart on): after it, eval is refused on the site that held the secret, and a secret is
 // refused on a site the agent ran script on.
 func TestReviewGuardStateSurvivesRestart(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping a real-browser test in -short mode")
-	}
-	chrometest.Require(t)
-	browserslot.Acquire(t)
+	browserTest(t)
 	site := testsite.Start(t)
 	lo := chrometest.Options(t, site)
 	svc, a, _ := reviewService(t, func(o *runtime.Options) {
