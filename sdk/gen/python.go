@@ -137,6 +137,15 @@ func python(sp *spec) ([]byte, error) {
 	w.line(`TOOL_NAMES: Tuple[str, ...] = (%s)`, strings.Join(names, ", ")+",")
 	w.line(`"""The tools the service serves, in its order."""`)
 	w.line(``)
+	var retry []string
+	for _, t := range sp.Tools {
+		if t.Retryable {
+			retry = append(retry, pyStr(t.Name))
+		}
+	}
+	w.line(`RETRYABLE_TOOLS: FrozenSet[str] = frozenset({%s})`, strings.Join(retry, ", "))
+	w.line(`"""Tools the service marks read-only or idempotent: a call refused for its rate may be repeated."""`)
+	w.line(``)
 	w.line(``)
 	pyCodes(w, sp.Codes)
 	pyEnvelope(w, sp.Envelope)
@@ -146,7 +155,7 @@ func python(sp *spec) ([]byte, error) {
 	pyMixin(w, sp.Tools, true, false)
 	pyMixin(w, sp.Tools, false, true)
 	pyMixin(w, sp.Tools, true, true)
-	public := []string{"API_VERSION", "CLIENT_HEADER", "ERROR_CODES", "TOOL_NAMES", "ErrorCode"}
+	public := []string{"API_VERSION", "CLIENT_HEADER", "ERROR_CODES", "RETRYABLE_TOOLS", "TOOL_NAMES", "ErrorCode"}
 	for _, o := range sp.Envelope {
 		public = append(public, o.Name)
 	}

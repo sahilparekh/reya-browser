@@ -124,11 +124,12 @@ class UrlTest(unittest.TestCase):
         for url in ["http://example.com:9333", "http://10.0.0.5:9333", "http://[2001:db8::1]:1"]:
             with self.assertRaises(ReyaError, msg=url) as cm:
                 resolve_url(url, {})
-            self.assertIn("allow_remote_http", cm.exception.hint)
-            self.assertEqual(resolve_url(url, {}, allow_remote_http=True), url)
+            self.assertIn("dangerously_allow_insecure_http", cm.exception.hint)
+            self.assertEqual(cm.exception.code, "TLS_REQUIRED")
+            self.assertEqual(resolve_url(url, {}, dangerously_allow_insecure_http=True), url)
         with self.assertRaises(ReyaError):
             Client("http://10.0.0.5:9333", token=TOKEN)
-        Client("http://10.0.0.5:9333", token=TOKEN, allow_remote_http=True)
+        Client("http://10.0.0.5:9333", token=TOKEN, dangerously_allow_insecure_http=True)
 
     def test_recorded_address_is_loopback_only(self) -> None:
         d = tempfile.mkdtemp(prefix="rburl-")
@@ -138,7 +139,7 @@ class UrlTest(unittest.TestCase):
             json.dump({"http": "192.168.1.9:4000"}, f)
         env = {"REYA_BROWSER_HOME": d}
         self.assertEqual(resolve_url(None, env), "http://127.0.0.1:9333")
-        self.assertEqual(resolve_url(None, env, allow_remote_http=True), "http://192.168.1.9:4000")
+        self.assertEqual(resolve_url(None, env, dangerously_allow_insecure_http=True), "http://192.168.1.9:4000")
 
     def test_bad_urls_are_config_errors_without_echo(self) -> None:
         for url in ["http://127.0.0.1:99999", "http://127.0.0.1:port", "http://127.0.0.1:1/\nX: " + SECRET, "http://127.0.0.1:1 " + SECRET]:

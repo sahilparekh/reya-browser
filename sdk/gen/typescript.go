@@ -115,6 +115,15 @@ func typescript(sp *spec) ([]byte, error) {
 	w.line(`export const TOOL_NAMES = [%s] as const;`, strings.Join(names, ", "))
 	w.line(`export type ToolName = (typeof TOOL_NAMES)[number];`)
 	w.line(``)
+	var retry []string
+	for _, t := range sp.Tools {
+		if t.Retryable {
+			retry = append(retry, tsStr(t.Name))
+		}
+	}
+	w.doc("", "Tools the service marks read-only or idempotent: a call refused for its rate may be repeated.")
+	w.line(`export const RETRYABLE_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>([%s]);`, strings.Join(retry, ", "))
+	w.line(``)
 
 	w.doc("", "Stable error codes the service answers with; compare them with ReyaError.code. The list is "+
 		"taken from the service's source; a newer service may answer with a code that is not listed here.")

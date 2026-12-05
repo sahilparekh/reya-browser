@@ -12,6 +12,7 @@ service's own tool catalog); every call returns a :class:`Result` or raises
 takeover, dashboard links, webhooks, recordings management) are not part of this client.
 """
 
+from ._auth import AuthInfo, KeyInfo, KeyRestrictions
 from ._cancel import CancelToken
 from ._client import (
     AsyncClient,
@@ -25,14 +26,23 @@ from . import _generated
 from ._generated import *  # noqa: F403 - the generated result and parameter types
 from ._protocol import Event, Gap, StreamItem, __version__
 from .errors import (
+    ReyaAuthError,
     ReyaCancelledError,
     ReyaConnectionError,
     ReyaError,
+    ReyaForbiddenError,
+    ReyaRateLimitError,
     ReyaTimeoutError,
 )
 from .secrets import secret_ref, totp_ref
 
 __all__ = [
+    "AuthInfo",
+    "KeyInfo",
+    "KeyRestrictions",
+    "ReyaAuthError",
+    "ReyaForbiddenError",
+    "ReyaRateLimitError",
     "AsyncClient",
     "AsyncEventStream",
     "AsyncSession",

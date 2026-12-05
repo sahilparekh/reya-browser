@@ -9,13 +9,27 @@
  * @packageDocumentation
  */
 
-export { EventStream, ReyaBrowser, Session, VERSION, type ClientOptions, type StreamOptions } from "./client.js";
-export { dataDir, defaultTokenFile, runDir } from "./config.js";
+export {
+  EventStream,
+  ReyaBrowser,
+  Session,
+  VERSION,
+  type AuthInfo,
+  type ClientOptions,
+  type KeyInfo,
+  type KeyRestrictions,
+  type StreamOptions,
+} from "./client.js";
+export { CA_FILE_ENV, KEY_ENV, KEY_FILE_ENV, dataDir, defaultTokenFile, runDir } from "./config.js";
 export {
   BAD_RESPONSE,
+  TLS_UNTRUSTED,
+  ReyaAuthError,
   ReyaCancelledError,
   ReyaConnectionError,
   ReyaError,
+  ReyaForbiddenError,
+  ReyaRateLimitError,
   ReyaTimeoutError,
   type Code,
 } from "./errors.js";

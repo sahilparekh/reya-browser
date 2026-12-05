@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 TOKEN = "tok-UNIT-0123456789abcdef"
+# An API key of the right form (rbk_, 16 hex, _, 43 base64url characters); the fake accepts both.
+KEY = "rbk_0123456789abcdef_" + "KeySecretPartForUnitTests-0123456789abcdefg"
+assert len(KEY) == 64
 
 
 class Recorded:
@@ -108,7 +112,7 @@ def err(code: str, message: str, hint: str = "", **fields: Any) -> Dict[str, Any
 class FakeService:
     """Serves routes from a table of handlers keyed (method, path without query)."""
 
-    def __init__(self) -> None:
+    def __init__(self, tls: Optional[ssl.SSLContext] = None) -> None:
         self.requests: List[Recorded] = []
         self.routes: Dict[Tuple[str, str], Handler] = {}
         self.disconnects: List[str] = []
@@ -129,7 +133,7 @@ class FakeService:
                 with fake._lock:
                     fake.requests.append(rec)
                 ex = Exchange(self, rec)
-                if self.headers.get("Authorization") != "Bearer " + TOKEN:
+                if self.headers.get("Authorization") not in ("Bearer " + TOKEN, "Bearer " + KEY):
                     ex.json(401, err("UNAUTHORIZED", "a valid bearer token is required"), {"X-Reya-Error": "UNAUTHORIZED"})
                     return
                 path = self.path.split("?", 1)[0]
@@ -147,7 +151,11 @@ class FakeService:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
         self.server.block_on_close = False
-        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.server.handle_error = lambda *a: None  # type: ignore[method-assign] # quiet: tests check the client's side
+        if tls is not None:
+            # The handshake runs in the handler's thread, on its first read.
+            self.server.socket = tls.wrap_socket(self.server.socket, server_side=True, do_handshake_on_connect=False)
+        self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.server.server_address[1])
         self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self._thread.start()
 

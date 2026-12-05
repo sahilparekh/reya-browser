@@ -1,9 +1,12 @@
 // A fake of the service's HTTP API for unit tests: scripted answers, recorded requests.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 
 export const TOKEN = "tok-UNIT-0123456789abcdef";
+/** An API key the fake accepts as well as TOKEN. */
+export const KEY = "rbk_0123456789abcdef_" + "KeySecretPartForUnitTests-0123456789abcdefg";
 
 export interface Recorded {
   method: string;
@@ -46,14 +49,19 @@ export class FakeService {
   private server: Server;
   url = "";
 
-  constructor() {
-    this.server = createServer((req, res) => {
+  private readonly scheme: string;
+
+  /** With `tls` (PEM key and certificate) the fake serves https://. */
+  constructor(tls?: { key: string; cert: string }) {
+    this.scheme = tls ? "https" : "http";
+    const handle = (req: IncomingMessage, res: ServerResponse) => {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => {
         const rec: Recorded = { method: req.method ?? "", path: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks).toString() };
         this.requests.push(rec);
-        if (req.headers.authorization !== "Bearer " + TOKEN) {
+        const auth = req.headers.authorization;
+        if (auth !== "Bearer " + TOKEN && auth !== "Bearer " + KEY) {
           sendJSON(res, 401, err("UNAUTHORIZED", "a valid bearer token is required"), { "x-reya-error": "UNAUTHORIZED" });
           return;
         }
@@ -71,12 +79,14 @@ export class FakeService {
         }
         void h(req, res, rec);
       });
-    });
+    };
+    this.server = tls ? createTlsServer({ key: tls.key, cert: tls.cert }, handle) : createServer(handle);
+    this.server.on("tlsClientError", () => undefined);
   }
 
   async start(): Promise<this> {
     await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    this.url = `${this.scheme}://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
     return this;
   }
 

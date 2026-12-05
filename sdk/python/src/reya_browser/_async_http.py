@@ -13,6 +13,7 @@ import time
 from typing import AsyncIterator, Dict, Optional, Tuple
 
 from ._config import split_url
+from ._http import tls_failure
 from .errors import BAD_RESPONSE, ReyaConnectionError, ReyaError, ReyaTimeoutError
 
 log = logging.getLogger("reya_browser")
@@ -57,18 +58,22 @@ class _Conn:
 
 
 class AsyncTransport:
-    def __init__(self, url: str, connect_timeout: float) -> None:
+    def __init__(self, url: str, connect_timeout: float, tls: Optional[ssl.SSLContext] = None) -> None:
         self.url = url
         self._scheme, self._host, self._port, self._prefix = split_url(url)
         self._connect_timeout = connect_timeout
+        self._tls = tls
 
     async def _connect(self) -> _Conn:
-        ctx = ssl.create_default_context() if self._scheme == "https" else None
+        ctx = (self._tls or ssl.create_default_context()) if self._scheme == "https" else None
         try:
             r, w = await asyncio.wait_for(
                 asyncio.open_connection(self._host, self._port, ssl=ctx, limit=1 << 20), self._connect_timeout
             )
         except (OSError, asyncio.TimeoutError) as e:
+            tls_err = tls_failure(e, self.url)
+            if tls_err is not None:
+                raise tls_err from None
             reason = getattr(e, "strerror", None) or type(e).__name__
             raise ReyaConnectionError(
                 "SERVICE_UNAVAILABLE",

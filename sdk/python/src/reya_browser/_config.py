@@ -9,16 +9,21 @@ import errno
 import ipaddress
 import json
 import os
+import re
+import ssl
 import stat
 import sys
 from typing import Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .errors import ReyaError
+from .errors import ReyaAuthError, ReyaError
 
 DEFAULT_URL = "http://127.0.0.1:9333"
 URL_ENV = "REYA_BROWSER_URL"
 TOKEN_ENV = "REYA_BROWSER_API_TOKEN"
+KEY_ENV = "REYA_BROWSER_KEY"
+KEY_FILE_ENV = "REYA_BROWSER_KEY_FILE"
+CA_FILE_ENV = "REYA_BROWSER_CA_FILE"
 HOME_ENV = "REYA_BROWSER_HOME"
 TOKEN_FILE = "api-token"
 MAX_TOKEN_FILE = 4 << 10
@@ -26,19 +31,25 @@ MAX_TOKEN_FILE = 4 << 10
 _APP = "reya-browser"
 
 
+# An API key: rbk_, a 16-hex id, _, 43 base64url characters (256 random bits).
+_KEY = re.compile(r"rbk_[0-9a-f]{16}_[A-Za-z0-9_-]{43}")
+
+
 class Token:
-    """The agent token, kept out of reprs, str() and logs."""
+    """A credential (the agent token or an API key), kept out of reprs, str() and logs.
+    ``kind`` is "token" or "key"."""
 
-    __slots__ = ("_value",)
+    __slots__ = ("_value", "kind")
 
-    def __init__(self, value: str) -> None:
+    def __init__(self, value: str, kind: str = "token") -> None:
         self._value = value
+        self.kind = kind
 
     def reveal(self) -> str:
         return self._value
 
     def __repr__(self) -> str:
-        return "Token(<hidden>)"
+        return "Token(<hidden>)" if self.kind == "token" else "APIKey(<hidden>)"
 
     __str__ = __repr__
 
@@ -88,35 +99,47 @@ def check_token(value: str, source: str) -> str:
     error names where the token came from, never the token."""
     tok = value.strip() if isinstance(value, str) else ""
     if not tok:
-        raise ReyaError("UNAUTHORIZED", f"the token {source} is empty")
+        raise ReyaAuthError("UNAUTHORIZED", f"the {source} is empty")
     if any(not ("!" <= c <= "~") for c in tok):
-        raise ReyaError(
+        raise ReyaAuthError(
             "UNAUTHORIZED",
-            f"the token {source} holds a space, a line break, a control or a non-ASCII character",
-            "An agent token is one word; check what was passed (it is not shown here).",
+            f"the {source} holds a space, a line break, a control or a non-ASCII character",
+            "A token or API key is one word; check what was passed (it is not shown here).",
         )
     return tok
 
 
-def _token_file_error(path: str, what: str, hint: str = "") -> ReyaError:
-    return ReyaError("UNAUTHORIZED", f"the token file {path} {what}", hint)
+def check_key(value: str, source: str) -> str:
+    """An API key held to check_token's rules and to the key format (rbk_<16 hex>_<secret>);
+    the error never shows it."""
+    key = check_token(value, source)
+    if not _KEY.fullmatch(key):
+        raise ReyaAuthError(
+            "UNAUTHORIZED",
+            f"the {source} is not an API key",
+            "An API key looks like rbk_<16 hex characters>_<43 characters>, as `reya-browser key create` prints it.",
+        )
+    return key
 
 
-def read_token_file(path: str) -> str:
+def read_token_file(path: str, what: str = "token file") -> str:
     """Read a token file as the service does: a regular file, not a symbolic link, readable by
     its owner only, owned by this user, holding one word. The file is opened without following
     a symbolic link and checked through the open descriptor, so it cannot be swapped between
     the check and the read. Errors name the file, never its contents."""
+    def _token_file_error(path: str, problem: str, hint: str = "") -> ReyaError:
+        return ReyaAuthError("UNAUTHORIZED", f"the {what} {path} {problem}", hint)
+
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     if not getattr(os, "O_NOFOLLOW", 0) and os.path.islink(path):
         raise _token_file_error(path, "is a symbolic link", "Use the file itself.")
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
-        raise ReyaError(
+        raise ReyaAuthError(
             "UNAUTHORIZED",
-            f"no agent token: the token file {path} does not exist",
-            "Start the service (reya-browser start), pass token=, or set REYA_BROWSER_API_TOKEN.",
+            f"no credential: the {what} {path} does not exist",
+            "Start the service (reya-browser start), or pass token= or api_key_file=.",
         ) from None
     except OSError as e:
         if e.errno == errno.ELOOP or (e.errno == errno.EMLINK and os.path.islink(path)):
@@ -151,30 +174,81 @@ def read_token_file(path: str) -> str:
     except UnicodeDecodeError:
         text = ""
     try:
-        return check_token(text, f"in {path}")
+        return check_token(text, f"{what} {path}")
     except ReyaError:
-        raise _token_file_error(path, "does not hold a token") from None
+        raise _token_file_error(path, "does not hold a token or key") from None
 
 
 def resolve_token(token: Optional[str], token_file: Optional[str], env: Optional[Mapping[str, str]] = None) -> Token:
-    """The token from the argument, else the token file argument, else REYA_BROWSER_API_TOKEN,
-    else the service's default token file. Every source is held to the same rules."""
+    """The agent token alone (see resolve_credential)."""
+    return resolve_credential(token=token, token_file=token_file, env=env)
+
+
+def resolve_credential(
+    *,
+    token: Optional[str] = None,
+    token_file: Optional[str] = None,
+    api_key: Optional[str] = None,
+    api_key_file: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Token:
+    """The credential to send, in this order:
+
+    1. an argument: ``api_key``, ``api_key_file``, ``token`` or ``token_file`` (at most one);
+    2. ``REYA_BROWSER_KEY_FILE``, then ``REYA_BROWSER_KEY`` (an API key);
+    3. ``REYA_BROWSER_API_TOKEN`` (the agent token);
+    4. the service's default token file (on the service's machine).
+
+    Every source is held to the same rules; files are read like the service reads its own."""
     env = os.environ if env is None else env
+    given = [n for n, v in (("api_key", api_key), ("api_key_file", api_key_file), ("token", token), ("token_file", token_file)) if v]
+    if len(given) > 1:
+        raise ReyaError("INVALID_PARAMS", "pass one credential: " + " or ".join(given), "An API key and the agent token are alternatives.")
+    if api_key is not None:
+        return Token(check_key(api_key, "API key passed"), "key")
+    if api_key_file:
+        return Token(check_key(read_token_file(api_key_file, "API key file"), "API key file " + api_key_file), "key")
     if token is not None:
-        return Token(check_token(token, "passed"))
+        return Token(check_token(token, "token passed"))
     if token_file:
         return Token(read_token_file(token_file))
+    kf = env.get(KEY_FILE_ENV, "").strip()
+    if kf:
+        return Token(check_key(read_token_file(kf, "API key file"), f"API key file {kf} ({KEY_FILE_ENV})"), "key")
+    kv = env.get(KEY_ENV, "")
+    if kv.strip():
+        return Token(check_key(kv, "API key in " + KEY_ENV), "key")
     v = env.get(TOKEN_ENV, "")
     if v.strip():
-        return Token(check_token(v, "in " + TOKEN_ENV))
+        return Token(check_token(v, "token in " + TOKEN_ENV))
     path = default_token_file(env)
     if path is None:
-        raise ReyaError(
+        raise ReyaAuthError(
             "UNAUTHORIZED",
-            "no agent token, and this system has no default token file",
-            "Pass token= or set REYA_BROWSER_API_TOKEN.",
+            "no credential, and this system has no default token file",
+            "Pass api_key_file= or token=, or set REYA_BROWSER_KEY_FILE or REYA_BROWSER_API_TOKEN.",
         )
     return Token(read_token_file(path))
+
+
+def tls_context(ca_file: Optional[str], env: Optional[Mapping[str, str]] = None) -> ssl.SSLContext:
+    """The TLS settings for https:// URLs: the system's trusted certificates, plus those in
+    ``ca_file`` (else ``REYA_BROWSER_CA_FILE``); TLS 1.2 or later; the host name is always
+    verified. There is no way to turn verification off."""
+    env = os.environ if env is None else env
+    ca = ca_file or env.get(CA_FILE_ENV, "").strip() or None
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if ca:
+        try:
+            ctx.load_verify_locations(cafile=ca)
+        except (OSError, ssl.SSLError, ValueError):
+            raise ReyaError(
+                "INVALID_PARAMS",
+                f"the CA file {ca} cannot be read or holds no PEM certificate",
+                "Pass the PEM file of the certificate authority that signed the service's certificate.",
+            ) from None
+    return ctx
 
 
 def is_loopback(host: str) -> bool:
@@ -188,9 +262,10 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def _recorded_url(env: Mapping[str, str], allow_remote_http: bool = False) -> Optional[str]:
+def _recorded_url(env: Mapping[str, str], insecure: bool = False) -> Optional[str]:
     """The TCP address the running service recorded in its run directory, as a URL. Only a
-    loopback address is taken, unless remote plain-HTTP addresses are allowed."""
+    loopback address is taken, unless plain HTTP to other hosts is allowed. (The record does not
+    say whether the listener uses TLS: with TLS, pass the https:// URL.)"""
     d = run_dir(env)
     if not d:
         return None
@@ -210,21 +285,25 @@ def _recorded_url(env: Mapping[str, str], allow_remote_http: bool = False) -> Op
         host = "127.0.0.1"
     elif host == "::":
         host = "::1"
-    if not allow_remote_http and not is_loopback(host):
+    if not insecure and not is_loopback(host):
         return None
     if ":" in host:
         host = f"[{host}]"
     return f"http://{host}:{port}"
 
 
-def resolve_url(base_url: Optional[str], env: Optional[Mapping[str, str]] = None, *, allow_remote_http: bool = False) -> str:
+def resolve_url(
+    base_url: Optional[str], env: Optional[Mapping[str, str]] = None, *, dangerously_allow_insecure_http: bool = False
+) -> str:
     """The base URL from the argument, else REYA_BROWSER_URL, else the address the running
     service recorded, else http://127.0.0.1:9333.
 
-    Plain http:// is accepted for a loopback host only (the token would cross the network in
-    clear text otherwise), unless ``allow_remote_http`` is set. Errors never echo the URL."""
+    Plain http:// is accepted for a loopback host only (the token or key would cross the network
+    in clear text otherwise; the service answers TLS_REQUIRED to that too), unless
+    ``dangerously_allow_insecure_http`` is set. Errors never echo the URL."""
     env = os.environ if env is None else env
-    url = base_url or env.get(URL_ENV) or _recorded_url(env, allow_remote_http) or DEFAULT_URL
+    insecure = dangerously_allow_insecure_http
+    url = base_url or env.get(URL_ENV) or _recorded_url(env, insecure) or DEFAULT_URL
     if not isinstance(url, str) or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url):
         raise ReyaError("INVALID_PARAMS", "the base URL holds a space or a control character")
     url = url.rstrip("/")
@@ -241,11 +320,11 @@ def resolve_url(base_url: Optional[str], env: Optional[Mapping[str, str]] = None
         parts.port
     except ValueError:
         raise ReyaError("INVALID_PARAMS", "the base URL's port is not a number from 1 to 65535") from None
-    if parts.scheme == "http" and not allow_remote_http and not is_loopback(parts.hostname):
-        raise ReyaError(
-            "INVALID_PARAMS",
-            "the base URL is plain http:// to a host that is not this machine: the agent token would cross the network unencrypted",
-            "Use https://, or pass allow_remote_http=True if the network is trusted.",
+    if parts.scheme == "http" and not insecure and not is_loopback(parts.hostname):
+        raise ReyaAuthError(
+            "TLS_REQUIRED",
+            "the base URL is plain http:// to a host that is not this machine: the token or API key would cross the network unencrypted",
+            "Use https:// (the service's TLS, server.tls_cert). Only on a network you fully trust: dangerously_allow_insecure_http=True.",
         )
     return url
 

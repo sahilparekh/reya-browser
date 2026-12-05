@@ -111,17 +111,17 @@ describe("tokens", () => {
 });
 
 describe("addresses", () => {
-  it("allows plain http:// to loopback only, unless allowRemoteHttp", async () => {
+  it("allows plain http:// to loopback only, unless dangerouslyAllowInsecureHttp", async () => {
     for (const u of ["http://127.0.0.1:1", "http://localhost:1", "http://[::1]:1", "http://127.9.9.9:1", "https://example.com"]) {
       await resolveBaseUrl(u, {});
     }
     for (const u of ["http://example.com:9333", "http://10.0.0.5:9333", "http://[2001:db8::1]:1"]) {
       const e = await caught(resolveBaseUrl(u, {}));
-      assert.ok(e instanceof ReyaError && /allowRemoteHttp/.test(e.hint), u);
+      assert.ok(e instanceof ReyaError && e.code === "TLS_REQUIRED" && /dangerouslyAllowInsecureHttp/.test(e.hint), u);
       assert.equal(await resolveBaseUrl(u, {}, true), u);
     }
     const e = await caught(new ReyaBrowser({ baseUrl: "http://10.0.0.5:9", token: TOKEN }).snapshot());
-    assert.ok(e instanceof ReyaError && e.code === "INVALID_PARAMS");
+    assert.ok(e instanceof ReyaError && e.code === "TLS_REQUIRED");
   });
 
   it("takes the recorded address only when it is loopback", async () => {

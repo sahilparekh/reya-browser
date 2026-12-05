@@ -12,10 +12,9 @@ from ._config import Token
 from ._generated import API_VERSION, CLIENT_HEADER, TOOL_NAMES, Result
 from .errors import (
     BAD_RESPONSE,
-    ReyaCancelledError,
-    ReyaConnectionError,
+    ReyaAuthError,
     ReyaError,
-    ReyaTimeoutError,
+    error_class,
 )
 
 __version__ = "0.0.0"
@@ -95,14 +94,21 @@ def check_api(status: int, hdrs: Mapping[str, str]) -> None:
         )
 
 
-def _error_class(code: str) -> Type[ReyaError]:
-    if code == "TIMEOUT":
-        return ReyaTimeoutError
-    if code == "CANCELLED":
-        return ReyaCancelledError
-    if code == "SERVICE_UNAVAILABLE":
-        return ReyaConnectionError
-    return ReyaError
+def retry_after(hdrs: Mapping[str, str], data: Any) -> Optional[float]:
+    """Seconds to wait from Retry-After (whole seconds, as the service sends), else from the
+    result's retry_after_s."""
+    v = hdrs.get("retry-after", "").strip()
+    if v.isdigit():
+        return float(int(v))
+    if isinstance(data, dict):
+        d = data.get("retry_after_s")
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d >= 0:
+            return float(d)
+    return None
+
+
+# A TLS listener answers a plain-HTTP request with this text.
+_PLAIN_TO_TLS = b"HTTP request to an HTTPS server"
 
 
 def decode_json(status: int, hdrs: Mapping[str, str], body: bytes) -> Dict[str, Any]:
@@ -113,6 +119,13 @@ def decode_json(status: int, hdrs: Mapping[str, str], body: bytes) -> Dict[str, 
         d = None
     if not isinstance(d, dict):
         ctype = hdrs.get("content-type", "")
+        if _PLAIN_TO_TLS in body[:512]:
+            raise ReyaError(
+                BAD_RESPONSE,
+                "the service expects TLS, and the base URL is plain http://",
+                "Use the https:// URL, with ca_file= (or REYA_BROWSER_CA_FILE) if its certificate is not publicly trusted.",
+                status=status,
+            )
         raise ReyaError(
             BAD_RESPONSE,
             f"the answer (HTTP {status}, {ctype or 'no content type'}) is not the service's JSON envelope",
@@ -134,7 +147,20 @@ def decode(status: int, hdrs: Mapping[str, str], body: bytes) -> Result:
     code = (err.code if err else "") or hdrs.get("x-reya-error", "") or "INTERNAL"
     message = (err.message if err else "") or f"the call failed (HTTP {status})"
     hint = (err.hint or "") if err else ""
-    raise _error_class(code)(code, message, hint, status=status, result=res)
+    raise error_class(code)(code, message, hint, status=status, result=res, retry_after=retry_after(hdrs, res.data))
+
+
+# The reason the service gives when it ends a stream because the API key it was opened with was
+# revoked, rotated or expired.
+KEY_GONE = "key no longer valid"
+
+
+def key_gone_error() -> ReyaAuthError:
+    return ReyaAuthError(
+        "UNAUTHORIZED",
+        "the event stream ended: the API key it was opened with is no longer valid (revoked, rotated or expired)",
+        "Get the current key from the operator and open a new stream; this client does not reconnect on its own.",
+    )
 
 
 def tool_path(tool: str) -> str:

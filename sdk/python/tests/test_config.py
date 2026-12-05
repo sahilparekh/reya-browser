@@ -86,7 +86,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(resolve_token(None, None, env).reveal(), "tok-ENV-0123456789")
         other = self.write("other", "tok-OTHER-0123456789")
         self.assertEqual(resolve_token(None, other, env).reveal(), "tok-OTHER-0123456789")
-        self.assertEqual(resolve_token("tok-ARG-0123456789", other, env).reveal(), "tok-ARG-0123456789")
+        self.assertEqual(resolve_token("tok-ARG-0123456789", None, env).reveal(), "tok-ARG-0123456789")
+        with self.assertRaises(ReyaError):  # two explicit credentials are a mistake, not a precedence
+            resolve_token("tok-ARG-0123456789", other, env)
         self.assertNotIn("tok-", repr(resolve_token(None, None, env)))
 
     def test_token_file_checks_never_echo_contents(self) -> None:

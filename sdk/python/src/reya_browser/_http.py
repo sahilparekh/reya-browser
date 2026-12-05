@@ -12,7 +12,7 @@ from typing import Callable, Dict, Iterator, Optional, Tuple
 
 from ._cancel import CancelToken
 from ._config import split_url
-from .errors import BAD_RESPONSE, ReyaCancelledError, ReyaConnectionError, ReyaError, ReyaTimeoutError
+from .errors import BAD_RESPONSE, TLS_UNTRUSTED, ReyaCancelledError, ReyaConnectionError, ReyaError, ReyaTimeoutError
 
 log = logging.getLogger("reya_browser")
 
@@ -40,16 +40,35 @@ class _Abort:
                 pass
 
 
+def tls_failure(e: BaseException, url: str) -> Optional[ReyaConnectionError]:
+    """The error for a failed TLS handshake, or None when e is not one."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return ReyaConnectionError(
+            TLS_UNTRUSTED,
+            f"the TLS certificate of {url} could not be verified ({e.verify_message or 'untrusted'})",
+            "Pass ca_file= (or set REYA_BROWSER_CA_FILE) with the certificate authority that signed it, "
+            "and use the host name the certificate names.",
+        )
+    if isinstance(e, ssl.SSLError):
+        return ReyaConnectionError(
+            "SERVICE_UNAVAILABLE",
+            f"the TLS handshake with {url} failed ({e.reason or type(e).__name__})",
+            "Check that the service listens with TLS at this address (or use http:// on this machine).",
+        )
+    return None
+
+
 class SyncTransport:
-    def __init__(self, url: str, connect_timeout: float) -> None:
+    def __init__(self, url: str, connect_timeout: float, tls: Optional[ssl.SSLContext] = None) -> None:
         self.url = url
         self._scheme, self._host, self._port, self._prefix = split_url(url)
         self._connect_timeout = connect_timeout
+        self._tls = tls
 
     def _connection(self, timeout: Optional[float]) -> http.client.HTTPConnection:
         t = self._connect_timeout if timeout is None else min(timeout, self._connect_timeout)
         if self._scheme == "https":
-            return http.client.HTTPSConnection(self._host, self._port, timeout=t, context=ssl.create_default_context())
+            return http.client.HTTPSConnection(self._host, self._port, timeout=t, context=self._tls or ssl.create_default_context())
         return http.client.HTTPConnection(self._host, self._port, timeout=t)
 
     def _open(
@@ -91,6 +110,9 @@ class SyncTransport:
                     abort("timeout")  # the call's own timeout ran out while connecting
                 if abort.reason:
                     raise
+                tls_err = tls_failure(e, self.url)
+                if tls_err is not None:
+                    raise tls_err from None
                 raise ReyaConnectionError(
                     "SERVICE_UNAVAILABLE",
                     f"cannot reach the service at {self.url} ({e.strerror or type(e).__name__})",

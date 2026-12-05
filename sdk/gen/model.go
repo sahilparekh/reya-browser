@@ -80,6 +80,9 @@ type tool struct {
 	// HasSession is true when the tool takes a session parameter: a session-bound handle can
 	// fill it in.
 	HasSession bool
+	// Retryable is true when the service marks the tool read-only or idempotent: a client may
+	// repeat a call of it that was refused for its rate.
+	Retryable bool
 }
 
 // buildTool converts a served tool's schema. Its parameter struct is used only to name nested
@@ -89,7 +92,8 @@ func buildTool(s *tools.ToolSpec) (*tool, error) {
 	if sc == nil || sc.Type != "object" {
 		return nil, fmt.Errorf("%s: the schema is not an object", s.Name)
 	}
-	t := &tool{Name: s.Name, Title: s.Title, Description: s.Description}
+	t := &tool{Name: s.Name, Title: s.Title, Description: s.Description,
+		Retryable: s.Annotations.ReadOnly || s.Annotations.Idempotent}
 	goType := reflect.TypeOf(s.Params)
 	if servedSchemaIsServedStruct(s) {
 		goType = reflect.TypeOf(s.Served)
@@ -348,7 +352,7 @@ var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // clientMethods are the hand-written methods of the clients and session handles (snake_case for
 // Python, camelCase for TypeScript): a tool with such a name would shadow one.
 var clientMethods = []string{"connect", "ping", "close", "call", "use_session", "list_tools", "version",
-	"stream_events", "create_session", "info", "release", "renew", "id"}
+	"stream_events", "create_session", "info", "release", "renew", "id", "whoami"}
 
 // checkNames refuses a spec with a name that cannot be written into code as it is.
 func checkNames(sp *spec) error {

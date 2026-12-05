@@ -44,13 +44,13 @@ try {
 
 ## Connecting
 
-`new ReyaBrowser({ baseUrl?, token?, tokenFile?, name?, timeoutMs?, fetch?, allowRemoteHttp? })`
+`new ReyaBrowser({ baseUrl?, token?, tokenFile?, apiKey?, apiKeyFile?, caFile?, name?, timeoutMs?, fetch?, ... })`
 
 - **Where:** `baseUrl`, else `REYA_BROWSER_URL`, else the address the running service recorded in
   its run directory (taken only when it is a loopback address), else `http://127.0.0.1:9333`.
   Plain `http://` is accepted only for this machine (`127.0.0.0/8`, `::1`, `localhost`): to
-  anywhere else the token would travel unencrypted, so use `https://` or pass
-  `allowRemoteHttp: true` on a network you trust.
+  anywhere else the credential would travel unencrypted, so use `https://` (see
+  [Remote use](#remote-use-with-an-api-key)).
 - **Token:** `token`, else `tokenFile`, else `REYA_BROWSER_API_TOKEN`, else the service's token file
   (`api-token` in its data directory: `~/Library/Application Support/reya-browser` on macOS,
   `${XDG_DATA_HOME:-~/.local/share}/reya-browser` on Linux, `$REYA_BROWSER_HOME` when set). The file
@@ -62,6 +62,52 @@ try {
 - The client introduces itself on the first call and keeps that identity: sessions it creates are
   leased to it. `close()` ends it, and the service closes the sessions it still holds. A client
   idle for the service's limit (15 minutes by default) expires; `ping()` keeps it alive.
+
+## Remote use with an API key
+
+From another machine, use an API key the operator made for you (`reya-browser key create NAME
+--out FILE`, optionally narrowed with `--tools`, `--profiles`, `--secrets` and limits) and the
+service's `https://` address:
+
+```ts
+import { ReyaBrowser } from "reya-browser";
+
+const rb = new ReyaBrowser({ baseUrl: "https://browser.internal:9333", apiKeyFile: "/home/me/.config/rb.key", caFile: "/etc/ssl/rb-ca.pem" });
+console.log((await rb.whoami()).key); // id, name, expiry and restrictions; never the key itself
+```
+
+- **Credential order** (first found wins): the `apiKey`, `apiKeyFile`, `token` or `tokenFile`
+  option (pass at most one; two is an `INVALID_PARAMS` error), then `REYA_BROWSER_KEY_FILE`, then
+  `REYA_BROWSER_KEY`, then `REYA_BROWSER_API_TOKEN`, then the service's token file. An option
+  always beats the environment. A key file is held to the token file's rules (owner-only, no
+  symbolic link). A key must look like `rbk_<16 hex>_<43 characters>`; anything else, including a
+  line break, is refused without being shown. The key is sent only in the `Authorization` header
+  to the base URL: never on a redirect (redirects are not followed), never in `inspect`, an error
+  or a log line. `rb.credential` says which kind is in use (`"key"` or `"token"`).
+- **TLS:** `https://` is verified against Node's trusted certificates plus `caFile` (or
+  `REYA_BROWSER_CA_FILE`), a PEM file, for a service whose certificate comes from a private CA.
+  Verification, host name included, cannot be turned off; a failure rejects with
+  `ReyaConnectionError`, code `TLS_UNTRUSTED`. With a CA file the client sends its requests
+  through `node:https` (Node's `fetch` cannot take one), so `caFile` and a custom `fetch` cannot be
+  combined. The service records only its host and port, so pass its `https://` URL: a plain
+  `http://` request to its TLS port is answered with a hint to use `https://`.
+- **Plain http:** to a host other than this machine the client refuses to send any credential
+  (`ReyaAuthError`, `TLS_REQUIRED`), as the service refuses it. `dangerouslyAllowInsecureHttp: true`
+  turns that off, for a network you fully trust; the credential then crosses it unencrypted.
+- **Refusals:** `ReyaAuthError` for `UNAUTHORIZED`, `AUTH_LOCKED`, `TLS_REQUIRED`,
+  `REMOTE_KEY_REQUIRED` and `OPERATOR_LOCAL_ONLY`; `ReyaRateLimitError` for `RATE_LIMITED`,
+  `API_BUSY` and `SESSION_LIMIT`; `ReyaForbiddenError` for `PROFILE_NOT_ALLOWED` and
+  `SECRET_NOT_ALLOWED`. `retryAfter` carries the service's Retry-After in seconds. A tool the key
+  is not allowed is refused by the service, and its error is thrown as given.
+- **Retries:** a read-only or idempotent call (`snapshot`, `read`, `screenshot`, ...; listed in
+  `RETRYABLE_TOOLS`) or a GET (`whoami`, `version`, `listTools`) refused with `RATE_LIMITED` is
+  repeated after its Retry-After, `rateLimitRetries: 2` times at most, when the wait is at most
+  `maxRetryWaitMs: 10000` and fits in the call's timeout; the signal still aborts the wait.
+  `rateLimitRetries: 0` turns it off. Nothing else is repeated: never `AUTH_LOCKED` or
+  `UNAUTHORIZED`.
+- **Revoked or rotated keys:** calls reject with `ReyaAuthError` (`UNAUTHORIZED`). An event stream
+  the service ends because its key is no longer valid throws it too, with `endReason` set;
+  nothing reconnects.
 
 ## Calls, results and errors
 

@@ -1,8 +1,20 @@
-import { Token, resolveBaseUrl, resolveToken } from "./config.js";
-import { BAD_RESPONSE, ReyaCancelledError, ReyaConnectionError, ReyaError, ReyaTimeoutError } from "./errors.js";
+import { Token, readCaFile, resolveBaseUrl, resolveCredential } from "./config.js";
+import {
+  BAD_RESPONSE,
+  TLS_UNTRUSTED,
+  ReyaAuthError,
+  ReyaCancelledError,
+  ReyaConnectionError,
+  ReyaError,
+  ReyaRateLimitError,
+  ReyaTimeoutError,
+  errorFor,
+} from "./errors.js";
+import { fetchWithCa } from "./https.js";
 import {
   API_VERSION,
   CLIENT_HEADER,
+  RETRYABLE_TOOLS,
   SessionToolMethods,
   TOOL_NAMES,
   ToolMethods,
@@ -17,6 +29,26 @@ const USER_AGENT = `reya-browser-typescript/${VERSION}`;
 
 /** The service sends a keep-alive comment every 20 s. */
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_RATE_LIMIT_RETRIES = 2;
+const DEFAULT_MAX_RETRY_WAIT_MS = 10_000;
+
+/** The reason the service gives when it ends a stream because its API key was revoked, rotated or expired. */
+const KEY_GONE = "key no longer valid";
+
+/** Errors of a TLS certificate that could not be verified (Node's codes). */
+const UNTRUSTED_CERT = new Set([
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "HOSTNAME_MISMATCH",
+]);
 
 const TOOLS: ReadonlySet<string> = new Set(TOOL_NAMES);
 /** How the service names sessions (ids such as s_abcdef are of the same form). */
@@ -31,18 +63,35 @@ const inspect = Symbol.for("nodejs.util.inspect.custom");
 export interface ClientOptions {
   /** The service's URL, e.g. http://127.0.0.1:9333 (default: REYA_BROWSER_URL, then the running service's recorded address, then that). */
   baseUrl?: string;
-  /** The agent token (default: REYA_BROWSER_API_TOKEN, then the service's token file). Never printed or logged by this client. */
+  /** The agent token (default: see the credential order below). Never printed or logged by this client. */
   token?: string;
   /** A file holding the agent token, read with the same checks as the service. */
   tokenFile?: string;
+  /**
+   * An API key (rbk_...) instead of the token, for use from other machines. Never printed or
+   * logged. Credentials, first found: apiKey, apiKeyFile, token or tokenFile (at most one);
+   * REYA_BROWSER_KEY_FILE; REYA_BROWSER_KEY; REYA_BROWSER_API_TOKEN; the service's token file.
+   */
+  apiKey?: string;
+  /** A file holding the API key, owner-only (0600) like the token file. */
+  apiKeyFile?: string;
+  /** PEM certificates to trust for https:// besides Node's own (default REYA_BROWSER_CA_FILE). Verification cannot be turned off. */
+  caFile?: string;
   /** A name for this agent, shown in lease owners. */
   name?: string;
   /** Default milliseconds to wait for each call's answer; unset waits as long as the service lets a call run. */
   timeoutMs?: number;
   /** The fetch to use (default: the global one). */
   fetch?: typeof fetch;
-  /** Allow a plain http:// URL to a host other than this machine. Off by default: the agent token would cross the network unencrypted. */
-  allowRemoteHttp?: boolean;
+  /**
+   * Send the credential over plain http:// to a host other than this machine. Off by default: it
+   * would cross the network unencrypted, and the service refuses it (TLS_REQUIRED) unless set up for it.
+   */
+  dangerouslyAllowInsecureHttp?: boolean;
+  /** How many times a read-only or idempotent call refused with RATE_LIMITED is repeated after Retry-After (default 2; 0: never). */
+  rateLimitRetries?: number;
+  /** The longest Retry-After to wait for, in milliseconds (default 10000); a longer one is thrown at once. */
+  maxRetryWaitMs?: number;
 }
 
 /** Options of an event stream. */
@@ -77,16 +126,12 @@ function checkApi(res: Response): void {
   }
 }
 
-function errorFor(code: string, message: string, hint: string, extra: { status?: number; result?: Result }): ReyaError {
-  switch (code) {
-    case "TIMEOUT":
-      return new ReyaTimeoutError(message, hint, extra);
-    case "CANCELLED":
-      return new ReyaCancelledError(message, hint, extra);
-    case "SERVICE_UNAVAILABLE":
-      return new ReyaConnectionError(message, hint, extra);
-  }
-  return new ReyaError(code, message, hint, extra);
+/** Seconds to wait from Retry-After (whole seconds, as the service sends), else from retry_after_s. */
+function retryAfterOf(res: Response, data: unknown): number | undefined {
+  const v = (res.headers.get("retry-after") ?? "").trim();
+  if (/^\d+$/.test(v)) return Number(v);
+  const d = (data as { retry_after_s?: unknown } | undefined)?.retry_after_s;
+  return typeof d === "number" && d >= 0 ? d : undefined;
 }
 
 /** Turn an answer into a Result, or throw the error it carries. */
@@ -99,6 +144,10 @@ function decode(res: Response, text: string): Result {
     d = undefined;
   }
   if (!d || typeof d !== "object" || Array.isArray(d) || !("ok" in d)) {
+    if (text.slice(0, 512).includes("HTTP request to an HTTPS server")) {
+      throw new ReyaError(BAD_RESPONSE, "the service expects TLS, and the base URL is plain http://",
+        "Use the https:// URL, with caFile (or REYA_BROWSER_CA_FILE) if its certificate is not publicly trusted.", { status: res.status });
+    }
     const ctype = res.headers.get("content-type") || "no content type";
     throw new ReyaError(BAD_RESPONSE, `the answer (HTTP ${res.status}, ${ctype}) is not the service's JSON envelope`,
       "Check that the base URL points at reya-browser.", { status: res.status });
@@ -108,7 +157,8 @@ function decode(res: Response, text: string): Result {
   if (env.ok === true && !env.error) return result;
   const code = env.error?.code || res.headers.get("x-reya-error") || "INTERNAL";
   const message = env.error?.message || `the call failed (HTTP ${res.status})`;
-  throw errorFor(code, message, env.error?.hint ?? "", { status: res.status, result });
+  const retryAfter = retryAfterOf(res, result.data);
+  throw errorFor(code, message, env.error?.hint ?? "", { status: res.status, result, ...(retryAfter !== undefined ? { retryAfter } : {}) });
 }
 
 /** Refuse anything but a tool this client knows, so call() cannot reach other routes. The argument is not echoed. */
@@ -198,8 +248,15 @@ class Abort {
     if (this.reason === "cancel") return new ReyaCancelledError("the call was cancelled");
     // No cause is attached: fetch's errors can quote a request header. Only a system error code
     // (such as ECONNREFUSED) is kept.
-    const raw = (e as { cause?: { code?: unknown } })?.cause?.code;
+    const raw = (e as { cause?: { code?: unknown } })?.cause?.code ?? (e as { code?: unknown })?.code;
     const code = typeof raw === "string" && /^[A-Z0-9_]{1,40}$/.test(raw) ? raw : undefined;
+    if (code && UNTRUSTED_CERT.has(code)) {
+      return new ReyaConnectionError(
+        `the TLS certificate of ${baseUrl} could not be verified (${code})`,
+        "Pass caFile (or set REYA_BROWSER_CA_FILE) with the certificate authority that signed it, and use the host name the certificate names.",
+        { code: TLS_UNTRUSTED },
+      );
+    }
     return new ReyaConnectionError(
       `cannot reach the service at ${baseUrl}${code ? ` (${code})` : ""}`,
       "Is it running? Start it with `reya-browser start`, or pass baseUrl.",
@@ -207,7 +264,11 @@ class Abort {
   }
 }
 
-/** A session's live events: iterate it with `for await`. Iteration ends when the service ends the stream, with `endReason` set. */
+/**
+ * A session's live events: iterate it with `for await`. Iteration ends when the service ends the
+ * stream, with `endReason` set; when it ends it because the API key was revoked, rotated or
+ * expired, iteration throws a ReyaAuthError (UNAUTHORIZED) instead. Nothing reconnects.
+ */
 export class EventStream implements AsyncIterable<StreamItem> {
   private readonly parser = new SSEParser();
   private readonly iterator: AsyncGenerator<StreamItem, void, undefined>;
@@ -269,6 +330,11 @@ export class EventStream implements AsyncIterable<StreamItem> {
           buf = buf.slice(i + 1);
           const item = this.parser.feed(line);
           if (item) yield item;
+          if (this.parser.endReason === KEY_GONE) {
+            throw new ReyaAuthError("UNAUTHORIZED",
+              "the event stream ended: the API key it was opened with is no longer valid (revoked, rotated or expired)",
+              "Get the current key from the operator and open a new stream; this client does not reconnect on its own.");
+          }
           if (this.parser.endReason !== undefined) return;
         }
         if (buf.length > 1 << 20) throw new ReyaError(BAD_RESPONSE, "an event stream line is too long");
@@ -294,10 +360,13 @@ export class ReyaBrowser extends ToolMethods<Session> {
   /** Default milliseconds to wait for each call's answer. */
   timeoutMs: number | undefined;
   readonly #options: ClientOptions;
-  readonly #fetch: typeof fetch;
+  #fetch: typeof fetch;
   #token: Token | undefined;
+  #credential: Promise<Token> | undefined;
   #baseUrl: string | undefined;
   #ready: Promise<void> | undefined;
+  readonly #retries: number;
+  readonly #maxWaitMs: number;
   #clientId: string | undefined;
   #connecting: Promise<string> | undefined;
   #closed = false;
@@ -306,20 +375,28 @@ export class ReyaBrowser extends ToolMethods<Session> {
     super();
     this.#options = { ...options };
     delete this.#options.token; // kept only inside a Token
+    delete this.#options.apiKey;
     this.name = options.name ?? "typescript";
     this.timeoutMs = options.timeoutMs;
+    const retries = options.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;
+    if (!Number.isInteger(retries) || retries < 0) throw new ReyaError("INVALID_PARAMS", "rateLimitRetries must be 0 (off) or more");
+    this.#retries = retries;
+    this.#maxWaitMs = options.maxRetryWaitMs ?? DEFAULT_MAX_RETRY_WAIT_MS;
     const f = options.fetch ?? globalThis.fetch;
     if (typeof f !== "function") throw new ReyaError("INVALID_PARAMS", "no fetch: use Node.js 18 or later, or pass options.fetch");
     // Called unbound-safe: some fetch implementations need globalThis as this.
     this.#fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => f.call(globalThis, input, init)) as typeof fetch;
-    if (options.token !== undefined) {
-      const t = options.token;
-      this.#ready = resolveToken(t, undefined).then((tok) => {
-        this.#token = tok;
-      });
-      // A bad token is reported by the first call; until then the rejection is not "unhandled".
-      this.#ready.catch(() => undefined);
+    if (options.token !== undefined || options.apiKey !== undefined) {
+      // Resolved now, so the value lives only inside a Token; a bad one is reported by the first
+      // call, and until then the rejection is not "unhandled".
+      this.#credential = resolveCredential({ token: options.token, apiKey: options.apiKey, tokenFile: options.tokenFile, apiKeyFile: options.apiKeyFile });
+      this.#credential.catch(() => undefined);
     }
+  }
+
+  /** Which kind of credential this client sends, once known: "key" (an API key) or "token". */
+  get credential(): "key" | "token" | undefined {
+    return this.#token?.kind;
   }
 
   /** The service's base URL, once known. */
@@ -342,18 +419,47 @@ export class ReyaBrowser extends ToolMethods<Session> {
 
   async #init(): Promise<void> {
     if (!this.#ready) {
-      this.#ready = resolveToken(undefined, this.#options.tokenFile).then((tok) => {
+      const o = this.#options;
+      this.#ready = (async () => {
+        const url = await resolveBaseUrl(o.baseUrl, process.env, o.dangerouslyAllowInsecureHttp === true);
+        const tok = await (this.#credential ?? resolveCredential({ tokenFile: o.tokenFile, apiKeyFile: o.apiKeyFile }));
+        if (url.startsWith("https:")) {
+          const pem = await readCaFile(o.caFile);
+          if (pem !== undefined) {
+            if (o.fetch) throw new ReyaError("INVALID_PARAMS", "pass caFile or fetch, not both", "A custom fetch brings its own TLS settings.");
+            this.#fetch = fetchWithCa(pem);
+          }
+        }
+        this.#baseUrl = url;
         this.#token = tok;
-      });
+      })();
     }
     const ready = this.#ready;
-    const url = this.#baseUrl ? Promise.resolve(this.#baseUrl) : resolveBaseUrl(this.#options.baseUrl, process.env, this.#options.allowRemoteHttp === true);
     try {
       await ready;
-      this.#baseUrl = await url;
     } catch (e) {
-      if (this.#ready === ready && !this.#token) this.#ready = undefined; // retry later (e.g. the service starts)
+      // Files and addresses may be fixed later (e.g. the service starts): try again next time. A
+      // credential passed as a value stays refused.
+      if (this.#ready === ready) this.#ready = undefined;
       throw e;
+    }
+  }
+
+  /** Repeat a call refused with RATE_LIMITED after its Retry-After, when it is safe to. */
+  async #retrying<T>(retryable: boolean, options: CallOptions, attempt: (o: CallOptions) => Promise<T>): Promise<T> {
+    const timeout = options.timeoutMs ?? this.timeoutMs;
+    const deadline = timeout !== undefined && timeout > 0 ? Date.now() + timeout : undefined;
+    for (let tries = 0; ; tries++) {
+      const o: CallOptions = { ...options };
+      if (deadline !== undefined) o.timeoutMs = Math.max(1, deadline - Date.now());
+      try {
+        return await attempt(o);
+      } catch (e) {
+        if (!(e instanceof ReyaRateLimitError) || e.code !== "RATE_LIMITED" || !retryable || tries >= this.#retries) throw e;
+        const waitMs = (e.retryAfter ?? 1) * 1000;
+        if (waitMs > this.#maxWaitMs || (deadline !== undefined && Date.now() + waitMs >= deadline)) throw e;
+        await sleep(waitMs, options.signal);
+      }
     }
   }
 
@@ -447,8 +553,23 @@ export class ReyaBrowser extends ToolMethods<Session> {
 
   protected async _call(tool: ToolName | string, args: object, options: CallOptions = {}): Promise<Result> {
     const path = "/v1/" + checkToolName(tool);
-    const id = await this.connect(options);
-    return this.#request("POST", path, args, id, options);
+    return this.#retrying(RETRYABLE_TOOLS.has(tool as ToolName), options, async (o) => {
+      const id = await this.connect(o);
+      return this.#request("POST", path, args, id, o);
+    });
+  }
+
+  #get(path: string, options: CallOptions): Promise<Result> {
+    return this.#retrying(true, options, (o) => this.#request("GET", path, undefined, undefined, o));
+  }
+
+  /**
+   * Which credential the service takes this client's for (GET /v1/auth) and, for an API key, its
+   * id, name, expiry and restrictions (tools, profiles, secrets, limits). Never the key itself.
+   */
+  async whoami(options: CallOptions = {}): Promise<AuthInfo> {
+    const res = await this.#get("/v1/auth", options);
+    return authInfo(res.data);
   }
 
   protected async _createSession(args: object, options: CallOptions = {}): Promise<Session> {
@@ -471,14 +592,14 @@ export class ReyaBrowser extends ToolMethods<Session> {
 
   /** The tools this service serves, with their input schemas. */
   async listTools(options: CallOptions = {}): Promise<Array<{ name: string; description: string; inputSchema: unknown }>> {
-    const res = await this.#request("GET", "/v1/tools", undefined, undefined, options);
+    const res = await this.#get("/v1/tools", options);
     const tools = (res.data as { tools?: unknown } | undefined)?.tools;
     return Array.isArray(tools) ? tools : [];
   }
 
   /** The service's version and API version. */
   async version(options: CallOptions = {}): Promise<{ version: string; api: number }> {
-    const res = await this.#request("GET", "/v1/version", undefined, undefined, options);
+    const res = await this.#get("/v1/version", options);
     return res.data as { version: string; api: number };
   }
 
@@ -568,4 +689,112 @@ export class Session extends SessionToolMethods {
   streamEvents(options?: StreamOptions): Promise<EventStream> {
     return this.client.streamEvents(this.name, options);
   }
+}
+
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ReyaCancelledError("the call was cancelled while waiting to retry"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new ReyaCancelledError("the call was cancelled while waiting to retry"));
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** What an API key is narrowed to; empty lists and zeros mean the service's defaults. */
+export interface KeyRestrictions {
+  /** Client addresses or networks the key is accepted from; empty accepts any. */
+  cidrs: string[];
+  /** Tools the key may call; empty allows every tool the service serves. */
+  tools: string[];
+  /** Persistent profiles it may use ("*": any); empty allows throwaway sessions only. */
+  profiles: string[];
+  /** The only vault secrets it may use; empty allows every secret. */
+  secrets: string[];
+  /** Requests per minute; 0 means the service's default. */
+  ratePerMin: number;
+  /** Sessions, API clients and event streams it may hold at once; 0 means its default share. */
+  maxSessions: number;
+  maxClients: number;
+  maxStreams: number;
+}
+
+/** An API key as its holder may see it: never the key itself. */
+export interface KeyInfo {
+  /** The public id (the 16 hex characters after rbk_). */
+  id: string;
+  name: string;
+  /** Always "agent". */
+  role: string;
+  status: string;
+  /** RFC 3339 times. */
+  created: string;
+  expires?: string;
+  revoked?: string;
+  rotated?: string;
+  /** How many times its secret was rotated. */
+  generation: number;
+  restrict: KeyRestrictions;
+}
+
+/** Who the service takes this client for (whoami()). */
+export interface AuthInfo {
+  /** "key" or "agent_token". */
+  credential: string;
+  /** Whether the service counts the request as coming from another machine. */
+  remote: boolean;
+  /** Whether it came over TLS (the service's own, or a trusted proxy's). */
+  tls: boolean;
+  /** The API key's description, when the credential is a key. */
+  key?: KeyInfo;
+}
+
+function strs(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+function int(v: unknown): number {
+  return typeof v === "number" && Number.isInteger(v) ? v : 0;
+}
+
+function authInfo(data: unknown): AuthInfo {
+  const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const out: AuthInfo = { credential: String(d.credential ?? ""), remote: d.remote === true, tls: d.tls === true };
+  const k = d.key;
+  if (k && typeof k === "object") {
+    const kk = k as Record<string, unknown>;
+    const r = (kk.restrict && typeof kk.restrict === "object" ? kk.restrict : {}) as Record<string, unknown>;
+    const key: KeyInfo = {
+      id: String(kk.id ?? ""),
+      name: String(kk.name ?? ""),
+      role: String(kk.role ?? ""),
+      status: String(kk.status ?? ""),
+      created: String(kk.created ?? ""),
+      generation: int(kk.generation),
+      restrict: {
+        cidrs: strs(r.cidrs),
+        tools: strs(r.tools),
+        profiles: strs(r.profiles),
+        secrets: strs(r.secrets),
+        ratePerMin: int(r.rate_per_min),
+        maxSessions: int(r.max_sessions),
+        maxClients: int(r.max_clients),
+        maxStreams: int(r.max_streams),
+      },
+    };
+    for (const f of ["expires", "revoked", "rotated"] as const) {
+      const v = kk[f];
+      if (typeof v === "string" && v) key[f] = v;
+    }
+    out.key = key;
+  }
+  return out;
 }

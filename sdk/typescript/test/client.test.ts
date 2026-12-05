@@ -339,7 +339,9 @@ describe("finding the service and its token", () => {
     assert.equal((await resolveToken(undefined, undefined, env)).reveal(), "tok-ENV-0123456789");
     const other = await put("other", "tok-OTHER-0123456789");
     assert.equal((await resolveToken(undefined, other, env)).reveal(), "tok-OTHER-0123456789");
-    assert.equal((await resolveToken("tok-ARG-0123456789", other, env)).reveal(), "tok-ARG-0123456789");
+    assert.equal((await resolveToken("tok-ARG-0123456789", undefined, env)).reveal(), "tok-ARG-0123456789");
+    // Two credentials passed at once are a mistake, not a precedence question.
+    await assert.rejects(resolveToken("tok-ARG-0123456789", other, env), (e: unknown) => e instanceof ReyaError && e.code === "INVALID_PARAMS");
     const t = await resolveToken(undefined, undefined, env);
     assert.ok(!inspect(t).includes("tok-") && !JSON.stringify({ t }).includes("tok-") && !String(t).includes("tok-"));
   });
