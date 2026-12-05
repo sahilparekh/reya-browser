@@ -45,6 +45,8 @@ docker run -d --name "$name" \
 	-e REYA_BROWSER_SERVER_ALLOWED_HOSTS=reya-browser \
 	-e REYA_BROWSER_SERVER_API_TOKEN_FILE=/agent-token/agent-token \
 	-e REYA_BROWSER_SERVER_OPERATOR_TOKEN_FILE=/data/operator-token \
+	-e REYA_BROWSER_SERVER_INSECURE_REMOTE=true \
+	-e REYA_BROWSER_SERVER_AGENT_TOKEN_REMOTE=true \
 	"$image" >/dev/null
 
 echo "--- waiting for the health check"
@@ -85,6 +87,22 @@ api -X POST -H "X-Reya-Client: $client" -H 'Content-Type: application/json' \
 jq -e '.ok != false and (.error == null)' "$work/open.json" >/dev/null || { cat "$work/open.json"; fail "open about:blank failed"; }
 echo "open about:blank through the API: ok"
 
+echo "--- an API key from the host"
+docker exec "$name" reya-browser key create smoke --out /data/smoke.key
+[ "$(docker exec "$name" stat -c %a /data/smoke.key)" = 600 ] || fail "the key file is not 0600"
+keyapi() {
+	key=$(docker exec "$name" cat /data/smoke.key)
+	printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -sS -K - "$@"
+}
+code=$(keyapi -o /dev/null -w '%{http_code}' "$base/v1/tools")
+[ "$code" = 200 ] || fail "the API key got $code, want 200"
+docker exec "$name" reya-browser key list | grep -q smoke || fail "the key is not listed"
+! docker exec "$name" grep -qF "$(docker exec "$name" cut -c22- /data/smoke.key)" /data/api-keys.json || fail "the key store holds the key"
+docker exec "$name" reya-browser key revoke smoke
+code=$(keyapi -o /dev/null -w '%{http_code}' "$base/v1/tools")
+[ "$code" = 401 ] || fail "the revoked key got $code, want 401"
+echo "API key: ok"
+
 echo "--- a CLI session in the container"
 docker exec "$name" reya-browser open about:blank
 
@@ -95,7 +113,7 @@ docker exec "$name" reya-browser secret list | grep -q SMOKE_PW || fail "the sec
 
 echo "--- nothing secret in the container log"
 docker logs "$name" >"$work/log" 2>&1
-for f in /agent-token/agent-token /data/operator-token; do
+for f in /agent-token/agent-token /data/operator-token /data/smoke.key; do
 	tok=$(docker exec "$name" cat "$f")
 	! grep -qF "$tok" "$work/log" || fail "a token is in the container log"
 done

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
 
@@ -22,6 +25,13 @@ type Recordings interface {
 	TraceOptions(id string, bodies bool) record.ExportOptions
 }
 
+// DOMRecordings turns a running session's DOM recording on and off. The service implements it;
+// a Recordings without it answers those routes with NOT_IMPLEMENTED.
+type DOMRecordings interface {
+	DOMRecordingOf(ref string) (runtime.DOMRecording, error)
+	SetDOMRecording(ctx context.Context, ref string, on bool) (runtime.DOMRecording, error)
+}
+
 // recordingRoutes are operator routes. Agents read their own session's log through the record
 // tool, which serves the same entries.
 func (s *Server) recordingRoutes(add func(string, route)) {
@@ -29,6 +39,8 @@ func (s *Server) recordingRoutes(add func(string, route)) {
 	add("/v1/sessions/{id}/actions", route{http.MethodGet: {classOperator, s.sessionActions}})
 	add("/v1/sessions/{id}/thumbs/{file}", route{http.MethodGet: {classOperator, s.sessionThumb}})
 	add("/v1/sessions/{id}/export", route{http.MethodPost: {classOperator, s.exportTrace}})
+	add("/v1/sessions/{id}/recording", route{http.MethodGet: {classOperator, s.domRecording}, http.MethodPost: {classOperator, s.setDOMRecording}})
+	add("/v1/sessions/{id}/dom", route{http.MethodGet: {classOperator, s.sessionDOM}})
 }
 
 // recordingStatus is the HTTP status of a recording error.
@@ -36,6 +48,8 @@ func recordingStatus(code action.Code) int {
 	switch code {
 	case record.CodeUnavailable:
 		return http.StatusNotFound
+	case record.CodeNotActive:
+		return http.StatusConflict
 	case record.CodeTraceTooLarge:
 		return http.StatusRequestEntityTooLarge
 	case record.CodeExportFailed:
@@ -140,7 +154,8 @@ const exportMaxDuration = 10 * time.Minute
 
 // exportTrace answers with a session's trace archive (a zip): the action log, its screenshots,
 // the network log and the session's events. ?bodies=true adds text response bodies to the
-// network log of a session that still runs; ?thumbs=false leaves the screenshots out. The
+// network log of a session that still runs; ?thumbs=false leaves the screenshots out and
+// ?dom=false the DOM recording. The
 // archive is built in a private temporary file first, so a failure is an error envelope, never
 // a cut-off zip.
 func (s *Server) exportTrace(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +193,7 @@ func (s *Server) exportTrace(w http.ResponseWriter, r *http.Request) {
 	}()
 	o := s.o.Recordings.TraceOptions(m.Session, bodies)
 	o.NoThumbs = !thumbs
+	o.NoDOM = !boolParam(q.Get("dom"), true)
 	if _, err := st.Export(ctx, m.Session, f, o); err != nil {
 		s.writeRecordingErr(w, r, err)
 		return
@@ -214,4 +230,99 @@ func boolParam(v string, def bool) bool {
 		return false
 	}
 	return def
+}
+
+func (s *Server) domRecordings(w http.ResponseWriter, r *http.Request) DOMRecordings {
+	d, ok := s.o.Recordings.(DOMRecordings)
+	if !ok || s.o.Recordings == nil {
+		s.write(w, r, fail(tools.CodeNotImplemented, "this server has no DOM recording", ""))
+		return nil
+	}
+	return d
+}
+
+// domRecording returns a running session's DOM recording state.
+func (s *Server) domRecording(w http.ResponseWriter, r *http.Request) {
+	d := s.domRecordings(w, r)
+	if d == nil {
+		return
+	}
+	st, err := d.DOMRecordingOf(r.PathValue("id"))
+	if err != nil {
+		s.writeRecordingErr(w, r, err)
+		return
+	}
+	s.writeData(w, r, st)
+}
+
+// setDOMRecording turns a running session's DOM recording on or off: {"dom": true|false}.
+func (s *Server) setDOMRecording(w http.ResponseWriter, r *http.Request) {
+	d := s.domRecordings(w, r)
+	if d == nil {
+		return
+	}
+	b, ok := s.readBody(w, r, 4<<10)
+	if !ok {
+		return
+	}
+	var body struct {
+		DOM *bool `json:"dom"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || body.DOM == nil {
+		s.write(w, r, fail(tools.CodeInvalidParams, `the body must be {"dom": true} or {"dom": false}`, ""))
+		return
+	}
+	st, err := d.SetDOMRecording(r.Context(), r.PathValue("id"), *body.DOM)
+	if err != nil {
+		s.writeRecordingErr(w, r, err)
+		return
+	}
+	s.log.Info("an operator turned a session's DOM recording", "session", r.PathValue("id"), "on", *body.DOM)
+	s.writeData(w, r, st)
+}
+
+// sessionDOM returns a session's DOM recording, masked: ?after=SEQ continues a read, ?tab=T keeps
+// one tab, ?max_kb=N bounds a page (default 4096, at most 32768).
+func (s *Server) sessionDOM(w http.ResponseWriter, r *http.Request) {
+	st := s.recordings(w, r)
+	if st == nil {
+		return
+	}
+	q, err := DOMQueryOf(r.URL.Query().Get("after"), r.URL.Query().Get("tab"), r.URL.Query().Get("max_kb"))
+	if err != nil {
+		s.write(w, r, fail(tools.CodeInvalidParams, err.Error(), ""))
+		return
+	}
+	pg, err := st.ReadDOM(r.PathValue("id"), q)
+	if err != nil {
+		s.writeRecordingErr(w, r, err)
+		return
+	}
+	s.writeData(w, r, pg)
+}
+
+// DOMQueryOf parses the query of a DOM recording read.
+func DOMQueryOf(after, tab, maxKB string) (record.DOMQuery, error) {
+	var q record.DOMQuery
+	if after != "" {
+		n, err := strconv.ParseInt(after, 10, 64)
+		if err != nil || n < 0 {
+			return q, errors.New("after must be a whole number")
+		}
+		q.After = n
+	}
+	if len(tab) > 32 {
+		return q, errors.New("tab is too long")
+	}
+	q.Tab = tab
+	if maxKB != "" {
+		n, err := strconv.Atoi(maxKB)
+		if err != nil || n < 1 {
+			return q, errors.New("max_kb must be a positive whole number")
+		}
+		q.MaxBytes = min(n, 32<<10) << 10
+	}
+	return q, nil
 }

@@ -98,6 +98,9 @@ func (m *Manager) sweepEphemeral() ([]string, error) {
 	for id := range m.byID {
 		ours[id] = true
 	}
+	for id := range m.poolIDs {
+		ours[id] = true // a warm pool's browser
+	}
 	m.mu.Unlock()
 	removed := []string{}
 	for _, e := range entries {

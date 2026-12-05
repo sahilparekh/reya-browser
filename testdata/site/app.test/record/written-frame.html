@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Written frame</title></head>
+<body><h1>A frame the page writes itself</h1>
+<div id="ce" contenteditable="true"><p id="cep">draft</p></div>
+<script>
+(function () {
+  var f = document.createElement('iframe');
+  f.id = 'w';
+  document.body.appendChild(f);
+  var d = f.contentDocument;
+  d.open();
+  d.write('<!doctype html><body><label>Password <input id="wpw" type="password"></label>' +
+    '<label>PIN <input id="wpin" autocomplete="one-time-code"></label><p id="wtext">written text</p></body>');
+  d.close();
+})();
+</script>
+</body></html>

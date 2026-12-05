@@ -153,6 +153,15 @@ func TestDoctorStealthExitCodes(t *testing.T) {
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {
 		t.Errorf("left in the temporary directory: %v", left)
 	}
+	if seen.RecordDOM {
+		t.Error("DOM recording without --record-dom")
+	}
+	if code, _, _ := run("--stealth", "--record-dom"); code != 0 || !seen.RecordDOM {
+		t.Errorf("--record-dom: exit %d, options %+v", code, seen)
+	}
+	if code, _, errs := run("--record-dom"); code != 2 || !strings.Contains(errs, "--record-dom needs --stealth") {
+		t.Errorf("--record-dom alone: exit %d %s", code, errs)
+	}
 	env.stealthRun = func(context.Context, detect.Options) (*detect.Report, error) { return fakeStealthReport(true), nil }
 	if code, _, _ := run("--stealth", "--json"); code != 1 {
 		t.Errorf("unexpected failure: exit %d, want 1", code)

@@ -18,6 +18,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/domrec"
 	"github.com/sahilparekh/reya-browser/internal/input"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
@@ -60,10 +61,17 @@ type Options struct {
 	// opens to check that every new window has its size by its first
 	// script. Zero means DefaultWindowOpens; negative skips the phase.
 	WindowOpens int
+	// RecordDOM records every page of the run as a session with DOM recording on does (package
+	// domrec), and adds the recording checks: a page that does all a recorder watches for must see
+	// no sign of it.
+	RecordDOM bool
 	// Display, when set, is the virtual display (package display) a headed
 	// browser runs on, as a session's does: its environment and switches are
 	// applied to the launch.
 	Display *display.Lease
+	// IdleBeforeAttach keeps the started browser untouched this long before anything attaches
+	// to it, as a warm pool's browser waits for its session.
+	IdleBeforeAttach time.Duration
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
 }
@@ -100,6 +108,12 @@ type Harness struct {
 	// identityOff makes the identity hook do nothing, for the regression
 	// guard that proves the checks notice a target the hook missed.
 	identityOff atomic.Bool
+
+	// dom records the pages when Options.RecordDOM is set; domBatches and domBytes count what it
+	// delivered.
+	dom        *domrec.Recorder
+	domBatches atomic.Int64
+	domBytes   atomic.Int64
 
 	mu        sync.Mutex
 	closeOnce sync.Once
@@ -218,6 +232,13 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 	if h.b, err = launcher.Launch(lctx, lo); err != nil {
 		return nil, fmt.Errorf("detect: launching the browser: %w", err)
 	}
+	if d := o.IdleBeforeAttach; d > 0 {
+		select {
+		case <-time.After(d):
+		case <-lctx.Done():
+			return nil, lctx.Err()
+		}
+	}
 	if h.reg, err = worlds.New(h.b.Conn(), worlds.RandomName(), worlds.Options{Logger: log}); err != nil {
 		return nil, err
 	}
@@ -246,6 +267,19 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 		return run(ctx, t)
 	}
 	h.m.AddHook(hook)
+	if o.RecordDOM {
+		if h.dom, err = domrec.New(domrec.Options{Worlds: h.reg, Logger: log, Deliver: func(b domrec.Batch) {
+			if p, ok := h.dom.Decode(b); ok {
+				h.domBatches.Add(1)
+				h.domBytes.Add(int64(len(p.Events)))
+			}
+		}}); err != nil {
+			return nil, fmt.Errorf("detect: DOM recording: %w", err)
+		}
+		// After the persona, as a session's recorder runs.
+		h.m.AddHook(targets.Hook{Name: "domrec", Priority: targets.PriorityTabs + 10, Types: []string{"page"},
+			Run: func(ctx context.Context, t *targets.Target) error { return h.dom.Attach(ctx, t.Session()) }})
+	}
 	if err := h.m.Start(lctx); err != nil {
 		return nil, fmt.Errorf("detect: attaching to the browser: %w", err)
 	}

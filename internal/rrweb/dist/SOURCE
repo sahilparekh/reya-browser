@@ -1,0 +1,57 @@
+rrweb 2.3.1, vendored as published, patched in memory at load (see the end of this file);
+MIT License, see LICENSE in this folder
+
+Project:  https://github.com/rrweb-io/rrweb (tag rrweb@2.3.1, tag object e44c51b1d1be9dba36bfa338e53bd606ee3f5417)
+
+Files, as published on the npm registry (the built files only; nothing was rebuilt):
+
+record.umd.min.cjs.gz
+  from    https://registry.npmjs.org/@rrweb/record/-/record-2.3.1.tgz, package/dist/record.umd.min.cjs
+  tarball integrity sha512-8FVTv6AE9XyrlKa1t5PlMQl01/eII0cQ1+a+marapTABzGbf0jXtCyaYr6jnhabt9ZjGdUfgINIie6rv3tOr4w==
+  sha256 (uncompressed) 5a4a59b5b7f3c024b5763977b816e1455f3854b1b998748536a1e0fb84340f7f  77763 bytes
+
+replay.umd.min.cjs.gz
+  from    https://registry.npmjs.org/@rrweb/replay/-/replay-2.3.1.tgz, package/dist/replay.umd.min.cjs
+  tarball integrity sha512-4EnJxaoE0Fl6IdhYlPATpCSQ4AgfaNUPv/Nm5g+lSLAuySwKJgZBNLuHPg5jkULd1Na7ZPEpkQXDyeSfXllQBw==
+  sha256 (uncompressed) 5a4682f0d42a024d53c9f53d7f733281a0f568ff51cd69dddcae265668346fc3  279207 bytes
+
+style.css
+  from    https://registry.npmjs.org/@rrweb/replay/-/replay-2.3.1.tgz, package/dist/style.css
+  sha256 50473c8091a0ec28099118371a4af33141b4059461281e683d6d528b8e7703c6  2477 bytes
+
+LICENSE
+  from    https://raw.githubusercontent.com/rrweb-io/rrweb/rrweb%402.3.1/LICENSE
+          (the npm tarballs carry no licence file; their package.json says "license": "MIT")
+  sha256 e49e62397b603438476e0d6b5ca3b6e6d4f23a80594e596aff29ac04fa3e1b1c
+
+The two bundles are stored compressed with `gzip -9 -n`; the sha256 values above are of the
+files as published, which `gunzip` gives back byte for byte (the package's tests check this).
+The tarball integrity values are the registry's own (dist.integrity in the package metadata)
+and were compared with the downloaded tarballs.
+
+The bundles include code of other packages, whose licence files are in licenses/, each as
+published in the package's npm tarball (versions from rrweb's yarn.lock at the tag; the tarballs
+were checked against the sha1 the lock file names):
+
+  postcss 8.5.32 (MIT)               replay bundle   licenses/postcss.txt
+  nanoid 3.3.20 (MIT)                replay bundle   licenses/nanoid.txt
+  picocolors 1.1.1 (ISC)             replay bundle   licenses/picocolors.txt (its browser build)
+  mitt 3.0.1 (MIT)                   replay bundle   licenses/mitt.txt
+  @xstate/fsm 1.6.5 (MIT)            replay bundle   licenses/xstate-fsm.txt
+  base64-arraybuffer 1.0.2 (MIT)     both bundles    licenses/base64-arraybuffer.txt
+                                     (canvas recording, which is off, and its replay)
+  tslib 2.x helpers (0BSD)           replay bundle   licenses/tslib.txt (from tslib 2.6.3; the
+                                     notice is also kept inside the bundle)
+
+`reya-browser licenses` prints rrweb's licence and every one of these.
+
+Patched in memory at load: what Reya Browser changes when it runs the record bundle (the stored
+file is not edited): it removes the one statement that would set a data-rr-is-password attribute on a page
+element, and the two statements that would add a throwaway iframe to the page (they run only
+when the recorder's built-ins look patched, which cannot happen in an isolated world), so the
+recorder never changes the page's DOM. It also drops the trailing sourceMappingURL comment.
+
+To update: download the new tarballs from the registry, check them against dist.integrity,
+copy the same three files, gzip the two bundles with `gzip -9 -n`, and update this file, the
+constants in rrweb.go, the LICENSE and the licence files of the bundled packages (licenses/ and
+the list in rrweb.go).

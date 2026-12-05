@@ -144,17 +144,36 @@ func (h *Handler) Close() {
 func (h *Handler) Hub() *live.Hub { return h.hub }
 
 // csp is the Content-Security-Policy of every dashboard response: nothing but the dashboard's
-// own scripts, styles and connections.
-func csp(host string) string {
+// own scripts, styles, connections and replay player (see player.go, which has a policy of its
+// own).
+func csp(r *http.Request) string {
+	ws := "ws://"
+	if isSecure(r) {
+		ws = "wss://"
+	}
 	return "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; " +
-		"connect-src 'self' ws://" + host + "; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		"connect-src 'self' " + ws + r.Host + "; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+}
+
+type secureKey struct{}
+
+// WithSecure marks a request that reached the service over HTTPS before it got to the listener:
+// through a trusted proxy that terminated TLS. The API server marks such requests.
+func WithSecure(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), secureKey{}, true))
+}
+
+// isSecure reports whether the browser reached the dashboard over HTTPS.
+func isSecure(r *http.Request) bool {
+	v, _ := r.Context().Value(secureKey{}).(bool)
+	return r.TLS != nil || v
 }
 
 // ServeHTTP applies the dashboard's guards, then routes the request. The caller (the API
 // server) has already refused a Host that is not this machine's.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hd := w.Header()
-	hd.Set("Content-Security-Policy", csp(r.Host))
+	hd.Set("Content-Security-Policy", csp(r))
 	hd.Set("X-Frame-Options", "DENY")
 	hd.Set("Referrer-Policy", "no-referrer")
 	hd.Set("Cross-Origin-Opener-Policy", "same-origin")
@@ -182,6 +201,7 @@ func (h *Handler) routes() {
 	m.HandleFunc("GET "+Prefix+"/{$}", h.page("index.html"))
 	m.HandleFunc("GET "+Prefix+"/assets/{file}", h.asset)
 	m.HandleFunc("GET "+Prefix+"/login", h.login)
+	m.HandleFunc("GET "+Prefix+"/player", h.player)
 
 	api := func(pattern string, fn http.HandlerFunc) { m.HandleFunc(pattern, h.guardAPI(fn)) }
 	api("GET "+Prefix+"/api/me", h.me)
@@ -194,6 +214,9 @@ func (h *Handler) routes() {
 	api("GET "+Prefix+"/api/sessions/{id}/thumb", h.thumbnail)
 	api("GET "+Prefix+"/api/sessions/{id}/actions", h.sessionActions)
 	api("GET "+Prefix+"/api/sessions/{id}/actions/thumbs/{file}", h.actionThumb)
+	api("GET "+Prefix+"/api/sessions/{id}/recording", h.domStatus)
+	api("POST "+Prefix+"/api/sessions/{id}/recording", h.setDOM)
+	api("GET "+Prefix+"/api/sessions/{id}/dom", h.sessionDOM)
 	api("GET "+Prefix+"/api/secret-requests", h.listRequests)
 	api("POST "+Prefix+"/api/secret-requests/{id}", h.provide)
 	api("GET "+Prefix+"/api/vault", h.listVault)
@@ -212,6 +235,10 @@ func (h *Handler) guardAPI(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fs := fetchSite(r); fs != "" && fs != "same-origin" {
 			h.fail(w, http.StatusForbidden, "FORBIDDEN_ORIGIN", "requests from other sites are refused", "")
+			return
+		}
+		if !apiDestOK(r) {
+			h.fail(w, http.StatusForbidden, "FORBIDDEN_ORIGIN", "the dashboard API is not loaded as "+r.Header.Get("Sec-Fetch-Dest"), "")
 			return
 		}
 		mutating := r.Method != http.MethodGet && r.Method != http.MethodHead
@@ -247,7 +274,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		h.signedOutPage(w, http.StatusUnauthorized, "This sign-in link was used already or has expired.")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: cookie, Path: Prefix, HttpOnly: true,
+	// Over HTTPS the cookie is Secure: a browser then never sends it over plain HTTP.
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: cookie, Path: Prefix, HttpOnly: true, Secure: isSecure(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMax / time.Second)})
 	h.log.Info("a browser signed in to the dashboard")
 	to := Prefix + "/"
@@ -259,7 +287,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	h.auth.signOut(r)
-	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: "", Path: Prefix, HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: "", Path: Prefix, HttpOnly: true, Secure: isSecure(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	h.ok(w, map[string]any{"signed_out": true})
 }

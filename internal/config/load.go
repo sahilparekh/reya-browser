@@ -508,7 +508,19 @@ func loosePermissions(path string) string {
 const NoUpdateCheckEnv = EnvPrefix + "NO_UPDATE_CHECK"
 
 // extraEnv lists REYA_BROWSER_* variables that are not settings but are still meaningful.
-var extraEnv = []string{HomeEnv, NoUpdateCheckEnv, EnvPrefix + "VAULT_KEY", EnvPrefix + "VAULT_KEY_FILE", EnvPrefix + "INSTALL_DIR"}
+var extraEnv = []string{HomeEnv, NoUpdateCheckEnv, EnvPrefix + "VAULT_KEY", EnvPrefix + "VAULT_KEY_FILE", EnvPrefix + "INSTALL_DIR",
+	KeyEnv, KeyFileEnv, URLEnv, CAFileEnv}
+
+// Variables a client uses to reach a service on another machine (`reya-browser key test`).
+const (
+	// KeyEnv holds an API key; KeyFileEnv names a file (mode 0600) that holds one.
+	KeyEnv     = EnvPrefix + "KEY"
+	KeyFileEnv = EnvPrefix + "KEY_FILE"
+	// URLEnv is the service's address, such as https://browser.example.com:9333.
+	URLEnv = EnvPrefix + "URL"
+	// CAFileEnv names a PEM file of certificates to trust for the service, besides the system's.
+	CAFileEnv = EnvPrefix + "CA_FILE"
+)
 
 // unknownEnvWarnings flags REYA_BROWSER_* variables that nothing reads, which are usually typos.
 func unknownEnvWarnings(environ []string) []string {

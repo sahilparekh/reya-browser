@@ -62,6 +62,9 @@ type Session struct {
 	profile   string
 	createdBy string
 	created   time.Time
+	// tenant is the API key the session was made under ("" for this machine's callers). It
+	// never changes once the session is registered.
+	tenant string
 	// cmd serializes driving calls (a one-slot semaphore, so waiting respects contexts).
 	cmd chan struct{}
 	// waiting counts callers blocked on cmd.
@@ -116,10 +119,19 @@ type Session struct {
 	// private mirrors privateLocked for readers that may not take s.mu (event transformers and
 	// capture hooks, which can run while s.mu is held).
 	private atomic.Bool
+	// privHooks are called when private changes (see OnPrivate). s.mu guards it.
+	privHooks map[*func(bool)]struct{}
 	// driveCancel cancels the driving call that holds cmd, if any.
 	driveCancel context.CancelCauseFunc
 	// reads are the agents' read calls that run, so a private pause can stop them.
 	reads map[*readCall]struct{}
+
+	// warm is the pooled browser Create took for the session, until launch uses it; resolved
+	// is the binary the pool check resolved, reused by a cold start. warmed is set once the
+	// session runs a pooled browser.
+	warm     *warmEntry
+	resolved *resolvedBin
+	warmed   bool
 }
 
 // ID returns the generated id (s_xxxxxx).
@@ -245,6 +257,8 @@ type Info struct {
 	// secrets there are cleaned for or refused (secrets.scripted_sites). "*" means the sites
 	// could not be told.
 	ScriptedSites []string `json:"scripted_sites,omitempty"`
+	// Key is the id of the API key the session was made under, when one was.
+	Key string `json:"key,omitempty"`
 }
 
 // IdentityInfo describes the persona a session presents.
@@ -280,6 +294,7 @@ func (s *Session) Info() Info {
 		ID: s.id, Name: s.name, State: s.state, Engine: s.engine, Headless: s.headless,
 		Profile: s.profile, Ephemeral: s.profile == "", CreatedAt: s.created, LastUsedAt: s.lastUsed,
 		IdleS: int(max(now.Sub(s.lastUsed), 0) / time.Second), DownloadDir: s.downloadDir, Viewport: s.cfg.Viewport,
+		Key: s.tenant,
 	}
 	if s.lease != nil {
 		alive, how := liveness(s.lease, now, s.pausedLocked(), s.m.pidAlive)

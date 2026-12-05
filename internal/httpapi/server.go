@@ -22,12 +22,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/agent"
+	"github.com/sahilparekh/reya-browser/internal/apikey"
+	"github.com/sahilparekh/reya-browser/internal/dashboard"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/mcp"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
@@ -175,6 +178,27 @@ type Options struct {
 	// PingInterval is how often an idle event stream gets a comment line (default
 	// DefaultPingInterval).
 	PingInterval time.Duration
+
+	// Remote access (see auth.go). Keys is the API key store, nil for none.
+	Keys *apikey.Store
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+	// believed.
+	TrustedProxies []netip.Prefix
+	// AgentTokenRemote and OperatorRemote accept those tokens from other machines;
+	// InsecureRemote accepts requests from other machines over plain HTTP.
+	AgentTokenRemote, OperatorRemote, InsecureRemote bool
+	// DashboardRemote serves the dashboard to requests from other machines.
+	DashboardRemote bool
+	// TLS says the TCP listener speaks HTTPS (for the dashboard's sign-in link).
+	TLS bool
+	// KeyRate is an API key's default request budget per minute (default DefaultKeyRate).
+	KeyRate int
+	// KeyCheck is how often the key store is checked for revocations and expiries that end
+	// clients and streams (default DefaultKeyCheck).
+	KeyCheck time.Duration
+	// Publish sends the API's own events (keys, refused sign-ins) to the event bus; nil drops
+	// them.
+	Publish func(events.Event)
 }
 
 // Server is the HTTP API. It is an http.Handler; Serve runs it on a listener with the timeouts
@@ -202,6 +226,19 @@ type Server struct {
 	servers  []*http.Server
 	addrs    []net.Addr // what Serve listens on, for health
 	started  time.Time
+
+	// Remote access (auth.go): the sign-in limiter, and per API key its request budget, its
+	// dispatcher, the channel that wakes its streams when it changes, and whether it is being
+	// ended. kmu guards the maps.
+	auth    *authLimiter
+	kmu     sync.Mutex
+	buckets map[string]*bucket
+	disps   map[string]keyDispatcher
+	keyWake map[string]chan struct{}
+	ending  map[string]bool
+
+	// table lists every route as registered, for tests that must cover them all.
+	table []routeEntry
 }
 
 // New returns a server. It fails on missing or equal tokens and on a tool filter that names an
@@ -256,6 +293,7 @@ func New(o Options) (*Server, error) {
 	s.base, s.cancelBase = context.WithCancel(context.Background())
 	s.streams, s.stopStreams = context.WithCancel(context.Background())
 	s.clients = newClientTable(o.ClientIdle, o.MaxClients, s.endClient)
+	s.initAuth()
 	s.routes()
 	return s, nil
 }
@@ -301,6 +339,9 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 	}
 	if o.AllowedOrigins == nil {
 		o.AllowedOrigins = svc.Config().Server.AllowedOrigins
+	}
+	if err := remoteOptions(&o, svc); err != nil {
+		return nil, err
 	}
 	return New(o)
 }
@@ -467,6 +508,7 @@ func (s *Server) isDraining() bool {
 
 // ServeHTTP applies the checks every request passes, then routes it.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = withReqState(r)
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
 	defer func() {
@@ -504,10 +546,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case s.o.Dashboard == nil || onUnixSocket(r):
 			s.write(sw, r, fail(CodeRouteNotFound, "no dashboard is served here", "Open the link `reya-browser dashboard` gives."))
+		case !s.o.DashboardRemote && s.remoteRequest(r):
+			// Forwarded by a proxy on this machine, or from another machine.
+			s.write(sw, r, fail(CodeRouteNotFound, "the dashboard is served to this machine only", "Open it on the machine of the service, or set dashboard.allow_remote."))
 		case s.isDraining():
 			h.Set("Connection", "close")
 			s.write(sw, r, fail(tools.CodeServiceUnavailable, "the service is stopping", "Retry once it has started again."))
 		default:
+			if _, _, secure := s.origin(r); secure && r.TLS == nil {
+				r = dashboard.WithSecure(r) // HTTPS ended at a trusted proxy
+			}
 			s.o.Dashboard.ServeHTTP(sw, r)
 		}
 	case !s.originAllowed(r):
@@ -529,8 +577,11 @@ func (s *Server) logRequest(r *http.Request, status int, d time.Duration) {
 		level = slog.LevelWarn
 	}
 	// The path only: queries and bodies are never logged.
-	s.log.Log(context.Background(), level, "api request", "method", r.Method, "path", s.o.Mask(r.URL.Path),
-		"status", status, "ms", d.Milliseconds())
+	attrs := []any{"method", r.Method, "path", s.o.Mask(r.URL.Path), "status", status, "ms", d.Milliseconds()}
+	if p := principalOf(r); p.kind == credKey {
+		attrs = append(attrs, "key", p.key.ID)
+	}
+	s.log.Log(context.Background(), level, "api request", attrs...)
 }
 
 // statusWriter records the status for the log. Unwrap lets http.ResponseController reach the
@@ -598,6 +649,7 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, res *tools.
 	h.Set("Content-Type", ctype)
 	if res.Error != nil {
 		h.Set("X-Reya-Error", string(res.Error.Code))
+		retryAfter(h, res)
 	}
 	if status == http.StatusUnauthorized {
 		h.Set("WWW-Authenticate", `Bearer realm="reya-browser"`)

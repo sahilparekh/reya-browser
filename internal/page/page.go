@@ -99,6 +99,11 @@ type Options struct {
 	// and nothing is typed. It lets the caller check, once nothing else may
 	// change the document unseen, what it checked before the transform.
 	SecretArmed func(ctx context.Context, f FieldContext) error
+	// SecretField, if set, is told of a field a secret is about to go into (its handle in our
+	// isolated world of the field's frame, reached through s; empty when there is none), before
+	// the first character of it is sent, so that a DOM recording can leave the field out whole.
+	// An error stops the action and nothing is typed.
+	SecretField func(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID) error
 	// Mask, if set, is applied to every text returned to the agent.
 	Mask func(string) string
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).

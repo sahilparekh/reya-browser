@@ -74,6 +74,11 @@ type Options struct {
 	Headless *bool
 	// SweepOrphans ends browsers a previous run left behind before the first session.
 	SweepOrphans bool
+	// WarmPool runs the warm pool (pool.*) in this service. Only the background service sets
+	// it: the pool's browsers and its status file in the run directory are the daemon's, and an
+	// engine that comes and goes with one client (an mcp process running its own, a tool call,
+	// login, replay) would only start browsers it rarely hands out.
+	WarmPool bool
 	// ReapInterval overrides the idle reaper's tick (tests); 0 keeps the default.
 	ReapInterval time.Duration
 	// Restart is what happens when a session's browser crashes. Empty means never: the
@@ -133,6 +138,8 @@ type Service struct {
 	tel *telemetry
 	// rec is the action log (see recording.go).
 	rec recState
+	// domWant is the operator's DOM recording choice per session (see domrec.go).
+	domWant domWant
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by session id
@@ -260,6 +267,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		MaxPause:      s.cfg.HITL.MaxPause.Std(),
 		Restart:       o.Restart,
 		Logger:        log,
+		Pool:          s.poolOptions(),
 	}
 	s.mgr, err = session.New(so)
 	if err != nil {
@@ -274,6 +282,10 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		} else if n := len(res.Browsers.Reaped); n > 0 {
 			log.Info("ended browsers left by an earlier run", "count", n)
 		}
+	}
+	// The warm pool starts once what an earlier run left behind is gone.
+	if o.WarmPool {
+		s.mgr.StartPool()
 	}
 	s.openRecordings()
 	return s, nil
@@ -651,6 +663,7 @@ func (s *Service) supervise(o *supervisor.Options) {
 			s.host.Forget(ss.ID())
 		}
 		s.cancelRequests(ss.ID())
+		s.domWant.forget(ss.ID())
 		s.bus.CloseSession(ss.ID())
 	}()
 }

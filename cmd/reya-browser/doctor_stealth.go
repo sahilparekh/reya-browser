@@ -98,7 +98,7 @@ func runDetect(ctx context.Context, o detect.Options) (*detect.Report, error) {
 // configuration would get: the same binary, launch flags, persona and identity hook, input
 // driver and protocol policy, in a temporary profile removed afterwards. Everything is served
 // by the suite's own local site; nothing is fetched from the network.
-func runDoctorStealth(env doctorEnv, headed bool, timeout time.Duration, asJSON bool, stdout, stderr io.Writer) int {
+func runDoctorStealth(env doctorEnv, headed, recordDOM bool, timeout time.Duration, asJSON bool, stdout, stderr io.Writer) int {
 	rep := stealthReport{Version: version, Mode: "headless", Groups: []stealthGroup{}, Failures: []stealthFailure{}}
 	if headed {
 		rep.Mode = "headed"
@@ -157,6 +157,7 @@ func runDoctorStealth(env doctorEnv, headed bool, timeout time.Duration, asJSON 
 		Persona:     persona,
 		WorkDir:     filepath.Join(root, "work"),
 		InputMode:   mode,
+		RecordDOM:   recordDOM,
 	}
 	if bin.Version != "" && bin.Channel != "" {
 		o.Browser = stealth.BrowserInfo{Version: bin.Version, Brand: stealth.BrandForChannel(string(bin.Channel))}

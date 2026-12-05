@@ -31,8 +31,9 @@ type ExportOptions struct {
 	// Events writes the session's events as JSON lines and returns how many. Nil leaves them
 	// out.
 	Events func(ctx context.Context, w io.Writer) (int, error)
-	// NoThumbs leaves the screenshots out.
+	// NoThumbs leaves the screenshots out; NoDOM leaves the DOM recording out.
 	NoThumbs bool
+	NoDOM    bool
 	// MaxBytes fails the export with TRACE_TOO_LARGE past this many bytes; 0 means 1 GiB.
 	MaxBytes int64
 	// Version is the program version written into the manifest.
@@ -61,6 +62,10 @@ type Contents struct {
 	Thumbs  int `json:"thumbs"`
 	Network int `json:"network"`
 	Events  int `json:"events"`
+	// DOMTabs and DOMEvents count the DOM recording: one dom/<tab>.jsonl per tab, one rrweb
+	// event per line.
+	DOMTabs   int `json:"dom_tabs,omitempty"`
+	DOMEvents int `json:"dom_events,omitempty"`
 }
 
 // errTooLarge stops a write that went past the limit.
@@ -82,9 +87,9 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 }
 
 // Export writes the trace archive of a recording (an id or a name) to w. Everything in it was
-// masked when it was stored, and the action log and a saved network log are masked again with the
-// store's masker (when it has one); a live network log and the events are masked by the layers
-// that write them.
+// masked when it was stored, and the action log, the DOM recording and a saved network log are
+// masked again with the store's masker (when it has one); a live network log and the events are
+// masked by the layers that write them.
 func (s *Store) Export(ctx context.Context, ref string, w io.Writer, o ExportOptions) (Manifest, error) {
 	m, ok := s.Find(ref)
 	if !ok {
@@ -216,6 +221,17 @@ func (s *Store) Export(ctx context.Context, ref string, w io.Writer, o ExportOpt
 		} else {
 			man.Notes = append(man.Notes, "no network log: the session ended without one being saved")
 		}
+	}
+
+	if !o.NoDOM {
+		// Masked again, line by line, like the action log.
+		tabs, n, err := s.exportDOM(m.Dir, add)
+		if err != nil {
+			return fail(err)
+		}
+		man.Contents.DOMTabs, man.Contents.DOMEvents = tabs, n
+	} else {
+		man.Notes = append(man.Notes, "DOM recording left out on request")
 	}
 
 	if o.Events != nil {

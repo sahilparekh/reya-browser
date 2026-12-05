@@ -7,6 +7,14 @@
 # with mode 0600. Every request still needs a token, and the Host header must be a loopback
 # name or one listed in server.allowed_hosts. The port is published on the host's loopback
 # only; agents on other machines cannot reach it.
+#
+# To the service, requests through the published port and from the compose network come from
+# other machines: they carry plain HTTP (server.insecure_remote, acceptable on the host's
+# loopback and a private compose network only) and may use the agent token
+# (server.agent_token_remote). For agents elsewhere, prefer API keys over TLS instead
+# (`reya-browser key create`, server.tls_cert and server.tls_key; see README.md).
+# The operator token is not accepted through the port (server.operator_remote stays off):
+# run operator commands inside the container, `docker compose exec reya-browser reya-browser …`.
 services:
   reya-browser:
     environment:
@@ -16,6 +24,8 @@ services:
       REYA_BROWSER_SERVER_ALLOWED_HOSTS: reya-browser
       REYA_BROWSER_SERVER_API_TOKEN_FILE: /agent-token/agent-token
       REYA_BROWSER_SERVER_OPERATOR_TOKEN_FILE: /data/operator-token
+      REYA_BROWSER_SERVER_INSECURE_REMOTE: "true"
+      REYA_BROWSER_SERVER_AGENT_TOKEN_REMOTE: "true"
     ports:
       - "127.0.0.1:9333:9333"
     volumes:

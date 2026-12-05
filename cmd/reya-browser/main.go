@@ -8,6 +8,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/cli"
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/rrweb"
 	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 )
@@ -51,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
 	case "dashboard":
 		return runDashboard(args[1:], stdout, stderr)
+	case "key", "keys":
+		return runKey(args[1:], stdout, stderr)
 	case "webhook", "webhooks":
 		return runWebhook(args[1:], stdout, stderr)
 	case "trace":
@@ -61,6 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBrowser(args[1:], defaultBrowserEnv(), stdout, stderr)
 	case "licenses", "licences":
 		fmt.Fprintln(stdout, geo.Notice)
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, rrweb.Notice)
+		fmt.Fprintln(stdout)
+		fmt.Fprint(stdout, rrweb.License())
 		return 0
 	case "paths":
 		d, err := config.ResolveDirs()
@@ -118,7 +125,7 @@ Commands:
   paths     print data, config, cache, run and log directories
   doctor    check the browser, caches, configuration, vault, profiles and service (--json);
             --stealth runs the built-in detection suite against the browser sessions get
-  licenses  print the notices of the data the program uses
+  licenses  print the notices of the data and code the program bundles
   browser install [CHANNEL|VERSION]  download Chrome for Testing into the cache (default stable)
   browser list | prune [--keep N]    list or remove cached Chrome for Testing builds
   secret add NAME --domains SITE   store a secret in the vault (prompts for the value)
@@ -134,6 +141,9 @@ Commands:
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
   profile cookies PROFILE [--site HOST] [--name NAME] [--format json|netscape] [--values]
                                    export a kept profile's cookies (values only with --values)
+  key create NAME | list | revoke ID | rotate ID | test
+                                   API keys for agents on other machines: make one (shown
+                                   once), list, revoke or rotate them (reya-browser key help)
   webhook list | secret ID | rotate | test ID
                                    list webhook endpoints, print one's signing secret, replace
                                    the signing key, or send a signed test event

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,6 +45,7 @@ type Config struct {
 	Dashboard Dashboard `toml:"dashboard"`
 	Live      Live      `toml:"live"`
 	Record    Record    `toml:"record"`
+	Pool      Pool      `toml:"pool"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -83,6 +85,30 @@ type Server struct {
 	// OperatorTokenFile holds the operator token (one line, mode 0600); empty means
 	// operator-token in the private data directory, generated on first start.
 	OperatorTokenFile string `toml:"operator_token_file"`
+	// TLSCert and TLSKey are PEM files (absolute paths) of a certificate and its private key:
+	// with both set the TCP listener speaks HTTPS only (TLS 1.2 or later). A listener that is
+	// not loopback needs them, unless insecure_remote is true. The files are read again when
+	// they change, so a renewed certificate needs no restart.
+	TLSCert string `toml:"tls_cert"`
+	TLSKey  string `toml:"tls_key"`
+	// InsecureRemote lets a non-loopback listener serve plain HTTP: tokens and API keys then
+	// cross the network unencrypted. Only for a network you trust end to end (a container
+	// network published on the host's loopback); the service warns at every start.
+	InsecureRemote bool `toml:"insecure_remote"`
+	// TrustedProxies are the addresses or networks (CIDR) of reverse proxies whose
+	// X-Forwarded-For and X-Forwarded-Proto headers are believed. A request from any other
+	// peer that carries forwarding headers counts as remote, and its headers are ignored.
+	TrustedProxies []string `toml:"trusted_proxies"`
+	// AgentTokenRemote accepts the agent token from other machines too. Without it the agent
+	// token works only on this machine (loopback and the Unix socket), and remote agents need
+	// an API key (`reya-browser key create`).
+	AgentTokenRemote bool `toml:"agent_token_remote"`
+	// OperatorRemote accepts the operator token from other machines. Without it operator
+	// routes (secrets, takeover, recordings, metrics, webhooks, stopping) answer only on this
+	// machine.
+	OperatorRemote bool `toml:"operator_remote"`
+	// KeyRate is an API key's default request budget per minute (a key may set its own).
+	KeyRate int `toml:"key_rate"`
 }
 
 // MinTokenLen is the shortest API token the service accepts.
@@ -497,9 +523,19 @@ type Live struct {
 type Record struct {
 	// Enabled keeps the action log.
 	Enabled bool `toml:"enabled"`
+	// Visual chooses what a recording shows of the page: off, screenshots (the Thumbs
+	// screenshots), dom (a DOM recording of each tab that the dashboard replays) or both. Empty
+	// follows Thumbs: screenshots when Thumbs is after or both, otherwise off (see VisualMode).
+	// With screenshots or both, Thumbs off means after. Both are off by default.
+	Visual string `toml:"visual"`
 	// Thumbs takes small masked screenshots: off, after (each page action) or both (before
 	// and after). Each costs one masked screenshot on the action's path, so it is off by default.
 	Thumbs string `toml:"thumbs"`
+	// DOMRateKB bounds a session's DOM recording in KiB of events per second, averaged over a
+	// burst of sixteen seconds; what is over it is dropped with a marker (16..65536).
+	DOMRateKB int `toml:"dom_rate_kb"`
+	// DOMMaxMB caps a session's compressed DOM recording; recording stops there (1..65536).
+	DOMMaxMB int `toml:"dom_max_mb"`
 	// Locators records, for each element an action targets, the ways a later run could find it
 	// again (test id, label, text, CSS path, XPath …). It costs one call in our isolated world
 	// per targeted action.
@@ -521,6 +557,34 @@ type Record struct {
 	// ReplayMaxSteps is the most steps a replay script may have (1..1000).
 	ReplayMaxSteps int `toml:"replay_max_steps"`
 }
+
+// VisualMode is record.visual resolved: off, screenshots, dom or both (an empty Visual follows
+// Thumbs). It also works on a configuration that was not validated.
+func (r Record) VisualMode() string {
+	switch r.Visual {
+	case "off", "screenshots", "dom", "both":
+		return r.Visual
+	}
+	if r.Thumbs == "after" || r.Thumbs == "both" {
+		return "screenshots"
+	}
+	return "off"
+}
+
+// ThumbsMode is which screenshots to take: off, after or both, as record.visual allows.
+func (r Record) ThumbsMode() string {
+	switch r.VisualMode() {
+	case "screenshots", "both":
+		if r.Thumbs == "both" {
+			return "both"
+		}
+		return "after"
+	}
+	return "off"
+}
+
+// DOM reports whether sessions record their DOM by default.
+func (r Record) DOM() bool { v := r.VisualMode(); return v == "dom" || v == "both" }
 
 // MaxNetworkEntries is the largest network.max_entries.
 const MaxNetworkEntries = 50_000
@@ -546,7 +610,8 @@ const MaxObservationTokens = 20000
 // Default returns the built-in defaults. Paths that depend on the data directory use d.
 func Default(d Dirs) Config {
 	return Config{
-		Server: Server{Port: 9333, Bind: "127.0.0.1", AllowedHosts: []string{}, AllowedOrigins: []string{}},
+		Server: Server{Port: 9333, Bind: "127.0.0.1", AllowedHosts: []string{}, AllowedOrigins: []string{}, TrustedProxies: []string{},
+			KeyRate: 600},
 		Sessions: Sessions{
 			Max:         4,
 			IdleTimeout: Duration(30 * time.Minute),
@@ -580,7 +645,8 @@ func Default(d Dirs) Config {
 		Dashboard: Dashboard{Enabled: true},
 		Live:      Live{FPS: 10, Quality: 60, MaxWidth: 1280, MaxHeight: 800, MaxViewers: 5, PrivateTakeover: true},
 		Record: Record{Enabled: true, Thumbs: "off", Locators: true, RetentionDays: 7, MaxSessionMB: 256, ExportMaxMB: 1024,
-			KeepNetwork: "meta", ReplayTimeoutMS: 10000, ReplayMaxSteps: 200},
+			KeepNetwork: "meta", ReplayTimeoutMS: 10000, ReplayMaxSteps: 200, DOMRateKB: 256, DOMMaxMB: 256},
+		Pool: defaultPool(),
 	}
 }
 
@@ -639,9 +705,11 @@ func (c *Config) Validate() error {
 			bad("server.allowed_origins", "%v", err)
 		}
 	}
+	c.Server.validateRemote(bad)
 	if c.Sessions.Max < 1 {
 		bad("sessions.max", "%d must be at least 1", c.Sessions.Max)
 	}
+	c.Pool.check(c.Sessions.Max, bad)
 	oneOf("sessions.engine", c.Sessions.Engine, "chrome", "cloak")
 	c.Browser.Headless = strings.ToLower(strings.TrimSpace(c.Browser.Headless))
 	oneOf("browser.headless", c.Browser.Headless, "auto", "true", "false")
@@ -793,6 +861,25 @@ func (c *Config) Validate() error {
 	}
 	c.Record.Thumbs = strings.ToLower(strings.TrimSpace(c.Record.Thumbs))
 	oneOf("record.thumbs", c.Record.Thumbs, "off", "after", "both")
+	c.Record.Visual = strings.ToLower(strings.TrimSpace(c.Record.Visual))
+	if c.Record.Visual != "" {
+		oneOf("record.visual", c.Record.Visual, "off", "screenshots", "dom", "both")
+	}
+	// An unset visual stays unset: it follows thumbs (VisualMode), also when a program sets thumbs
+	// after validation.
+	switch v := c.Record.Visual; {
+	case v == "":
+	case (v == "off" || v == "dom") && c.Record.Thumbs != "off":
+		bad("record.visual", "%s turns screenshots off, but record.thumbs is %s; set record.visual to screenshots or both", v, c.Record.Thumbs)
+	default:
+		c.Record.Thumbs = c.Record.ThumbsMode()
+	}
+	if v := c.Record.DOMRateKB; v < 16 || v > 65536 {
+		bad("record.dom_rate_kb", "%d must be between 16 and 65536", v)
+	}
+	if v := c.Record.DOMMaxMB; v < 1 || v > 65536 {
+		bad("record.dom_max_mb", "%d must be between 1 and 65536", v)
+	}
 	c.Record.KeepNetwork = strings.ToLower(strings.TrimSpace(c.Record.KeepNetwork))
 	oneOf("record.keep_network", c.Record.KeepNetwork, "off", "meta", "bodies")
 	if v := c.Record.RetentionDays; v < 0 || v > 3650 {
@@ -979,4 +1066,57 @@ func isLoopback(bind string) bool {
 	}
 	ip := net.ParseIP(strings.Trim(bind, "[]"))
 	return ip != nil && ip.IsLoopback()
+}
+
+// MaxKeyRate bounds server.key_rate.
+const MaxKeyRate = 100000
+
+// validateRemote checks the settings for reaching the service from other machines.
+func (s *Server) validateRemote(bad func(key, format string, args ...any)) {
+	for _, f := range []struct{ key, v string }{{"server.tls_cert", s.TLSCert}, {"server.tls_key", s.TLSKey}} {
+		if f.v != "" && !filepath.IsAbs(f.v) {
+			bad(f.key, "%q must be an absolute path", clipValue(f.v, 120))
+		}
+	}
+	if (s.TLSCert == "") != (s.TLSKey == "") {
+		bad("server.tls_key", "set both server.tls_cert and server.tls_key, or neither")
+	}
+	for _, p := range s.TrustedProxies {
+		if _, err := ParseNet(p); err != nil {
+			bad("server.trusted_proxies", "%v", err)
+		}
+	}
+	if s.KeyRate < 1 || s.KeyRate > MaxKeyRate {
+		bad("server.key_rate", "%d must be between 1 and %d requests per minute", s.KeyRate, MaxKeyRate)
+	}
+}
+
+// TLS reports whether the TCP listener speaks HTTPS.
+func (s Server) TLS() bool { return s.TLSCert != "" && s.TLSKey != "" }
+
+// TransportProblem says why a non-loopback listener would carry plain HTTP without
+// server.insecure_remote, or "".
+func (s Server) TransportProblem() string {
+	if isLoopback(s.Bind) || s.TLS() || s.InsecureRemote {
+		return ""
+	}
+	return fmt.Sprintf("%q is reachable from other machines over plain HTTP; set server.tls_cert and server.tls_key, or server.insecure_remote = true on a network you trust", s.Bind)
+}
+
+// ParseNet parses an address ("10.0.0.5", "::1") or a network ("10.0.0.0/8") into a network.
+func ParseNet(v string) (netip.Prefix, error) {
+	v = strings.TrimSpace(v)
+	if strings.Contains(v, "/") {
+		p, err := netip.ParsePrefix(v)
+		if err != nil {
+			return netip.Prefix{}, fmt.Errorf("%q is not an address or a network (CIDR)", clipValue(v, 60))
+		}
+		return p.Masked(), nil
+	}
+	a, err := netip.ParseAddr(v)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is not an address or a network (CIDR)", clipValue(v, 60))
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
 }

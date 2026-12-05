@@ -6,6 +6,8 @@ import "github.com/sahilparekh/reya-browser/internal/action"
 const (
 	// CodeUnavailable: recording is turned off, or there is no recording of that session.
 	CodeUnavailable action.Code = "RECORDING_UNAVAILABLE"
+	// CodeNotActive: the session has no DOM recording (it is off for the session).
+	CodeNotActive action.Code = "RECORDING_NOT_ACTIVE"
 	// CodeLimit: the session's recording reached its size limit; later commands are not logged.
 	CodeLimit action.Code = "RECORDING_LIMIT"
 	// CodeTraceTooLarge: a trace export grew past record.export_max_mb.

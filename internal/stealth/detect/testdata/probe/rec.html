@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>recording probe</title>
+<link rel="icon" href="data:,">
+<style>.box{padding:4px;border:1px solid #888}</style>
+<script src="rec.js"></script>
+</head>
+<body>
+<h1>Recording probe</h1>
+<form class="box" onsubmit="return false">
+  <label>Name <input id="name" name="name" autocomplete="username"></label>
+  <label>Password <input id="pw" type="password" name="pw" autocomplete="current-password"></label>
+  <label>PIN <input id="pw2" type="password" name="pin"></label>
+</form>
+<p id="live" class="box">tick 0</p>
+<div id="host"></div>
+<pre id="rec"></pre>
+</body>
+</html>

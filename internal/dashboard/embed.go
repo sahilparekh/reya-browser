@@ -88,6 +88,10 @@ func (h *Handler) asset(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusNotFound, "ROUTE_NOT_FOUND", "no such file", "")
 		return
 	}
+	if f == "rrweb-replay.js" {
+		h.replayScript(w, r)
+		return
+	}
 	h.serveAsset(w, r, "assets/"+f)
 }
 

@@ -22,7 +22,8 @@ import (
 
 const traceUsage = `Usage: reya-browser trace list [--json]
        reya-browser trace log SESSION [--last N] [--json]
-       reya-browser trace export SESSION [--out FILE] [--bodies] [--no-thumbs]
+       reya-browser trace export SESSION [--out FILE] [--bodies] [--no-thumbs] [--no-dom]
+       reya-browser trace dom SESSION [on|off] [--json]
 
 The action log: every command an agent sent to a session, with what it targeted, how it ended
 and the address before and after, masked like everything the agent sees.
@@ -33,7 +34,10 @@ export  write a trace archive (.zip): the action log, its screenshots, the netwo
         session's events. With the background service running it is asked, so a live session's
         network log and events are included (--bodies adds text response bodies); otherwise the
         archive is built from the files on disk, with the network log saved when the session
-        ended.
+        ended. A DOM recording is included as dom/<tab>.jsonl (rrweb events) unless --no-dom.
+dom     show, or turn on or off, the DOM recording of a running session (needs the background
+        service). record.visual = "dom" or "both" turns it on for every new session; agents
+        cannot turn it on or off. The dashboard's session page replays it.
 
 Recordings live under <data>/recordings and are deleted after record.retention_days.
 
@@ -49,7 +53,7 @@ func runTrace(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trace "+verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, traceUsage) }
-	jsonOut, last, out, bodies, noThumbs := new(bool), new(int), new(string), new(bool), new(bool)
+	jsonOut, last, out, bodies, noThumbs, noDOM := new(bool), new(int), new(string), new(bool), new(bool), new(bool)
 	switch verb {
 	case "list":
 		fs.BoolVar(jsonOut, "json", false, "print JSON")
@@ -60,6 +64,9 @@ func runTrace(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(out, "out", "", "file to write (default: <name>-<time>"+record.TraceExt+" here)")
 		fs.BoolVar(bodies, "bodies", false, "include text response bodies (a live session only)")
 		fs.BoolVar(noThumbs, "no-thumbs", false, "leave the screenshots out")
+		fs.BoolVar(noDOM, "no-dom", false, "leave the DOM recording out")
+	case "dom":
+		fs.BoolVar(jsonOut, "json", false, "print JSON")
 	default:
 		fmt.Fprintf(stderr, "reya-browser trace: unknown command %q\n", verb)
 		fmt.Fprint(stderr, traceUsage)
@@ -73,6 +80,9 @@ func runTrace(args []string, stdout, stderr io.Writer) int {
 	if verb == "list" {
 		want = 0
 	}
+	if verb == "dom" && len(pos) == 2 && (pos[1] == "on" || pos[1] == "off" || pos[1] == "status") {
+		want = 2
+	}
 	if len(pos) != want || *last < 0 {
 		fmt.Fprint(stderr, traceUsage)
 		return 2
@@ -81,6 +91,13 @@ func runTrace(args []string, stdout, stderr io.Writer) int {
 	loaded, dirs, code := loadForService(cmd, stderr)
 	if code != 0 {
 		return 1
+	}
+	if verb == "dom" {
+		set := ""
+		if len(pos) == 2 && pos[1] != "status" {
+			set = pos[1]
+		}
+		return traceDOM(loaded.Config, dirs, pos[0], set, *jsonOut, stdout, stderr)
 	}
 	// The files on disk were masked when they were written; reading them needs neither the
 	// vault nor the service.
@@ -96,7 +113,7 @@ func runTrace(args []string, stdout, stderr io.Writer) int {
 	case "log":
 		return traceLog(st, pos[0], *last, *jsonOut, stdout, stderr)
 	}
-	return traceExport(st, loaded.Config, dirs, pos[0], *out, *bodies, !*noThumbs, stdout, stderr)
+	return traceExport(st, loaded.Config, dirs, pos[0], *out, *bodies, !*noThumbs, !*noDOM, stdout, stderr)
 }
 
 func traceList(st *record.Store, jsonOut bool, stdout io.Writer) int {
@@ -166,7 +183,7 @@ func traceLog(st *record.Store, ref string, last int, jsonOut bool, stdout, stde
 	}
 }
 
-func traceExport(st *record.Store, cfg config.Config, dirs config.Dirs, ref, out string, bodies, thumbs bool, stdout, stderr io.Writer) int {
+func traceExport(st *record.Store, cfg config.Config, dirs config.Dirs, ref, out string, bodies, thumbs, dom bool, stdout, stderr io.Writer) int {
 	m, ok := st.Find(ref)
 	if !ok {
 		fmt.Fprintf(stderr, "reya-browser trace export: there is no recording of session %q\n", ref)
@@ -188,7 +205,7 @@ func traceExport(st *record.Store, cfg config.Config, dirs config.Dirs, ref, out
 
 	c := newController(cfg, dirs)
 	if c.running() {
-		n, err := exportFromService(ctx, c, m.Session, out, bodies, thumbs)
+		n, err := exportFromService(ctx, c, m.Session, out, bodies, thumbs, dom)
 		if err != nil {
 			fmt.Fprintf(stderr, "reya-browser trace export: %v\n", err)
 			return 1
@@ -200,13 +217,17 @@ func traceExport(st *record.Store, cfg config.Config, dirs config.Dirs, ref, out
 		fmt.Fprintln(stderr, "reya-browser trace export: --bodies needs the background service and a session that still runs; the saved network log is used as it is")
 	}
 	man, n, err := st.ExportFile(ctx, m.Session, out, record.ExportOptions{
-		NoThumbs: !thumbs, MaxBytes: int64(cfg.Record.ExportMaxMB) << 20, Version: version})
+		NoThumbs: !thumbs, NoDOM: !dom, MaxBytes: int64(cfg.Record.ExportMaxMB) << 20, Version: version})
 	if err != nil {
 		fmt.Fprintf(stderr, "reya-browser trace export: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "wrote %s (%s): %d actions, %d screenshots, %d requests\n", out, sizeText(n),
+	fmt.Fprintf(stdout, "wrote %s (%s): %d actions, %d screenshots, %d requests", out, sizeText(n),
 		man.Contents.Actions, man.Contents.Thumbs, man.Contents.Network)
+	if man.Contents.DOMTabs > 0 {
+		fmt.Fprintf(stdout, ", %d DOM events of %d tabs", man.Contents.DOMEvents, man.Contents.DOMTabs)
+	}
+	fmt.Fprintln(stdout)
 	for _, note := range man.Notes {
 		fmt.Fprintln(stdout, "note:", note)
 	}
@@ -215,12 +236,12 @@ func traceExport(st *record.Store, cfg config.Config, dirs config.Dirs, ref, out
 
 // exportFromService asks the running service for the trace and writes it to out, which must not
 // exist yet.
-func exportFromService(ctx context.Context, c *controller, id, out string, bodies, thumbs bool) (int64, error) {
+func exportFromService(ctx context.Context, c *controller, id, out string, bodies, thumbs, dom bool) (int64, error) {
 	tok, err := tokenFor(c.cfg.Server.OperatorToken, c.paths.OperatorTokenFile, "server.operator_token_file", false, false)
 	if err != nil {
 		return 0, err
 	}
-	q := url.Values{"bodies": {strconv.FormatBool(bodies)}, "thumbs": {strconv.FormatBool(thumbs)}}
+	q := url.Values{"bodies": {strconv.FormatBool(bodies)}, "thumbs": {strconv.FormatBool(thumbs)}, "dom": {strconv.FormatBool(dom)}}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/sessions/"+url.PathEscape(id)+"/export?"+q.Encode(), nil)
 	if err != nil {
 		return 0, err
@@ -280,4 +301,82 @@ func sizeText(n int64) string {
 		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// traceDOM shows a running session's DOM recording, or turns it on or off (set "on" or "off"),
+// through the background service.
+func traceDOM(cfg config.Config, dirs config.Dirs, ref, set string, jsonOut bool, stdout, stderr io.Writer) int {
+	c := newController(cfg, dirs)
+	if !c.running() {
+		fmt.Fprintln(stderr, "reya-browser trace dom: the background service is not running; DOM recording is turned on for a running session")
+		return 1
+	}
+	tok, err := tokenFor(c.cfg.Server.OperatorToken, c.paths.OperatorTokenFile, "server.operator_token_file", false, false)
+	if err != nil {
+		fmt.Fprintf(stderr, "reya-browser trace dom: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	method, body := http.MethodGet, io.Reader(nil)
+	if set != "" {
+		method, body = http.MethodPost, strings.NewReader(`{"dom":`+strconv.FormatBool(set == "on")+`}`)
+	}
+	hr, err := http.NewRequestWithContext(ctx, method, "http://localhost/v1/sessions/"+url.PathEscape(ref)+"/recording", body)
+	if err != nil {
+		fmt.Fprintf(stderr, "reya-browser trace dom: %v\n", err)
+		return 1
+	}
+	hr.Header.Set("Authorization", "Bearer "+tok)
+	if body != nil {
+		hr.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.hc.Do(hr)
+	if err != nil {
+		fmt.Fprintf(stderr, "reya-browser trace dom: the service did not answer: %v\n", err)
+		return 1
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	var env struct {
+		Data  *runtime.DOMRecording `json:"data"`
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Hint    string `json:"hint"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Data == nil {
+		if env.Error != nil {
+			msg := env.Error.Code + ": " + env.Error.Message
+			if env.Error.Hint != "" {
+				msg += " " + env.Error.Hint
+			}
+			fmt.Fprintf(stderr, "reya-browser trace dom: %s\n", msg)
+		} else {
+			fmt.Fprintf(stderr, "reya-browser trace dom: the service answered %s\n", res.Status)
+		}
+		return 1
+	}
+	d := env.Data
+	if jsonOut {
+		b, _ := json.MarshalIndent(d, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+		return 0
+	}
+	state := "off"
+	switch {
+	case d.Limited:
+		state = "off (reached record.dom_max_mb)"
+	case d.On && d.Suspended:
+		state = "on, suspended for a private pause"
+	case d.On:
+		state = "on"
+	}
+	fmt.Fprintf(stdout, "%s: DOM recording %s; %d events in %d batches, %s stored", d.Session, state, d.Events, d.Batches, sizeText(d.Bytes))
+	if d.Dropped > 0 {
+		fmt.Fprintf(stdout, ", %d dropped", d.Dropped)
+	}
+	fmt.Fprintln(stdout)
+	return 0
 }

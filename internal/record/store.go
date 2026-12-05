@@ -54,6 +54,10 @@ type Options struct {
 	MaxSessionBytes int64
 	// MaxFileBytes rotates actions.jsonl at this size; 0 means 64 MiB.
 	MaxFileBytes int64
+	// DOMRate and DOMBurst bound the DOM events one session stores: a token bucket of raw bytes
+	// refilled at DOMRate per second (0: 256 KiB) holding at most DOMBurst (0: 16 seconds' worth,
+	// at least 4 MiB). DOMMaxBytes caps a session's compressed DOM recording (0: 256 MiB).
+	DOMRate, DOMBurst, DOMMaxBytes int64
 	// ReadOnly opens an existing root without sweeping or creating anything (offline readers).
 	ReadOnly bool
 	// Logger receives diagnostics; never secret values.
@@ -109,6 +113,9 @@ type sessionLog struct {
 	limited bool
 	ended   bool
 	endedAt atomic.Int64 // unix nanoseconds; read under Store.mu or sessionLog.mu
+	// domResync is set by ResyncDOM, without mu; the next DOM append acts on it.
+	domResync atomic.Bool
+	dom       *domStream // the DOM recording, once a batch arrived (dom.go)
 }
 
 // lateWindow is how long after a session ended a command of it is still added to its log.
@@ -132,6 +139,8 @@ type Meta struct {
 	Bytes   int64      `json:"bytes"`
 	Limited bool       `json:"limited,omitempty"`
 	Network bool       `json:"network,omitempty"`
+	// DOM describes the session's DOM recording, when it has one.
+	DOM *DOMMeta `json:"dom,omitempty"`
 	// Live is set on recordings of sessions this process still runs; Dir is where it is.
 	Live bool   `json:"live,omitempty"`
 	Dir  string `json:"-"`
@@ -403,6 +412,7 @@ func (s *Store) Append(ref SessionRef, e *Entry) (id string, first bool, err err
 		l.meta.Bytes = l.bytes
 		_ = writeJSONFile(filepath.Join(l.dir, "meta.json"), l.meta)
 	}
+	s.markAction(l, e)
 	s.publish(ref.ID, e.Tab, EventActionDone, Summarize(e))
 	return e.ID, false, nil
 }
@@ -764,6 +774,7 @@ func (s *Store) End(id string) {
 	}
 	l.ended = true
 	_ = l.f.Close()
+	s.endDOM(l)
 	l.meta.Ended, l.meta.Bytes = &now, l.bytes
 	if _, err := os.Stat(filepath.Join(l.dir, "network.har")); err == nil {
 		l.meta.Network = true
@@ -867,6 +878,11 @@ func (l *sessionLog) snapshot() Meta {
 	defer l.mu.Unlock()
 	m := l.meta
 	m.Bytes, m.Entries, m.Limited, m.Live, m.Dir = l.bytes, l.seq, l.limited, true, l.dir
+	if d := l.dom; d != nil {
+		dm := cloneDOMMeta(d.meta)
+		dm.Bytes = d.bytes()
+		m.DOM = dm
+	}
 	return m
 }
 

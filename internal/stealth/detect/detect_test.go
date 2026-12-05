@@ -29,6 +29,11 @@ var testGeo = &stealth.Geo{Timezone: "Asia/Tokyo", Locale: "de-DE", City: "Tokyo
 
 func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 	t.Helper()
+	return startHarnessWith(t, headless, nil)
+}
+
+func startHarnessWith(t *testing.T, headless bool, mod func(*Options)) (*Harness, context.Context) {
+	t.Helper()
 	path := chrometest.Require(t)
 	browserslot.Acquire(t) // before the browser starts, so it closes before the slot is given back
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -37,7 +42,7 @@ func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 	if !headless {
 		vd = virtualDisplay(t, ctx)
 	}
-	h, err := Start(ctx, Options{
+	o := Options{
 		BrowserPath: path,
 		Headless:    headless,
 		Geo:         testGeo,
@@ -45,7 +50,11 @@ func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 		NoSandbox:   os.Getenv("REYA_TEST_CHROME_NO_SANDBOX") == "1",
 		SoftwareGL:  os.Getenv("CI") != "",
 		Display:     vd,
-	})
+	}
+	if mod != nil {
+		mod(&o)
+	}
+	h, err := Start(ctx, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,4 +343,34 @@ func TestHeaded(t *testing.T) {
 	if c, _ := rep.Check("environment.window-frame"); c.Status != Pass {
 		t.Errorf("a visible window has a frame: %+v", c)
 	}
+}
+
+// The whole suite with every page DOM-recorded, as a session with record.visual = "dom" records
+// them: every check holds as without recording, the recording checks pass, and the run's calls
+// stay within the policy.
+func TestHeadlessWithDOMRecording(t *testing.T) {
+	h, ctx := startHarnessWith(t, true, func(o *Options) { o.RecordDOM = true; o.WindowOpens = -1 })
+	rep, err := h.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReport(t, rep, "headless")
+	n := 0
+	for _, c := range rep.Checks {
+		if c.Group == "recording" {
+			n++
+			t.Logf("%s %s: %s %s", c.ID, c.Status, c.Evidence, c.Note)
+			if c.Status != Pass {
+				t.Errorf("%s: %s (%s)", c.ID, c.Note, c.Evidence)
+			}
+		}
+	}
+	if n != 6 {
+		t.Errorf("%d recording checks", n)
+	}
+	a := rep.Audit
+	if len(a.BannedSent) > 0 || len(a.Denied) > 0 || a.MainWorld > 0 || a.Truncated {
+		t.Errorf("run audit %+v", a)
+	}
+	t.Logf("pass %d, fail %d, known %d, n/a %d; %d calls", rep.Summary.Pass, rep.Summary.Fail, rep.Summary.Known, rep.Summary.NA, a.Calls)
 }

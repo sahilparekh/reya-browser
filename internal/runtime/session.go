@@ -81,6 +81,9 @@ type Session struct {
 	// pace spaces out the session's requests per site and remembers each tab's last
 	// main-frame document answer (see pace.go).
 	pace *pacing
+
+	// dom is the session's DOM recording (see domrec.go).
+	dom domSession
 }
 
 func newSession(svc *Service, ss *session.Session, headless bool) *Session {
@@ -204,6 +207,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	tr := tabs.New(inst.Browser.Conn(), inst.Targets, to)
 	b := &Browser{rt: rt, inst: inst, Tabs: tr, pages: map[string]*pageEntry{}}
 	inst.Targets.AddHook(observeHook(rt, inst.Targets, tr))
+	rt.setupDOM(inst, b)
 	// The persona reaches every page, frame and worker before it runs a script.
 	rt.x.mu.Lock()
 	id := rt.x.identity
@@ -271,6 +275,7 @@ func (rt *Session) close() {
 	if b != nil {
 		b.close()
 	}
+	rt.closeDOM()
 	rt.Router.Close()
 	rt.Console.Close()
 	rt.Recorder.Close()
@@ -407,6 +412,7 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		Network:       b.rt.Recorder,
 		TextTransform: b.rt.transform(tab),
 		SecretArmed:   b.rt.armed(tab),
+		SecretField:   b.rt.markSecretField,
 		Mask:          b.rt.svc.Mask,
 		Tab:           tab,
 		Activation:    activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),

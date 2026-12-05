@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Ticker</title><link rel="icon" href="data:,"></head>
+<body>
+<h1>Ticker</h1>
+<!-- The count changes ten times a second, so a recording that kept running would show it. -->
+<p>tick <span id="n">0</span></p>
+<script>
+(function () {
+  var n = 0, el = document.getElementById('n');
+  setInterval(function () { n++; el.textContent = String(n); }, 100);
+})();
+</script>
+</body>
+</html>

@@ -47,39 +47,22 @@ func newTokens(agent, operator string) (tokens, error) {
 	return tokens{agent: sha256.Sum256([]byte(agent)), operator: sha256.Sum256([]byte(operator))}, nil
 }
 
-// classify returns the class of the request's bearer token. Only the Authorization header is
-// read: no cookies, no query parameters.
-func (t tokens) classify(r *http.Request) class {
-	v := r.Header.Values("Authorization")
-	if len(v) != 1 {
-		return classNone
-	}
-	scheme, tok, ok := strings.Cut(strings.TrimSpace(v[0]), " ")
-	tok = strings.TrimSpace(tok)
-	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
-		return classNone
-	}
-	d := sha256.Sum256([]byte(tok))
-	a := subtle.ConstantTimeCompare(d[:], t.agent[:])
-	o := subtle.ConstantTimeCompare(d[:], t.operator[:])
-	switch {
-	case a == 1:
-		return classAgent
-	case o == 1:
-		return classOperator
-	}
-	return classNone
-}
-
-// authorize checks the request's token against the class a route takes. It writes the refusal
-// and returns false when the token does not fit.
+// authorize signs the request in (see auth.go) and checks its credential against the class a
+// route takes. It writes the refusal and returns false when the credential does not fit. Who
+// signed in is kept on the request for the handler (principalOf).
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, want class) (class, bool) {
-	got := s.tokens.classify(r)
+	p, refused := s.authenticate(r)
+	if st := stateOf(r); st != nil {
+		st.mu.Lock()
+		st.p, st.ok = p, refused == nil
+		st.mu.Unlock()
+	}
+	if refused != nil {
+		s.write(w, r, refused)
+		return classNone, false
+	}
+	got := p.class()
 	switch {
-	case got == classNone:
-		s.write(w, r, fail(tools.CodeUnauthorized, "a valid bearer token is required",
-			"Send Authorization: Bearer <token>, with the token from the service's token file."))
-		return got, false
 	case want == classAny || got == want:
 		return got, true
 	case want == classOperator:

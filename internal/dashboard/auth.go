@@ -172,10 +172,15 @@ func (a *auth) signOutAll() int {
 	return n
 }
 
-// sameOrigin reports whether the request's Origin is the dashboard's own (http://Host).
+// sameOrigin reports whether the request's Origin is the dashboard's own (http://Host, or
+// https://Host when it was reached over HTTPS).
 func sameOrigin(r *http.Request) bool {
 	o := r.Header.Values("Origin")
-	return len(o) == 1 && strings.EqualFold(o[0], "http://"+r.Host)
+	scheme := "http://"
+	if isSecure(r) {
+		scheme = "https://"
+	}
+	return len(o) == 1 && strings.EqualFold(o[0], scheme+r.Host)
 }
 
 // fetchSite returns the Sec-Fetch-Site header ("" when absent: not a browser, or an old one).

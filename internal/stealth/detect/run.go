@@ -70,8 +70,15 @@ func (h *Harness) run(ctx context.Context, o probeOptions) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	var rec []Check
+	if h.dom != nil && o.input {
+		if rec, err = h.recordingChecks(ctx); err != nil {
+			return nil, err
+		}
+	}
 	end := markOf(h.audit)
 	rep := h.evaluate(obs)
+	rep.Checks = append(rep.Checks, rec...)
 	rep.Audit = summarizeAudit(h.audit, start, end)
 	rep.Checks = append(rep.Checks, auditChecks(rep.Audit)...)
 	rep.finish()

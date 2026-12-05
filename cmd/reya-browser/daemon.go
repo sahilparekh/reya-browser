@@ -378,7 +378,7 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 		return fail(daemonExitFailed, "API tokens: %v", err)
 	}
 
-	ro := runtime.Options{Config: s.Config, Dirs: s.Dirs, Version: version, Logger: s.Log, SweepOrphans: true}
+	ro := runtime.Options{Config: s.Config, Dirs: s.Dirs, Version: version, Logger: s.Log, SweepOrphans: true, WarmPool: true}
 	if s.Runtime != nil {
 		s.Runtime(&ro)
 	}
@@ -400,11 +400,16 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 	})
 	defer tools.SetInternalErrorHook(nil)
 
+	remote, err := remoteSetup(s.Config, s.Dirs, s.Log)
+	if err != nil {
+		return fail(daemonExitFailed, "%v", err)
+	}
 	stopAsked := make(chan struct{})
 	var once sync.Once
 	srv, err := httpapi.ForAgent(agent.New(svc), httpapi.Options{
 		AgentToken: agentTok, OperatorToken: operatorTok, Version: version, Logger: s.Log,
 		OnShutdown: func() { once.Do(func() { close(stopAsked) }) },
+		Keys:       remote.keys,
 	})
 	if err != nil {
 		return fail(daemonExitFailed, "%v", err)
@@ -431,6 +436,10 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 	}
 	switch tl, err := listen(addr); {
 	case err == nil:
+		if tl, err = remote.wrap(tl, s.Config.Server); err != nil {
+			_ = ul.Close()
+			return fail(daemonExitFailed, "%v", err)
+		}
 		listeners = append(listeners, tl)
 		st.HTTP = tl.Addr().String()
 	case errors.Is(err, syscall.EADDRINUSE):

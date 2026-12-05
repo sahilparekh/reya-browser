@@ -156,7 +156,7 @@ func (a *Agent) recBefore(ctx context.Context, c *tools.Call, rc *recCall, b *ru
 	if cfg.Locators && targetTools[rc.tool] {
 		ctx = page.WithTargetSink(ctx, a.callSink(rc))
 	}
-	if cfg.Thumbs == "both" && a.wantsThumb(c) {
+	if cfg.ThumbsMode() == "both" && a.wantsThumb(c) {
 		img, note := a.thumb(ctx, b, tab)
 		rc.mu.Lock()
 		rc.before = img
@@ -181,7 +181,7 @@ func (a *Agent) recAfter(ctx context.Context, c *tools.Call, rc *recCall, b *run
 	rc.mu.Lock()
 	rc.tab, rc.urlAfter = tab, tabURL(b, tab)
 	rc.mu.Unlock()
-	if t := a.svc.RecordConfig().Thumbs; (t == "after" || t == "both") && a.wantsThumb(c) && ctx.Err() == nil {
+	if t := a.svc.RecordConfig().ThumbsMode(); (t == "after" || t == "both") && a.wantsThumb(c) && ctx.Err() == nil {
 		img, note := a.thumb(ctx, b, tab)
 		rc.mu.Lock()
 		rc.after = img
@@ -583,7 +583,10 @@ func (a *Agent) exportTrace(ctx context.Context, b *runtime.Browser, st *record.
 	}
 	name := fmt.Sprintf("%s-%s%s", record.SafeName(a.svc.Mask(b.Session().Name())), time.Now().UTC().Format("20060102T150405Z"), record.TraceExt)
 	path := filepath.Join(dir, name)
-	man, n, err := st.ExportFile(ctx, id, path, a.svc.TraceOptions(id, true))
+	o := a.svc.TraceOptions(id, true)
+	// The DOM recording is the operator's: an agent's trace leaves it out.
+	o.NoDOM = true
+	man, n, err := st.ExportFile(ctx, id, path, o)
 	if err != nil {
 		return nil, err
 	}

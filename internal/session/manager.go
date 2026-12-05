@@ -124,6 +124,9 @@ type Options struct {
 	// MaxPause bounds a pause (0: none). The reaper lifts an agent's own pause that outlived
 	// it; any other pause stays but stops keeping the session from the idle policy.
 	MaxPause time.Duration
+	// Pool is the warm pool of started browsers (off when Pool.Size is 0); see pool.go. It
+	// starts with StartPool.
+	Pool PoolOptions
 
 	// Now is the clock (tests). Nil means time.Now.
 	Now func() time.Time
@@ -144,6 +147,10 @@ type Manager struct {
 	byID     map[string]*Session
 	byName   map[string]*Session
 	stopping bool
+	// poolIDs are the session ids reserved by the warm pool's browsers.
+	poolIDs map[string]bool
+	// pool is the warm pool; nil when it is off.
+	pool *pool
 
 	// nmu guards the per-owner maps. It is a leaf lock: nothing else is taken while it is held.
 	nmu      sync.Mutex
@@ -192,11 +199,20 @@ func New(o Options) (*Manager, error) {
 	if err := o.Defaults.validate(); err != nil {
 		return nil, err
 	}
+	if o.Pool.Size < 0 {
+		return nil, errors.New("session: the pool size must not be negative")
+	}
+	if o.Pool.Size > 0 && o.Prepare != nil && o.Pool.Prepare == nil {
+		return nil, errors.New("session: a pool needs its own preparation when launches are prepared")
+	}
 	m := &Manager{
 		o: o, log: o.Logger, now: o.Now, pidAlive: o.PIDAlive,
-		byID: map[string]*Session{}, byName: map[string]*Session{},
+		byID: map[string]*Session{}, byName: map[string]*Session{}, poolIDs: map[string]bool{},
 		lastUsed: map[string]string{}, pending: map[string][]Notice{},
 		stopReaper: make(chan struct{}),
+	}
+	if o.Pool.Size > 0 {
+		m.pool = newPool(o.Pool)
 	}
 	if m.log == nil {
 		m.log = slog.New(slog.DiscardHandler)
@@ -378,6 +394,9 @@ func (m *Manager) Resolve(ctx context.Context, c Caller, ref string) (*Session, 
 	if ref != "" {
 		for attempt := 0; attempt < 3; attempt++ {
 			if s := m.lookup(ref); s != nil {
+				if !s.visibleTo(c) {
+					return nil, notices, notFoundErr(ref)
+				}
 				if err := s.waitReady(ctx); err != nil {
 					return nil, notices, err
 				}
@@ -434,7 +453,7 @@ func (m *Manager) pickUnnamed(c Caller) (*Session, string, string) {
 	defer m.mu.Unlock()
 	if s := m.byID[last]; s != nil {
 		s.mu.Lock()
-		ok := s.usableLocked(c, now) &&
+		ok := s.visibleTo(c) && s.usableLocked(c, now) &&
 			(s.profile == "" || s.createdBy == c.Owner || (s.lease != nil && s.lease.Owner == c.Owner))
 		s.mu.Unlock()
 		if ok {
@@ -449,9 +468,9 @@ func (m *Manager) pickUnnamed(c Caller) (*Session, string, string) {
 			return nil, name, holder
 		}
 		s.mu.Lock()
-		ok := s.usableLocked(c, now) && s.state != StateCrashed &&
+		ok := s.visibleTo(c) && s.usableLocked(c, now) && s.state != StateCrashed &&
 			(s.profile == "" || s.createdBy == c.Owner)
-		if i == 1 && s.lease != nil {
+		if i == 1 && s.lease != nil && s.visibleTo(c) {
 			holder = s.lease.Owner
 		}
 		s.mu.Unlock()
@@ -490,7 +509,7 @@ func (m *Manager) find(c Caller, ref string) (*Session, error) {
 		}
 	}
 	s := m.lookup(ref)
-	if s == nil {
+	if s == nil || !s.visibleTo(c) {
 		return nil, notFoundErr(ref)
 	}
 	return s, nil
@@ -533,7 +552,7 @@ func (m *Manager) CanRead(c Caller, ref string) (Info, error) {
 		return Info{}, notFoundErr(ref)
 	}
 	s := m.lookup(ref)
-	if s == nil {
+	if s == nil || !s.visibleTo(c) {
 		return Info{}, notFoundErr(ref)
 	}
 	now := m.now()
@@ -578,6 +597,9 @@ func (m *Manager) List(c Caller) ListResult {
 	})
 	res := ListResult{Sessions: make([]Info, 0, len(all)), Limit: m.o.Max}
 	for _, s := range all {
+		if !s.visibleTo(c) {
+			continue
+		}
 		i := s.InfoFor(c)
 		if i.State == StateReady || i.State == StateStarting {
 			res.Running++
@@ -639,7 +661,7 @@ func (m *Manager) Create(ctx context.Context, c Caller, cfg Config) (*Session, [
 	lctx, cancelLaunch := context.WithCancel(ctx)
 	defer cancelLaunch()
 	s := &Session{
-		m: m, cfg: cfg, createdBy: c.Owner, created: now,
+		m: m, cfg: cfg, createdBy: c.Owner, tenant: c.Tenant, created: now,
 		cmd: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}),
 		freed: make(chan struct{}), cancelLaunch: cancelLaunch,
 		state: StateStarting, lastUsed: now, holds: map[string]int{},
@@ -654,8 +676,13 @@ func (m *Manager) Create(ctx context.Context, c Caller, cfg Config) (*Session, [
 		s.profile = pname
 	}
 
+	m.takeWarm(lctx, s)
 	victim, err := m.claim(s, c, now)
 	if err != nil {
+		if s.warm != nil {
+			m.giveBack(s.warm) // untouched: it still serves the next create
+			s.warm = nil
+		}
 		return nil, notices, err
 	}
 	ok := false
@@ -703,7 +730,11 @@ func (m *Manager) Create(ctx context.Context, c Caller, cfg Config) (*Session, [
 	s.mu.Unlock()
 	close(s.ready)
 	m.setLastUsed(c.Owner, s.id)
-	m.publish(s.id, EventCreated, map[string]any{"name": s.name, "profile": s.profile, "ephemeral": s.profile == "", "owner": c.Owner})
+	created := map[string]any{"name": s.name, "profile": s.profile, "ephemeral": s.profile == "", "owner": c.Owner}
+	if s.warmed {
+		created["warm"] = true // its browser came from the warm pool
+	}
+	m.publish(s.id, EventCreated, created)
 	m.publish(s.id, EventLeaseAcquire, map[string]any{"name": s.name, "owner": c.Owner})
 	m.publish(s.id, EventReady, map[string]any{"name": s.name, "pid": sup.Info().PID})
 	m.bg.Add(1)
@@ -764,10 +795,17 @@ func (m *Manager) claim(s *Session, c Caller, now time.Time) (victim *Session, e
 	if m.stopping {
 		return nil, action.New(CodeShuttingDown, "the service is stopping", "Retry after it has restarted.")
 	}
-	for {
-		s.id = newID()
-		if m.byID[s.id] == nil && m.byName[s.id] == nil {
-			break
+	if err := m.checkLimitsLocked(s, c); err != nil {
+		return nil, err
+	}
+	if w := s.warm; w != nil {
+		s.id = w.id // reserved by the pool for its browser
+	} else {
+		for {
+			s.id = newID()
+			if m.byID[s.id] == nil && m.byName[s.id] == nil && !m.poolIDs[s.id] {
+				break
+			}
 		}
 	}
 	s.name = s.cfg.Name
@@ -787,6 +825,10 @@ func (m *Manager) claim(s *Session, c Caller, now time.Time) (victim *Session, e
 				owner = o.lease.Owner
 			}
 			o.mu.Unlock()
+			if busy && !o.visibleTo(c) {
+				return nil, action.New(profile.CodeInUse, fmt.Sprintf("profile %q is in use", s.profile),
+					"Create a session with another profile, or ask the operator.")
+			}
 			if busy {
 				by := fmt.Sprintf("session %q", o.name)
 				if owner != "" {
@@ -805,29 +847,37 @@ func (m *Manager) claim(s *Session, c Caller, now time.Time) (victim *Session, e
 		}
 		o.mu.Unlock()
 	}
-	if running >= m.o.Max {
-		victim = m.evictableLocked(now)
+	if err := m.checkSharesLocked(c); err != nil {
+		// An API key at its share makes room among its own idle sessions only.
+		if victim = m.evictableLocked(now, c); victim == nil {
+			return nil, err
+		}
+	} else if running >= m.o.Max {
+		victim = m.evictableLocked(now, c)
 		if victim == nil {
-			return nil, m.limitErrLocked(now)
+			return nil, m.limitErrLocked(c, now)
 		}
 	}
 	s.setLeaseLocked(newLease(c, s.leaseTTL(), now))
 	m.byID[s.id] = s
 	m.byName[nameKey(s.name)] = s
+	delete(m.poolIDs, s.id) // a pooled browser's id is the session's now
 	if m.o.OnRegister != nil {
 		m.o.OnRegister(s.id, s.name)
 	}
 	return victim, nil
 }
 
-// evictableLocked picks the least recently used session that may be evicted and marks it
-// closing. m.mu is held.
-func (m *Manager) evictableLocked(now time.Time) *Session {
+// evictableLocked picks the least recently used session that may be evicted for c and marks it
+// closing. A caller evicts only sessions of its own tenant: an API key its own, this machine's
+// callers those of no key; an operator any. m.mu is held.
+func (m *Manager) evictableLocked(now time.Time, c Caller) *Session {
 	var best *Session
 	var bestUsed time.Time
 	for _, o := range m.byID {
 		o.mu.Lock()
-		ok := o.state == StateReady && o.busy == 0 && len(o.holds) == 0 && now.Sub(o.lastUsed) >= m.o.EvictAfter
+		ok := o.state == StateReady && o.busy == 0 && len(o.holds) == 0 && now.Sub(o.lastUsed) >= m.o.EvictAfter &&
+			(c.Human || o.tenant == c.Tenant)
 		if ok && o.lease != nil {
 			alive, _ := liveness(o.lease, now, false, m.pidAlive)
 			ok = !alive
@@ -847,11 +897,11 @@ func (m *Manager) evictableLocked(now time.Time) *Session {
 }
 
 // limitErrLocked builds SESSION_LIMIT naming every holder. m.mu is held.
-func (m *Manager) limitErrLocked(now time.Time) error {
+func (m *Manager) limitErrLocked(c Caller, now time.Time) error {
 	var holders []string
 	for _, o := range m.byID {
 		o.mu.Lock()
-		if o.state == StateStarting || o.state == StateReady {
+		if (o.state == StateStarting || o.state == StateReady) && o.visibleTo(c) {
 			h := o.name
 			switch {
 			case o.lease != nil:
@@ -866,8 +916,11 @@ func (m *Manager) limitErrLocked(now time.Time) error {
 		o.mu.Unlock()
 	}
 	slices.Sort(holders)
-	return action.New(CodeLimit,
-		fmt.Sprintf("%d sessions are running, the limit: %s", m.o.Max, strings.Join(holders, "; ")),
+	msg := fmt.Sprintf("%d sessions are running, the limit", m.o.Max)
+	if len(holders) > 0 {
+		msg += ": " + strings.Join(holders, "; ")
+	}
+	return action.New(CodeLimit, msg,
 		`Close one of yours with session(action="close", session=…), or reuse one you hold.`)
 }
 
@@ -924,6 +977,15 @@ func (m *Manager) bindProfile(ctx context.Context, s *Session, cfg Config) (*pro
 
 // abandon removes a session whose creation failed.
 func (m *Manager) abandon(s *Session) {
+	s.mu.Lock()
+	w := s.warm
+	s.warm = nil
+	s.mu.Unlock()
+	if w != nil {
+		// Taken from the pool but never launched: ended, as the session's id goes too.
+		m.endWarm(w, true)
+		m.returned()
+	}
 	s.runCleanup()
 	s.mu.Lock()
 	b, eph := s.binding, s.ephemeral
@@ -1335,6 +1397,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	m.stopOnce.Do(func() { close(m.stopReaper) })
+	m.stopPool()
 	var wg sync.WaitGroup
 	for _, s := range all {
 		wg.Add(1)

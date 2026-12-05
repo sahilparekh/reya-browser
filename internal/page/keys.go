@@ -153,6 +153,9 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 					p.secrets[h.key] = true
 					p.mu.Unlock()
 					p.markSecretDoc(ctx, h.sess, h.key)
+					if err := p.noteSecretField(ctx, h); err != nil {
+						return err
+					}
 				}
 			}
 			if secret && p.o.SecretArmed != nil {

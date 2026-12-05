@@ -310,8 +310,9 @@
     const log = el('div', { class: 'events' });
     const acts = el('div', { class: 'events' });
     const live = new LiveView(id);
+    const replay = replayPanel(id);
     main.replaceChildren(head, banner, el('div', { class: 'grid' },
-      el('div', {}, live.root),
+      el('div', {}, live.root, replay.root),
       el('div', {}, el('h2', { text: 'Secret requests' }), reqs, el('h2', { text: 'Actions' }), acts, el('h2', { text: 'Events' }), log)));
     cleanup.push(() => live.close());
     let reqKey = '';
@@ -372,6 +373,101 @@
     });
   }
 
+  // ---- DOM recording replay ----
+  // The recording is shown by /ui/player in a sandboxed frame whose policy allows no connection
+  // and no request; it rebuilds the pages in an inner frame where nothing runs. The events are
+  // handed over with postMessage. Nothing of a recording is ever put in this document.
+  const maxReplayBytes = 64 << 20;
+  function replayPanel(id) {
+    const base = '/sessions/' + encodeURIComponent(id);
+    const state = el('span', { class: 'muted small' });
+    const tabs = el('select');
+    const toggle = el('button', { type: 'button' });
+    const load = el('button', { type: 'button', class: 'primary' }, 'Load replay');
+    const marks = el('div', { class: 'events small' });
+    const frame = el('iframe', { class: 'player', src: '/ui/player', sandbox: 'allow-scripts allow-same-origin', referrerpolicy: 'no-referrer', title: 'Replay of the DOM recording' });
+    let on = false;
+    let ready = false;
+    let pending = null;
+    const post = (m) => { if (ready) frame.contentWindow.postMessage(m, location.origin); else pending = m; };
+    const onMessage = (e) => {
+      if (e.source !== frame.contentWindow || e.origin !== location.origin || !e.data || e.data.type !== 'ready') return;
+      ready = true;
+      if (pending) { frame.contentWindow.postMessage(pending, location.origin); pending = null; }
+    };
+    window.addEventListener('message', onMessage);
+    cleanup.push(() => window.removeEventListener('message', onMessage));
+    const refresh = async () => {
+      let d;
+      try { d = await api('GET', base + '/recording'); } catch (e) { state.textContent = errText(e); return; }
+      on = !!d.on;
+      const what = d.limited ? 'stopped at its size limit' : d.suspended ? 'on, suspended for a private pause' : on ? 'on' : 'off';
+      state.textContent = 'DOM recording ' + what + (d.events ? ' · ' + d.events + ' events' : '') + (d.dropped ? ' · ' + d.dropped + ' dropped' : '');
+      toggle.textContent = on ? 'Stop recording' : 'Record DOM';
+      toggle.disabled = !!d.limited;
+      const want = tabs.value;
+      const list = d.tabs || [];
+      if (list.join(',') !== Array.from(tabs.options).map(o => o.value).join(',')) {
+        tabs.replaceChildren(...list.map(t => el('option', { value: t, text: t })));
+        if (list.includes(want)) tabs.value = want;
+      }
+      load.disabled = !list.length;
+    };
+    toggle.addEventListener('click', async () => {
+      try { await api('POST', base + '/recording', { dom: !on }); } catch (e) { toast(errText(e), true); return; }
+      toast(on ? 'DOM recording stopped.' : 'DOM recording started.');
+      refresh();
+    });
+    load.addEventListener('click', async () => {
+      const tab = tabs.value;
+      if (!tab) return;
+      load.disabled = true;
+      const events = [];
+      const rows = [];
+      let after = 0;
+      let bytes = 0;
+      try {
+        for (let i = 0; i < 1000; i++) {
+          const d = await api('GET', base + '/dom?tab=' + encodeURIComponent(tab) + (after ? '&after=' + after : ''));
+          for (const b of d.batches || []) {
+            bytes += JSON.stringify(b).length;
+            for (const ev of b.events || []) {
+              events.push(ev);
+              if (ev.type === 5 && ev.data && typeof ev.data.tag === 'string') rows.push(ev);
+            }
+          }
+          if (!d.more || !d.next || d.next <= after || bytes > maxReplayBytes) break;
+          after = d.next;
+        }
+      } catch (e) {
+        toast(errText(e), true);
+        load.disabled = false;
+        return;
+      }
+      events.sort((a, b) => a.timestamp - b.timestamp);
+      post({ type: 'load', events });
+      marks.replaceChildren(...rows.map(ev => {
+        const p = ev.data.payload || {};
+        const t = new Date(ev.timestamp).toLocaleTimeString();
+        const label = {
+          'reya.action': () => (p.tool || 'action') + (p.action ? ' ' + p.action : '') + (p.target ? ' ' + p.target : '') + (p.ok === false ? ' (failed)' : ''),
+          'reya.gap': () => p.state === 'end' ? 'private pause ended' : 'private pause: nothing recorded',
+          'reya.dropped': () => 'events dropped (' + (p.reason || '') + ')',
+          'reya.limit': () => 'recording stopped at its size limit',
+          'reya.withheld': () => 'a batch was withheld',
+        }[ev.data.tag];
+        return el('div', {}, el('button', { type: 'button', class: 'link', onclick: () => post({ type: 'seek', ts: ev.timestamp }) }, t), ' ', label ? label() : ev.data.tag);
+      }));
+      if (bytes > maxReplayBytes) toast('Only the start of a long recording was loaded.', true);
+      load.disabled = false;
+    });
+    every(5000, refresh);
+    const root = el('div', {}, el('h2', { text: 'Replay' }),
+      el('div', { class: 'row' }, tabs, load, el('span', { class: 'spacer' }), toggle),
+      el('div', { class: 'row small' }, state), frame, marks);
+    return { root };
+  }
+
   function mods(e) { return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0); }
   const buttonNames = ['left', 'middle', 'right', 'back', 'forward'];
   const maxPaste = 1 << 20; // the service's limit on one paste, in UTF-8 bytes
@@ -411,7 +507,7 @@
     connect() {
       if (this.closed) return;
       const q = this.tab ? '?tab=' + encodeURIComponent(this.tab) : '';
-      const ws = new WebSocket('ws://' + location.host + '/ui/ws/sessions/' + encodeURIComponent(this.id) + '/live' + q);
+      const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ui/ws/sessions/' + encodeURIComponent(this.id) + '/live' + q);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       ws.onmessage = ev => {

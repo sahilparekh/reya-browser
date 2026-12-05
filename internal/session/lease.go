@@ -56,6 +56,12 @@ type Caller struct {
 	// Human marks an operator (CLI --force, the dashboard): it may release or close sessions
 	// leased to a live owner.
 	Human bool
+	// Tenant, when set, is the API key the caller signed in with: it finds, lists and uses
+	// only sessions made under the same tenant (see tenant.go). Callers on this machine have
+	// none; a Human caller sees every session.
+	Tenant string
+	// Limits, when set, bound what the caller may open.
+	Limits *Limits
 }
 
 func (c Caller) validate() error {

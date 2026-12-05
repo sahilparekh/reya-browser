@@ -32,7 +32,10 @@ type routeHandler struct {
 
 func (s *Server) routes() {
 	m := http.NewServeMux()
-	add := func(pattern string, rt route) { m.HandleFunc(pattern, s.dispatchMethod(rt)) }
+	add := func(pattern string, rt route) {
+		s.table = append(s.table, routeEntry{pattern: pattern, route: rt})
+		m.HandleFunc(pattern, s.dispatchMethod(rt))
+	}
 
 	// HEAD answers like GET without a body (the server drops it), for probes that only look at
 	// the status.
@@ -69,6 +72,7 @@ func (s *Server) routes() {
 	s.recordingRoutes(add)
 	s.replayRoutes(add)
 	s.dashboardRoutes(add)
+	s.authRoutes(add)
 	add("/v1/admin/shutdown", route{http.MethodPost: {classOperator, s.shutdown}})
 	add("/v1/{tool}", route{http.MethodPost: {classAgent, s.withClient(s.callTool)}})
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +117,12 @@ func (s *Server) dispatchMethod(rt route) http.HandlerFunc {
 
 // health identifies the service and says where it listens and how busy it is. It needs a token
 // like every route, so it can say more than "is this ours".
-func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if principalOf(r).kind == credKey {
+		// An API key's holder is told who answers, not how the service runs.
+		s.writeJSON(w, map[string]any{"service": "reya-browser", "version": s.o.Version, "api": API})
+		return
+	}
 	s.mu.Lock()
 	listeners := make([]map[string]string, 0, len(s.addrs))
 	for _, a := range s.addrs {
@@ -125,6 +134,11 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	if s.o.Sessions != nil {
 		out["sessions"] = len(s.o.Sessions.List(operatorCaller).Sessions)
 	}
+	if s.o.Keys != nil {
+		if err := s.o.Keys.Err(); err != nil {
+			out["api_keys_error"] = err.Error()
+		}
+	}
 	s.writeJSON(w, out)
 }
 
@@ -133,7 +147,7 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
-	s.writeData(w, r, map[string]any{"tools": s.disp.Tools()})
+	s.writeData(w, r, map[string]any{"tools": s.dispatcher(principalOf(r)).Tools()})
 }
 
 func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
@@ -164,9 +178,9 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := s.clients.create(p.Name)
+	c, why := s.clients.create(p.Name, principalOf(r))
 	if c == nil {
-		s.write(w, r, fail(CodeBusy, "too many clients are connected", "End clients that are done with DELETE /v1/clients/{id}."))
+		s.write(w, r, fail(CodeBusy, why, "End clients that are done with DELETE /v1/clients/{id}."))
 		return
 	}
 	s.log.Debug("api client started", "owner", c.caller.Owner)
@@ -175,7 +189,7 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pingClient(w http.ResponseWriter, r *http.Request) {
-	c := s.clients.acquire(r.PathValue("id"))
+	c := s.clients.acquireFor(r.PathValue("id"), principalOf(r))
 	if c == nil {
 		s.write(w, r, fail(CodeClientUnknown, "this client id is unknown or has expired", "POST /v1/clients again."))
 		return
@@ -185,7 +199,7 @@ func (s *Server) pingClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteClient(w http.ResponseWriter, r *http.Request) {
-	if !s.clients.end(r.PathValue("id")) {
+	if !s.clients.endFor(r.PathValue("id"), principalOf(r)) {
 		s.write(w, r, fail(CodeClientUnknown, "this client id is unknown or has expired", ""))
 		return
 	}
@@ -220,6 +234,8 @@ func (s *Server) invoke(w http.ResponseWriter, r *http.Request, c *apiClient, to
 	defer cancel()
 	defer context.AfterFunc(s.base, cancel)()
 	defer context.AfterFunc(c.ctx, cancel)()
+	p := principalOf(r)
+	defer s.keyCalls(p, cancel)()
 	limited := ctx
 	if s.o.MaxCallDuration > 0 {
 		var stop context.CancelFunc
@@ -227,7 +243,7 @@ func (s *Server) invoke(w http.ResponseWriter, r *http.Request, c *apiClient, to
 		defer stop()
 	}
 	// The MCP server's dispatcher, so a call runs exactly as it would there.
-	res := s.disp.Dispatch(limited, c.caller, tool, args, nil)
+	res := s.dispatcher(p).Dispatch(limited, c.callerFor(p), tool, args, nil)
 	if errors.Is(limited.Err(), context.DeadlineExceeded) && ctx.Err() == nil && res.Error != nil &&
 		res.Error.Code != tools.CodeTimeout {
 		res.Error = action.New(tools.CodeTimeout, fmt.Sprintf("the call ran longer than the API's limit of %s", s.o.MaxCallDuration),
@@ -319,7 +335,7 @@ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, fail(tools.CodeInvalidParams, "force must be true or false", ""))
 		return
 	}
-	if s.tokens.classify(r) == classAgent {
+	if principalOf(r).class() == classAgent {
 		if force {
 			s.write(w, r, fail(CodeOperatorOnly, "only an operator may force a session closed",
 				"Close your own sessions without force, or ask the user."))

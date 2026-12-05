@@ -308,6 +308,7 @@ func (s *Service) registerMetrics() {
 			goruntime.ReadMemStats(&ms)
 			emit(float64(ms.HeapInuse))
 		})
+	s.registerPoolMetrics()
 }
 
 // WriteMetrics writes the service's metrics in the Prometheus text format.

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Account</title>
+<style>main{font:16px sans-serif}.note{color:#555}</style>
+</head>
+<body>
+<main id="main">
+<h1>Account settings</h1>
+<p class="note">Fill in the form and press Save.</p>
+<form id="f" onsubmit="return false">
+  <label>Email <input id="email" name="email" type="email"></label>
+  <label>Token <input id="token" name="token" type="text"></label>
+  <label>Password <input id="pw" name="pw" type="password"></label>
+  <label>Notes <textarea id="notes" name="notes"></textarea></label>
+  <button id="save" type="button">Save</button>
+</form>
+<!-- The page copies what is typed in the token field into its text, an attribute and a base64
+     string, as some pages do: the recording must not keep the value in any of those spellings. -->
+<p id="echo" data-echo="">nothing yet</p>
+<p id="b64"></p>
+<ul id="items"></ul>
+<iframe id="inner" src="/record/inner.html" title="inner"></iframe>
+</main>
+<script>
+(function () {
+  var token = document.getElementById('token');
+  function echo() {
+    var v = token.value;
+    var e = document.getElementById('echo');
+    e.textContent = 'You typed ' + v;
+    e.setAttribute('data-echo', v);
+    try { document.getElementById('b64').textContent = 'b64:' + btoa(v); } catch (_) {}
+  }
+  token.addEventListener('input', echo);
+  token.addEventListener('change', echo);
+  var n = 0;
+  document.getElementById('save').addEventListener('click', function () {
+    n++;
+    var li = document.createElement('li');
+    li.textContent = 'Saved item ' + n;
+    document.getElementById('items').appendChild(li);
+    document.querySelector('.note').textContent = 'Saved ' + n + ' time(s).';
+  });
+})();
+</script>
+</body>
+</html>

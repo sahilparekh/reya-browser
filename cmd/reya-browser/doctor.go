@@ -93,13 +93,15 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 	stealthOut := fs.Bool("stealth", false, "run the built-in detection suite against the browser sessions would get (takes about half a minute)")
 	headed := fs.Bool("headed", false, "with --stealth: run the browser with a window instead of headless")
 	timeout := fs.Duration("timeout", defaultStealthTimeout, "with --stealth: the longest the whole run may take")
+	recordDOM := fs.Bool("record-dom", false, "with --stealth: record every page's DOM as record.visual = \"dom\" does, and check that pages cannot tell")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: reya-browser doctor [--json]\n       reya-browser doctor --stealth [--headed] [--timeout 5m] [--json]\n\n"+
+		fmt.Fprint(stderr, "usage: reya-browser doctor [--json]\n       reya-browser doctor --stealth [--headed] [--record-dom] [--timeout 5m] [--json]\n\n"+
 			"Check the browser, caches, configuration, vault, profiles and background service.\nExit status 1 when a check fails.\n\n"+
 			"With --stealth, start the browser a session of this configuration would get (same binary, launch\n"+
 			"flags, persona and stealth setup, in a temporary profile removed afterwards; headless unless\n"+
 			"--headed) and run the built-in detection suite against it on a local test site; nothing is\n"+
 			"fetched from other sites. Prints pass/fail counts per check group and every failed check.\n"+
+			"--record-dom also records every page as DOM recording does and adds the recording checks.\n"+
 			"Exit status 0 when no check fails apart from known limitations, 1 when one does, 2 when the\n"+
 			"browser cannot be started or the run cannot finish.\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -114,7 +116,7 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 	if !*stealthOut {
 		set := ""
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "headed" || f.Name == "timeout" {
+			if f.Name == "headed" || f.Name == "timeout" || f.Name == "record-dom" {
 				set = f.Name
 			}
 		})
@@ -128,7 +130,7 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "doctor: --timeout must be positive")
 			return 2
 		}
-		return runDoctorStealth(env, *headed, *timeout, *jsonOut, stdout, stderr)
+		return runDoctorStealth(env, *headed, *recordDOM, *timeout, *jsonOut, stdout, stderr)
 	}
 	rep := doctorReport{OK: true, Version: version, OS: goruntime.GOOS + "/" + goruntime.GOARCH}
 	add := func(c doctorCheck) {
@@ -155,6 +157,10 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 	add(doctorDaemon(env, cfg, dirs))
 	add(doctorGeo(cfg, dirs))
 	add(doctorDisplay(env, cfg))
+	add(doctorPool(env, cfg, dirs))
+	if c, ok := doctorRemote(cfg, dirs); ok {
+		add(c)
+	}
 	return printDoctor(rep, *jsonOut, stdout)
 }
 

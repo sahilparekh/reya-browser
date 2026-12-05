@@ -246,11 +246,21 @@ type Supervisor struct {
 	// was published.
 	last       *launcher.Browser
 	exitedSent bool
+
+	// adopt is the started browser the first launch takes (Adopt); nil
+	// otherwise and after it.
+	adopt *Prelaunched
 }
 
 // Start launches the browser and starts supervising it. A failed first
 // launch is returned as is (no restart).
 func Start(ctx context.Context, o Options) (*Supervisor, error) {
+	return startWith(ctx, o, nil)
+}
+
+// startWith is Start, or Adopt when pre is set: the first launch then takes pre's
+// browser instead of starting one.
+func startWith(ctx context.Context, o Options, pre *Prelaunched) (*Supervisor, error) {
 	if o.Session == "" {
 		return nil, errors.New("supervisor: a session id is required")
 	}
@@ -305,6 +315,7 @@ func Start(ctx context.Context, o Options) (*Supervisor, error) {
 	if s.audit == nil {
 		s.audit = cdp.NewAuditLog(0)
 	}
+	s.adopt = pre
 	inst, err := s.launch(ctx, o.Launch, 0)
 	if err != nil {
 		return nil, err
@@ -336,8 +347,14 @@ func (s *Supervisor) launch(ctx context.Context, lo launcher.Options, attempt in
 	if lo.Logger == nil {
 		lo.Logger = s.log
 	}
-	b, err := launcher.Launch(ctx, lo)
-	if err != nil {
+	var b *launcher.Browser
+	if pre := s.adopt; pre != nil {
+		// The first launch of an adopted browser: it already runs, and its connection's notices
+		// reach this supervisor from now on.
+		s.adopt = nil
+		pre.notices(lo.CDP.OnNotice)
+		b = pre.b
+	} else if b, err = launcher.Launch(ctx, lo); err != nil {
 		return nil, err
 	}
 	inst := &Instance{Browser: b, Attempt: attempt}

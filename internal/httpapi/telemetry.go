@@ -50,6 +50,10 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, tools.ErrorResult(err))
 		return
 	}
+	if err := s.auth.metrics.reg.WriteText(&buf); err != nil {
+		s.write(w, r, tools.ErrorResult(err))
+		return
+	}
 	w.Header().Set("Content-Type", metrics.ContentType)
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	w.WriteHeader(http.StatusOK)

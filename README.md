@@ -135,8 +135,12 @@ its loopback, so with the defaults nothing outside the container reaches the API
    what a client on the host sends, or `reya-browser`, which `server.allowed_hosts` adds for agents on the compose
    network (`http://reya-browser:9333`). Any container on that network can connect and try; none gets in without
    the agent token. The dashboard stays refused on this listener unless you also set
-   `REYA_BROWSER_DASHBOARD_ALLOW_REMOTE=true`. Publishing on `0.0.0.0` or on another machine's network is possible
-   with the same settings, and it puts a browser that holds your sign-ins one token away from that network.
+   `REYA_BROWSER_DASHBOARD_ALLOW_REMOTE=true`. To the service these requests come from other machines, so the
+   opt-in also sets `server.insecure_remote` (plain HTTP, acceptable on the host's loopback and a private compose
+   network) and `server.agent_token_remote` (the agent token is accepted from there). The operator token is not
+   accepted through the port: run operator commands with `docker compose exec`. Publishing on `0.0.0.0` or
+   on another machine's network is possible, and it puts a browser that holds your sign-ins one credential away
+   from that network: use API keys and TLS for that (see "Remote access and API keys").
 3. **Host networking (Linux).** With `network_mode: host` the container's loopback is the host's, and the
    defaults work unchanged: the same exposure as installing the binary on the host.
 
@@ -186,6 +190,103 @@ on any Linux server.
 `docker buildx build --platform linux/amd64,linux/arm64 .` builds both. `VERSION`, `COMMIT` and `DATE` build
 arguments stamp the version; never pass a secret as a build argument, since build arguments stay in the image's
 history. `docker/smoke-test.sh IMAGE` starts an image with the network opt-in and checks it end to end; CI runs it.
+
+### Remote access and API keys
+
+With the defaults the service listens on loopback and a Unix socket, and nothing below changes anything. To let
+agents on other machines use it, give each one an API key and turn on TLS:
+
+```bash
+reya-browser key create ci-runner --expires 90d --cidr 10.20.0.0/16 --max-sessions 2
+reya-browser key create scraper --tools open,snapshot,read,click --out /secure/place/scraper.key
+reya-browser key list                     # ids, names, status, expiry and limits; never a key
+reya-browser key rotate ci-runner         # a new secret for the same key id
+reya-browser key revoke scraper           # refused from now on
+reya-browser key test --url https://browser.example.com:9333 --key-file scraper.key
+```
+
+```toml
+[server]
+bind = "0.0.0.0"
+allow_remote = true                     # with api_token and operator_token (or their files) set
+tls_cert = "/etc/reya-browser/cert.pem" # PEM; reloaded when the files change
+tls_key = "/etc/reya-browser/key.pem"
+allowed_hosts = ["browser.example.com"] # the Host clients use
+key_rate = 600                          # requests per minute per key, unless the key sets its own
+```
+
+**Keys.** A key looks like `rbk_<16 hex id>_<43 characters>`: 256 random bits after a public id. It is shown
+once, when it is made or rotated, on stdout alone (or written to a new `0600` file with `--out`); the service keeps
+only its SHA-256 digest in `api-keys.json` in the data directory (`0600`; a key file others can read, or a link,
+turns every key off until it is fixed). Agents send it as `Authorization: Bearer <key>`, the same header as the
+token. Client commands read it from `--key-file`, `REYA_BROWSER_KEY_FILE` or `REYA_BROWSER_KEY`, never from the
+command line. Key ids appear in logs, the action log's caller, events and metrics; the keys themselves nowhere.
+
+**What a key may do.** Every key has the agent role: the agent routes and tools, never the operator's (dashboard
+sign-in, secret answers, recordings, replays, metrics, webhooks, stop) and never anything about keys, which only
+`reya-browser key` on the service's machine manages, nor replay scripts, which this machine's agents share.
+Restrictions, all optional: `--expires` (`30d`, `12h`, a date or an RFC 3339 time), `--cidr` (addresses or
+networks it is accepted from; a request whose client address cannot be established is refused), `--tools`
+(within `mcp.tools`, in batches too), `--profiles` (persistent profiles it may use, or `*`; by default a key gets
+throwaway sessions only), `--secrets` (the only vault secrets it may describe, request and type; it may then not
+list the vault; by default all), `--rate`, and its share of the service: `--max-sessions` (default half of `sessions.max`), `--max-clients` and
+`--max-streams` (default a quarter of the service's). All keys together leave a quarter of the sessions, clients
+and event streams (at least one) to callers on this machine. A key's limits are read from the key file on each
+request. Files in `uploads.allowed_roots` can be uploaded by keys' agents too; leave it empty when serving keys.
+
+**Keys are kept apart.** Sessions made with a key belong to it: to other keys and to this machine's agent token
+they do not exist (`SESSION_NOT_FOUND`), in every route and tool, lists included. Clients belong to the credential
+that made them. At the session limit a key makes room only among its own idle sessions, and this machine's callers
+only among sessions of no key. Session names are shared, so a name another key uses (including `default`) is
+reported as taken. The operator (CLI, dashboard) sees every session and the key that made it.
+
+**Revoking, rotating, expiry.** The running service sees changes to the key file at once. A revoked or expired
+key's next request is refused, its running calls are cancelled, its clients and event streams end and its sessions
+close. A rotated key's old secret stops working, and the calls and event streams made with it end; its clients and
+sessions stay, for the new secret (a client id alone is no credential). If the key file cannot be read (a wrong
+mode or owner, a damaged file), every key is refused until it is fixed, but nothing is ended: `reya-browser
+status`, `doctor` and the log say why.
+
+**Transport.** A listener beyond loopback must use TLS (`server.tls_cert` and `server.tls_key`, TLS 1.2 or later)
+or say `server.insecure_remote = true`, which the service logs loudly at start; otherwise it does not start, and
+plain-HTTP requests from other machines get `TLS_REQUIRED`. Behind a reverse proxy, list it in
+`server.trusted_proxies`. Every request from a listed proxy counts as remote, with or without forwarding headers
+(local clients use the Unix socket or another loopback address). The client's address is the right-most
+`X-Forwarded-For` entry that is not itself a trusted proxy (ports and `[IPv6]` are understood), else the
+`Forwarded` header's `for=`, else `X-Real-IP`; when none can be read the address is unknown, keys restricted by
+`--cidr` are refused, and such requests are counted apart for lockouts. HTTPS is what `X-Forwarded-Proto` (else
+`Forwarded` `proto=`) says, and the service cannot tell the proxy's value from one the client sent, so the proxy
+must set or overwrite it (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;`, which overwrites). Forwarding headers from any other peer are not
+believed: the request counts as remote, and its client is the peer, or unknown when the peer is on this machine.
+Without forwarding headers, a connection from a loopback address that is not a listed proxy is local, so a tunnel
+that ends on this machine (`ssh -L`, `kubectl port-forward`, a proxy in TCP mode) gives its users local trust;
+declare such a forwarder's address in `server.trusted_proxies` or do not run one.
+
+**Tokens from other machines.** The agent token is accepted from other machines only with
+`server.agent_token_remote = true`, the operator token only with `server.operator_remote = true`; otherwise
+they get `REMOTE_KEY_REQUIRED` and `OPERATOR_LOCAL_ONLY`. Requests from this machine work as before.
+
+**Limits.** Each key has a request budget (`RATE_LIMITED`, with `Retry-After`). A source address (an IPv6 /64)
+that sends 10 refused credentials in 10 minutes is locked for 15 minutes: its refused credentials are answered
+`AUTH_LOCKED`. A valid key or token from that address still works, so a guesser behind the same NAT or container
+gateway locks nobody out (keys hold 256 random bits, so a lock only limits noise, not a feasible search; tokens
+need 16 characters at least, and long random ones are best). This machine is never locked. Past 300 refusals a
+minute in all, failing requests are answered `AUTH_LOCKED` too. Every refused
+credential gets the same `UNAUTHORIZED` answer, whether it was unknown, wrong, revoked or expired; the reason is
+in the log, the `auth.failed` event and `reya_api_auth_refused_total`.
+
+**Events and metrics.** `key.created`, `key.rotated`, `key.revoked`, `key.expired` (from a running service),
+`auth.failed` (per source, at most once a minute) and `auth.locked`; they carry ids, names and addresses only and
+can be sent to webhooks. Metrics: `reya_api_keys_active`, `reya_api_key_requests_total{key}`,
+`reya_api_auth_refused_total{reason}`, `reya_api_rate_limited_total{scope}`. `GET /v1/auth` tells a caller which
+credential it used and, for a key, its limits. `reya-browser doctor` checks these settings, the key file and the
+certificate's expiry.
+
+**The dashboard** stays on this machine's loopback listener, and requests through a trusted proxy count as remote.
+Serving it to other machines needs `dashboard.allow_remote = true`, and then TLS: the sign-in link is made with
+the operator token on the service's machine. Over HTTPS (the service's own, or a trusted proxy's) its cookie is
+`Secure` and the live view connects with `wss://`.
 
 ### Dashboard and live view
 
@@ -268,7 +369,8 @@ queue_size = 1000        # events waiting per endpoint (1-100000)
 Events that can be sent: `session.created`, `session.ready`, `session.closed`, `session.crashed`, `session.paused`,
 `session.resumed`, `session.pause_expired`, `stealth.wall` (a CAPTCHA, bot check or sign-in wall), `download.done`,
 `download.failed`, `secret.requested`, `secret.provided`, `display.failed`, `browser.crashed`, `browser.restarted`,
-`browser.unresponsive`, `tab.crashed`, `profile.force_closed`. The default set is `session.ready`,
+`browser.unresponsive`, `tab.crashed`, `profile.force_closed`, and for API keys `key.created`, `key.rotated`,
+`key.revoked`, `key.expired`, `auth.failed`, `auth.locked`. The default set is `session.ready`,
 `session.closed`, `session.crashed`, `session.paused`, `session.resumed`, `session.pause_expired`,
 `stealth.wall`, `download.done`, `secret.requested`, `display.failed` and `browser.crashed`. High-volume events
 (network, console, tabs, leases) cannot be chosen; a pattern that selects nothing that can be sent is refused.
@@ -359,9 +461,49 @@ URL, a session or profile name, or a secret):
 | `reya_webhook_endpoints`, `reya_webhook_queue_depth` | gauge | |
 | `reya_events_total`, `reya_metrics_events_missed_total`, `reya_webhook_events_missed_total` | counter | |
 | `reya_go_goroutines`, `reya_go_heap_bytes` | gauge | |
+| `reya_pool_browsers` | gauge | `state` (`ready`, `starting`) |
+| `reya_pool_target` | gauge | |
+| `reya_pool_hits_total` | counter | |
+| `reya_pool_misses_total` | counter | `reason` (`profile`, `settings`, `empty`, `changed`, `unusable`) |
+| `reya_pool_discarded_total` | counter | `reason` (`max_age`, `crashed`, `unresponsive`, `shrink`, `changed`, `stopping`) |
+| `reya_pool_launches_total` | counter | `outcome` (`ok`, `failed`) |
 
 Tool calls are counted for calls served by the background service's HTTP API; a `reya-browser mcp` process runs its
 own browser service and has no metrics endpoint.
+
+### Warm pool
+
+Starting a browser takes from a few hundred milliseconds to a few seconds. With a warm pool the service keeps
+browsers started ahead of time, and a new session gets one at once:
+
+```toml
+[pool]
+size = 2                  # browsers kept ready; 0 (the default) turns the pool off
+max_age = "10m"           # a pooled browser is replaced this long after it started
+min_free_memory_mb = 1024 # below this much free memory the pool ends its browsers, one at a time, and starts none
+```
+
+Only a session whose browser would be started exactly as the pooled ones were gets one: a throwaway profile,
+headless (`browser.headless = true`, or `auto` on a machine without a display), the default engine and window, no
+proxy (and no `proxy.default`), and no locale, time zone or download folder of its own. A session with a saved
+profile never does, since its profile folder is what it is; neither does a session that asks for anything else
+decided when the browser starts. Those sessions start their own browser as before. With the pool off nothing
+changes.
+
+A pooled browser has been started and has done nothing else: no page was opened or visited, nothing was attached
+to it, it belongs to no agent and has seen no secret. When it is handed out it gets its session's setup (tabs,
+recording, the session's own secrets and input) as a new browser would, and it carries a persona of its own made
+the way a new session's is. Pages cannot tell a pooled browser from a new one: a page's clock starts at its own
+navigation, and storage, history, permissions and the window are those of a new browser.
+
+Pooled browsers count against `sessions.max`: the pool fills only what the running sessions leave free and gives
+a browser up before a new session would go over the limit. It never holds a session back: it starts one browser
+at a time, waits while any session's browser is starting and for a moment after, and backs off after failures.
+Pooled browsers are checked for health, replaced when they crash or reach `max_age`, ended when the service stops
+and, like any session's browser, ended by the next start's clean-up if the service died. `reya-browser status`
+and `doctor` show the pool, and the `reya_pool_*` metrics count hand-outs and misses. Only the background service
+(`reya-browser daemon`) runs a pool: a `reya-browser mcp` process that runs its own service, a one-shot `tool`
+call, `login` and `replay` start their browsers as before.
 
 ### Action log and traces
 
@@ -416,6 +558,48 @@ streams carry it only when it is asked for by name (`types: ["action.done"]`). E
 `EXPORT_PATH_DENIED`, `EXPORT_FAILED`.
 
 What a person does in the live view during a takeover is not logged.
+
+#### DOM recording
+
+A session can also record what its tabs show, as [rrweb](https://github.com/rrweb-io/rrweb) events (2.3.1,
+vendored; MIT), and the dashboard's session page replays it. It is off by default. One setting chooses what a
+recording shows of the page; `thumbs` keeps working on its own and then only picks after or before-and-after:
+
+```toml
+[record]
+visual = "dom"          # off | screenshots | dom | both (unset: screenshots when thumbs is after or both)
+dom_rate_kb = 256       # events kept per second, per session, averaged over 16 s; the rest is dropped with a marker
+dom_max_mb = 256        # a session's compressed DOM recording stops here; a record.limit event says so
+```
+
+The operator can turn it on or off for a running session: `reya-browser trace dom work on|off` (no argument shows
+its state), `POST /v1/sessions/{id}/recording` with `{"dom": true}`, or the dashboard's switch. Agents have no
+parameter for it, and their `record` exports leave it out.
+
+The recorder runs in Reya Browser's isolated world of each page, never the page's own, and sends its batches
+through a binding that exists only in that world; it adds no global, attribute, node, message or request a page
+could see (`reya-browser doctor --stealth --record-dom` checks this). Same-origin frames are recorded with their
+page; cross-origin frames show empty. Every input value is replaced by asterisks before it leaves the page, fields
+for passwords, one-time codes and card numbers, and every field a secret is typed into, are left out whole (a
+blank box, with everything inside them), and canvas, images and fonts are not copied; while DOM recording is on, a
+secret is not typed into a field that could not be left out. Every batch is masked like the action log (whole
+values, their encodings, and the starts and ends of typed secrets) before it is written, and again when it is read
+or exported; text a page splits across elements (a key shown in groups, a code in separate boxes) is checked
+joined, with and without its spaces, and hidden whole. A private pause stops the recorders from the moment it
+starts: the recording shows a gap, and resumes from a fresh snapshot. Other pauses change nothing. A page too large
+to snapshot within the batch limit is not recorded (a `reya.dropped` marker says so) until it navigates.
+Page text holding a secret the masker only learns later stays on disk as it was written until retention deletes
+it; it is masked whenever the service reads or exports it.
+
+Batches are stored as gzip-compressed JSON lines under `dom/` in the recording's folder (same modes and retention),
+are included in trace exports as `dom/<tab>.jsonl` (`--no-dom`, `?dom=false` to leave them out), and are read with
+`GET /v1/sessions/{id}/dom?after=SEQ&tab=T`. Markers in the stream (rrweb custom events) note agent commands
+(`reya.action`), private pauses (`reya.gap`), dropped events (`reya.dropped`) and the size limit (`reya.limit`).
+Resource hints (`<link rel=preconnect>`, `dns-prefetch`, `prefetch`, `preload` and the like) and `<meta http-equiv>`
+are taken out when batches are stored and again by the player, which runs its two scripts by nonce only, so a replay
+makes the operator's browser contact no recorded site. Events (the operator's only: agents' event streams and
+webhooks never carry them): `record.started`, `record.stopped`, `record.dropped`, and `record.limit` with
+`"kind": "dom"`. Error code: `RECORDING_NOT_ACTIVE` (the session records no DOM, or is not running).
 
 ### Replay scripts
 
@@ -526,11 +710,12 @@ Events: `replay.started`, `replay.step`, `replay.healed`, `replay.failed`, `repl
 ## SDKs
 
 Client libraries for the agent API live in [`sdk/`](sdk): [Python](sdk/python) (sync and asyncio, standard
-library only, Python 3.9+) and [TypeScript](sdk/typescript) (ESM with types, Node.js 18+, no runtime
+library only, Python 3.10+) and [TypeScript](sdk/typescript) (ESM with types, Node.js 18+, no runtime
 dependencies). Both are named `reya-browser` but are **not on PyPI or npm yet**: install them from this
 repository. Each tool the service serves is a typed method, generated from the service's tool catalog
 (`go generate ./sdk/...`; CI fails when the generated code is stale). They cover what the agent token may do;
-operator functions stay with the CLI.
+operator functions stay with the CLI. From another machine they take an API key and the service's `https://`
+address (see each SDK's "Remote use with an API key").
 
 ## Responsible use
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/display"
 	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
@@ -69,6 +70,9 @@ type extras struct {
 // persona and its input driver. Whatever it started is stopped by the cleanup it returns, or
 // here when it fails.
 func (s *Service) prepare(ctx context.Context, p *session.Prep) (func(), error) {
+	if p.Warm != nil {
+		return s.prepareWarm(ctx, p) // a warm pool's browser (pool.go)
+	}
 	rt := s.runtimeOf(p.Session.ID())
 	if rt == nil {
 		return nil, errors.New("runtime: the session's runtime is missing")
@@ -227,6 +231,22 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 		s.log.Warn("the session's persona cannot be applied", "session", rt.id, "code", action.CodeOf(err), "err", err)
 		return personaError(err, "the session's persona cannot be applied to this browser")
 	}
+	applyIdentity(lo, id, cfg.Viewport != nil, prefs)
+	if err := merge(); err != nil {
+		return err
+	}
+	cp := *persona
+	rt.x.mu.Lock()
+	rt.x.identity, rt.x.persona, rt.x.personaDir, rt.x.browserInfo = id, &cp, dir, info
+	rt.x.observeScreen = !lo.Headless && dir != "" && !persona.Screen.Observed
+	rt.x.mu.Unlock()
+	return nil
+}
+
+// applyIdentity puts a persona's launch settings into a launch (its environment and switches,
+// and its window unless the session chose one) and its preferences into prefs. A cold start and
+// a warm pool's browser both get them from here.
+func applyIdentity(lo *launcher.Options, id *stealth.Identity, ownWindow bool, prefs map[string]any) {
 	l := id.Launch()
 	lo.Env = append(lo.Env, l.Env...)
 	for _, a := range l.Args {
@@ -237,21 +257,12 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 		}
 		lo.EngineArgs = append(lo.EngineArgs, a)
 	}
-	if cfg.Viewport == nil {
+	if !ownWindow {
 		lo.Window, lo.Position = l.Window, l.Position
 	}
 	for k, v := range l.Prefs {
 		prefs[k] = v
 	}
-	if err := merge(); err != nil {
-		return err
-	}
-	cp := *persona
-	rt.x.mu.Lock()
-	rt.x.identity, rt.x.persona, rt.x.personaDir, rt.x.browserInfo = id, &cp, dir, info
-	rt.x.observeScreen = !lo.Headless && dir != "" && !persona.Screen.Observed
-	rt.x.mu.Unlock()
-	return nil
 }
 
 // ownedPrefsFile records, beside a profile, the browser preferences written for its personas and

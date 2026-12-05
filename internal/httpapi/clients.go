@@ -24,6 +24,9 @@ type apiClient struct {
 	id     string
 	caller session.Caller
 	conn   *session.Conn
+	// keyID is the API key that started the client ("" for the agent token). Only requests
+	// signed in with that same key may use the client; its sessions are that key's own.
+	keyID string
 	// ctx is cancelled when the client ends: its running calls and streams stop.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -106,22 +109,28 @@ func (t *clientTable) count() int {
 	return len(t.byID)
 }
 
-// create registers a client named by the agent (for the owner id), or returns nil at the limit.
-func (t *clientTable) create(name string) *apiClient {
+// create registers a client named by the agent (for the owner id), started by p. At a limit it
+// returns nil and why: the service's, or for an API key its own share or the share of all keys
+// (keys together leave room for this machine's callers).
+func (t *clientTable) create(name string, p principal) (*apiClient, string) {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	t.mu.Lock()
 	if t.done {
 		t.mu.Unlock()
-		return nil
+		return nil, "the service is stopping"
 	}
-	if len(t.byID) >= t.max {
+	why := t.fullLocked(p)
+	if why != "" {
 		t.mu.Unlock()
 		t.sweep()
 		t.mu.Lock()
-		if len(t.byID) >= t.max || t.done {
+		if why = t.fullLocked(p); why == "" && t.done {
+			why = "the service is stopping"
+		}
+		if why != "" {
 			t.mu.Unlock()
-			return nil
+			return nil, why
 		}
 	}
 	t.n++
@@ -129,14 +138,60 @@ func (t *clientTable) create(name string) *apiClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	conn := session.NewConn()
 	c := &apiClient{id: "c_" + hex.EncodeToString(b[:]), conn: conn, ctx: ctx, cancel: cancel, last: t.now(),
-		drained: make(chan struct{})}
+		drained: make(chan struct{}), keyID: p.keyID()}
 	c.caller = session.Caller{Owner: ownerID(name, n), Conn: conn}
+	if p.kind == credKey {
+		// The key's id is part of the owner id, so the action log and lease messages name it.
+		c.caller.Owner = "api:" + p.key.ID + ":" + strings.TrimPrefix(ownerID(name, n), "api:")
+		c.caller.Tenant, c.caller.Limits = p.key.ID, limitsOf(p.key)
+	}
 	t.byID[c.id] = c
 	t.mu.Unlock()
-	return c
+	return c, ""
 }
 
-// ownerID is the lease owner id of a client: "api:<name>:<pid>:<n>", like the MCP server's.
+// fullLocked says why p may not have another client now, or "". t.mu is held.
+func (t *clientTable) fullLocked(p principal) string {
+	if len(t.byID) >= t.max {
+		return "too many clients are connected"
+	}
+	if p.kind != credKey {
+		return ""
+	}
+	per := p.key.Restrict.MaxClients
+	if per <= 0 {
+		per = keyShare(t.max)
+	}
+	mine, keyed := 0, 0
+	for _, c := range t.byID {
+		if c.keyID != "" {
+			keyed++
+			if c.keyID == p.key.ID {
+				mine++
+			}
+		}
+	}
+	switch {
+	case mine >= per:
+		return "this API key has as many clients as it may"
+	case keyed >= t.max-localReserve(t.max):
+		return "API keys have as many clients as they may"
+	}
+	return ""
+}
+
+// callerFor is the client's caller for a request signed in as p: an API key's current limits
+// apply, not those it had when the client started.
+func (c *apiClient) callerFor(p principal) session.Caller {
+	cl := c.caller
+	if p.kind == credKey && p.key.ID == c.keyID {
+		cl.Limits = limitsOf(p.key)
+	}
+	return cl
+}
+
+// ownerID is the lease owner id of a client: "api:<name>:<pid>:<n>", like the MCP server's. A
+// client of an API key is "api:<key id>:<name>:<pid>:<n>".
 func ownerID(name string, n uint64) string {
 	name = strings.Map(func(r rune) rune {
 		if r == ':' || r < 0x20 || r == 0x7f {
@@ -151,6 +206,56 @@ func ownerID(name string, n uint64) string {
 		name = "client"
 	}
 	return "api:" + name + ":" + strconv.Itoa(os.Getpid()) + ":" + strconv.FormatUint(n, 10)
+}
+
+// acquireFor is acquire for a request signed in as p: a client another credential started is
+// unknown to it.
+func (t *clientTable) acquireFor(id string, p principal) *apiClient {
+	c := t.acquire(id)
+	if c != nil && c.keyID != p.keyID() {
+		t.release(c)
+		return nil
+	}
+	return c
+}
+
+// endFor is end for a request signed in as p.
+func (t *clientTable) endFor(id string, p principal) bool {
+	t.mu.Lock()
+	c := t.byID[id]
+	t.mu.Unlock()
+	if c == nil || c.keyID != p.keyID() {
+		return false
+	}
+	return t.end(id)
+}
+
+// keyIDs are the API keys that have clients.
+func (t *clientTable) keyIDs() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range t.byID {
+		if c.keyID != "" && !seen[c.keyID] {
+			seen[c.keyID] = true
+			out = append(out, c.keyID)
+		}
+	}
+	return out
+}
+
+// ofKey are the ids of the clients an API key started.
+func (t *clientTable) ofKey(keyID string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []string
+	for id, c := range t.byID {
+		if c.keyID == keyID {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // acquire marks a request of the client as running. It fails for unknown and ended clients.
@@ -288,7 +393,7 @@ func (s *Server) withClient(h func(w http.ResponseWriter, r *http.Request, c *ap
 				"POST /v1/clients once, then send its client id in the "+ClientHeader+" header on every request."))
 			return
 		}
-		c := s.clients.acquire(id)
+		c := s.clients.acquireFor(id, principalOf(r))
 		if c == nil {
 			s.write(w, r, fail(CodeClientUnknown, "this client id is unknown or has expired",
 				"POST /v1/clients again; sessions the old client held were closed."))

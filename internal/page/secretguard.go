@@ -148,6 +148,9 @@ func (sp *secretPin) check(ctx context.Context, p *Page) error {
 		p.mu.Lock()
 		p.secrets[nh.key] = true
 		p.mu.Unlock()
+		if err := p.noteSecretField(ctx, nh); err != nil {
+			return err
+		}
 		sp.cur = nh
 		sp.boxes = append(sp.boxes, nh)
 		sp.elemStart = len(sp.typed)

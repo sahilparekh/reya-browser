@@ -46,7 +46,8 @@ func statusFor(code action.Code) int {
 		return http.StatusBadRequest
 	case tools.CodeUnauthorized:
 		return http.StatusUnauthorized
-	case tools.CodeForbiddenOrigin, CodeOperatorOnly, CodeAgentOnly, tools.CodeHumanOnly, tools.CodeToolDisabled:
+	case tools.CodeForbiddenOrigin, CodeOperatorOnly, CodeAgentOnly, tools.CodeHumanOnly, tools.CodeToolDisabled,
+		CodeTLSRequired, CodeRemoteKeyRequired, CodeOperatorLocalOnly, session.CodeProfileNotAllowed:
 		return http.StatusForbidden
 	case tools.CodeUnknownTool, session.CodeNotFound, CodeClientUnknown, CodeRouteNotFound:
 		return http.StatusNotFound
@@ -61,7 +62,7 @@ func statusFor(code action.Code) int {
 		return http.StatusRequestEntityTooLarge
 	case CodeUnsupportedMediaType:
 		return http.StatusUnsupportedMediaType
-	case CodeBusy, session.CodeLimit:
+	case CodeBusy, session.CodeLimit, CodeRateLimited, CodeAuthLocked:
 		return http.StatusTooManyRequests
 	case tools.CodeInternal:
 		return http.StatusInternalServerError

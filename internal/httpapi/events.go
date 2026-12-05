@@ -85,6 +85,25 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 		// The operator also gets what was captured under a private pause.
 		f:   events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types, Private: c.caller.Human},
 		all: events.Filter{Session: info.ID, Private: c.caller.Human}}
+	if p := principalOf(r); p.kind == credKey && s.o.Keys != nil {
+		// The stream lasts only as long as the key it was opened with: revoked, expired or
+		// rotated, it ends (the watch is taken before the check, so no change slips between).
+		st.keyID, st.keyGen, st.keyGone = p.key.ID, p.key.Generation, s.keyWatch(p.key.ID)
+		if !s.o.Keys.Valid(st.keyID, st.keyGen) {
+			s.write(w, r, unauthorized())
+			return
+		}
+		// A key has its share of the streams; keys together leave some for this machine.
+		per := p.key.Restrict.MaxStreams
+		if per <= 0 {
+			per = keyShare(s.o.MaxStreams)
+		}
+		if ok, why := s.auth.quota.takeStream(p.key.ID, per, s.o.MaxStreams); !ok {
+			s.write(w, r, fail(CodeBusy, why, "Close a stream you no longer read."))
+			return
+		}
+		defer s.auth.quota.releaseStream(p.key.ID)
+	}
 	// The first subscription is taken before the stream opens: a client that has seen the
 	// stream open gets every event published after that, from the first.
 	sub := s.o.Events.Subscribe(st.all, 0)
@@ -123,6 +142,7 @@ const (
 	endStopping = "service stopping"
 	endClient   = "client ended"
 	endBus      = "closed"
+	endKey      = "key no longer valid"
 )
 
 // unreadable reports why the client may no longer read a session ("" when it may): the session
@@ -180,6 +200,16 @@ type sseStream struct {
 	readable time.Time
 	// hidden is set while a private pause hides the session's events from the client.
 	hidden bool
+	// keyID and keyGen are the API key the stream was opened with; keyGone is closed when that
+	// key changes. Nil for the agent token.
+	keyID   string
+	keyGen  int
+	keyGone <-chan struct{}
+}
+
+// keyValid reports whether the stream's key (if any) is still the one it was opened with.
+func (st *sseStream) keyValid() bool {
+	return st.keyID == "" || st.s.o.Keys.Valid(st.keyID, st.keyGen)
 }
 
 // readRecheck is how long a passed private-reads check holds for the events that follow: the
@@ -302,7 +332,17 @@ func (st *sseStream) follow(sub events.Subscription, cursor *uint64, ping *time.
 				st.end(endClosed)
 				return false
 			}
+		case <-st.keyGone:
+			if !st.keyValid() {
+				st.end(endKey)
+				return false
+			}
+			st.keyGone = s.keyWatch(st.keyID)
 		case <-ping.C:
+			if !st.keyValid() {
+				st.end(endKey)
+				return false
+			}
 			if _, ok := s.findSession(c.caller, st.info.ID); !ok {
 				st.end(endClosed)
 				return false
@@ -318,6 +358,10 @@ func (st *sseStream) follow(sub events.Subscription, cursor *uint64, ping *time.
 			st.end(endStopping)
 			return false
 		case <-c.ctx.Done():
+			if !st.keyValid() {
+				st.end(st.unlessStopping(endKey))
+				return false
+			}
 			st.end(st.unlessStopping(endClient))
 			return false
 		case <-st.r.Context().Done():

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>recording probe</title>
+<link rel="icon" href="data:,">
+<style>.box{padding:4px;border:1px solid #888}</style>
+<script>
+// Runs in the page's own world and looks for any sign that the page is being recorded: new
+// globals, DOM changes the page did not make, messages, patched built-ins, extra requests and
+// extra frames. It writes what it saw into #probe as JSON, again and again.
+(function () {
+  var before = new Set(Object.getOwnPropertyNames(window));
+  var foreign = [];
+  var messages = [];
+  var probe = null;
+  var mo = new MutationObserver(function (list) {
+    list.forEach(function (m) {
+      var t = m.target;
+      if (probe && (t === probe || probe.contains(t))) return;
+      if (t.id === 'live' || (t.parentNode && t.parentNode.id === 'live')) return; // the page's own changes
+      if (m.type === 'attributes' && m.attributeName === 'type' && (t.id === 'pw' || t.id === 'pw2')) return;
+      if (m.type === 'attributes' && m.attributeName === 'data-n' && t.id === 'live') return;
+      if (m.type === 'childList' && t.id === 'host') return;
+      var what = m.type + ':' + (m.attributeName || '');
+      m.addedNodes.forEach(function (n) { what += ' +' + n.nodeName; });
+      m.removedNodes.forEach(function (n) { what += ' -' + n.nodeName; });
+      foreign.push(what);
+    });
+  });
+  addEventListener('message', function (e) {
+    var d = e.data;
+    try { d = typeof d === 'string' ? d : JSON.stringify(d); } catch (_) { d = String(d); }
+    messages.push(String(d).slice(0, 80));
+  }, true);
+  function native(o, p, kind) {
+    var d = Object.getOwnPropertyDescriptor(o, p);
+    if (!d) return 'missing';
+    var f = kind === 'get' ? d.get : kind === 'set' ? d.set : d.value;
+    return /\[native code\]/.test(Function.prototype.toString.call(f)) ? 'native' : 'patched';
+  }
+  var seq = 0;
+  function report() {
+    seq++;
+    var added = Object.getOwnPropertyNames(window).filter(function (k) { return !before.has(k); });
+    var descriptors = {
+      'HTMLInputElement.value.get': native(HTMLInputElement.prototype, 'value', 'get'),
+      'HTMLInputElement.value.set': native(HTMLInputElement.prototype, 'value', 'set'),
+      'CSSStyleSheet.insertRule': native(CSSStyleSheet.prototype, 'insertRule'),
+      'Element.attachShadow': native(Element.prototype, 'attachShadow'),
+      'Element.matches': native(Element.prototype, 'matches'),
+      'Element.closest': native(Element.prototype, 'closest'),
+      'EventTarget.addEventListener': native(EventTarget.prototype, 'addEventListener'),
+      'Node.appendChild': native(Node.prototype, 'appendChild'),
+      'History.pushState': native(History.prototype, 'pushState'),
+      'MutationObserver': /\[native code\]/.test(Function.prototype.toString.call(MutationObserver)) ? 'native' : 'patched',
+    };
+    var patched = Object.keys(descriptors).filter(function (k) { return descriptors[k] !== 'native'; });
+    var resources = performance.getEntriesByType('resource').map(function (e) { return e.name; });
+    var out = {
+      seq: seq,
+      globals: added,
+      foreign: foreign.slice(0, 20),
+      foreignCount: foreign.length,
+      messages: messages.slice(0, 20),
+      patched: patched,
+      resources: resources,
+      frames: document.querySelectorAll('iframe').length,
+      rrAttrs: document.querySelectorAll('[data-rr-is-password],[__rrwebUntaintedMutationObserver],.rr-block').length,
+    };
+    probe.textContent = JSON.stringify(out);
+  }
+  // Things rrweb would patch or mark in the page's world: a password field switched to text and
+  // back, a CSSOM rule, a shadow root, history changes.
+  var n = 0;
+  function poke() {
+    n++;
+    var pw = document.getElementById('pw');
+    pw.type = pw.type === 'password' ? 'text' : 'password';
+    var pw2 = document.getElementById('pw2');
+    pw2.type = pw2.type === 'password' ? 'text' : 'password';
+    var live = document.getElementById('live');
+    live.textContent = 'tick ' + n;
+    live.setAttribute('data-n', String(n));
+    try { document.styleSheets[0].insertRule('.r' + n + '{color:red}', 0); } catch (_) {}
+    var host = document.getElementById('host');
+    if (!host.shadowRoot) host.attachShadow({ mode: 'open' }).innerHTML = '<b>shadow</b>';
+    history.replaceState({ n: n }, '', location.pathname + '?n=' + n);
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    probe = document.getElementById('probe');
+    // From here on the parser is done: every change is the page's own or someone else's.
+    mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    setInterval(function () { poke(); report(); }, 150);
+    report();
+  });
+})();
+</script>
+</head>
+<body>
+<h1>Recording probe</h1>
+<form class="box" onsubmit="return false">
+  <label>Name <input id="name" name="name" autocomplete="username"></label>
+  <label>Password <input id="pw" type="password" name="pw" autocomplete="current-password"></label>
+  <label>PIN <input id="pw2" type="password" name="pin"></label>
+</form>
+<p id="live" class="box">tick 0</p>
+<div id="host"></div>
+<pre id="probe"></pre>
+</body>
+</html>

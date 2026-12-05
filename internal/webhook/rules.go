@@ -28,12 +28,18 @@ import (
 // sessions and the moments a person may need to act. High-volume types (network, console,
 // tabs, leases) are not offered.
 var AllowedEvents = []string{
+	"auth.failed",
+	"auth.locked",
 	"browser.crashed",
 	"browser.restarted",
 	"browser.unresponsive",
 	"display.failed",
 	"download.done",
 	"download.failed",
+	"key.created",
+	"key.expired",
+	"key.revoked",
+	"key.rotated",
 	"profile.force_closed",
 	"secret.provided",
 	"secret.requested",

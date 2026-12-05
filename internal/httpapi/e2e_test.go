@@ -45,9 +45,16 @@ type e2eHTTP struct {
 	posts chan map[string]string
 	slow  time.Duration
 	site  *testsite.Site
+	srv   *Server
 }
 
 func startHTTPE2E(t *testing.T) *e2eHTTP {
+	t.Helper()
+	return startHTTPE2EWith(t, nil)
+}
+
+// startHTTPE2EWith is startHTTPE2E with the server's options changed by mut.
+func startHTTPE2EWith(t *testing.T, mut func(*Options)) *e2eHTTP {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping a real-browser test in -short mode")
@@ -96,7 +103,11 @@ func startHTTPE2E(t *testing.T) *e2eHTTP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := ForAgent(agent.New(svc), Options{AgentToken: agentTok, OperatorToken: opTok, Logger: log})
+	o := Options{AgentToken: agentTok, OperatorToken: opTok, Logger: log}
+	if mut != nil {
+		mut(&o)
+	}
+	srv, err := ForAgent(agent.New(svc), o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +117,7 @@ func startHTTPE2E(t *testing.T) *e2eHTTP {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	e := &e2eHTTP{t: t, base: "http://" + l.Addr().String(), svc: svc, logs: logs, seen: &syncBuffer{}, posts: posts, slow: 1, site: site}
+	e := &e2eHTTP{t: t, base: "http://" + l.Addr().String(), svc: svc, logs: logs, seen: &syncBuffer{}, posts: posts, slow: 1, site: site, srv: srv}
 	if os.Getenv("CI") != "" {
 		e.slow = 3
 	}

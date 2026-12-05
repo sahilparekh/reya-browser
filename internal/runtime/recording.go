@@ -54,6 +54,8 @@ func (s *Service) openRecordings() {
 		Bus:             s.bus,
 		Retention:       time.Duration(c.RetentionDays) * 24 * time.Hour,
 		MaxSessionBytes: int64(c.MaxSessionMB) << 20,
+		DOMRate:         int64(c.DOMRateKB) << 10,
+		DOMMaxBytes:     int64(c.DOMMaxMB) << 20,
 		Logger:          s.log,
 	})
 	if err != nil {

@@ -259,9 +259,38 @@ func (s *Session) PauseChanged() <-chan struct{} {
 	return s.pauseCh
 }
 
+// OnPrivate registers fn, called with the new state whenever the session's pause starts or
+// stops hiding the page from agents. It runs synchronously at that change, with the session's
+// lock held, before anyone can see the new state: fn must be quick and must not call into the
+// session. It returns a function that removes fn.
+func (s *Session) OnPrivate(fn func(private bool)) (remove func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.privHooks == nil {
+		s.privHooks = map[*func(bool)]struct{}{}
+	}
+	k := &fn
+	s.privHooks[k] = struct{}{}
+	return func() {
+		s.mu.Lock()
+		delete(s.privHooks, k)
+		s.mu.Unlock()
+	}
+}
+
+// setPrivateLocked sets private and calls the OnPrivate hooks when it changes. s.mu is held.
+func (s *Session) setPrivateLocked(v bool) {
+	if s.private.Swap(v) == v {
+		return
+	}
+	for fn := range s.privHooks {
+		(*fn)(v)
+	}
+}
+
 // pauseChangedLocked wakes the waiters of PauseChanged. s.mu is held.
 func (s *Session) pauseChangedLocked() {
-	s.private.Store(s.privateLocked())
+	s.setPrivateLocked(s.privateLocked())
 	if s.pauseCh != nil {
 		close(s.pauseCh)
 		s.pauseCh = nil
@@ -405,7 +434,7 @@ func (m *Manager) Pause(ctx context.Context, c Caller, ref string, req PauseRequ
 		}
 		if req.Private && c.Human {
 			p.info.Private = true
-			s.private.Store(true)
+			s.setPrivateLocked(true)
 		}
 		s.stopReadsLocked()
 		info := s.pauseInfoLocked(now)

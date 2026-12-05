@@ -22,6 +22,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/display"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/session"
 )
 
 // Exit codes of `start`, `stop` and `status`.
@@ -43,6 +44,8 @@ type health struct {
 		Network string `json:"network"`
 		Address string `json:"address"`
 	} `json:"listeners"`
+	// KeysError says why the API key file cannot be used (every key is refused meanwhile).
+	KeysError string `json:"api_keys_error,omitempty"`
 }
 
 // controller talks to the daemon of one directory over its Unix socket.
@@ -562,6 +565,8 @@ Flags:
 		Log       string  `json:"log"`
 		// Displays are the virtual displays the service runs.
 		Displays []display.Status `json:"displays,omitempty"`
+		// Pool is the service's warm pool, when it has one.
+		Pool *session.PoolStatus `json:"pool,omitempty"`
 	}
 	rep := report{Running: c.running(), Socket: c.paths.Socket, Log: c.paths.Log}
 	if rep.Running {
@@ -572,6 +577,9 @@ Flags:
 			rep.Error = err.Error()
 		} else {
 			rep.Answering, rep.Health = true, &h
+			if st, ok := session.ReadPoolStatus(dirs.Run); ok && st.PID == h.PID {
+				rep.Pool = &st
+			}
 		}
 		rep.Displays, _ = display.ReadStatus(runtime.DisplayDir(dirs))
 	}
@@ -594,6 +602,12 @@ Flags:
 			fmt.Fprintf(stdout, "  uptime          %s\n", (time.Duration(h.UptimeS) * time.Second).String())
 			if h.Sessions != nil {
 				fmt.Fprintf(stdout, "  sessions        %d\n", *h.Sessions)
+			}
+			if h.KeysError != "" {
+				fmt.Fprintf(stdout, "  API keys        REFUSED: %s\n", h.KeysError)
+			}
+			if rep.Pool != nil {
+				fmt.Fprintf(stdout, "  warm pool       %s\n", poolLine(*rep.Pool))
 			}
 			for _, d := range rep.Displays {
 				kind := "own"

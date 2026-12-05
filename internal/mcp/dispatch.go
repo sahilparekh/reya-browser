@@ -16,6 +16,61 @@ type Dispatcher struct {
 	reg        *tools.Registry
 	enabled    map[string]bool
 	withCaller func(ctx context.Context, c session.Caller) context.Context
+	guard      Guard
+	// wider is the dispatcher this one was narrowed from, nil when it was not narrowed: it tells
+	// a tool the server turned off from one the caller's API key leaves out.
+	wider *Dispatcher
+}
+
+// disabled is the TOOL_DISABLED answer for a known tool this dispatcher does not serve. batch
+// says the tool was named as a step of a batch.
+func (d *Dispatcher) disabled(tool string, batch bool) *tools.Result {
+	byKey := false
+	for w := d.wider; w != nil && !byKey; w = w.wider {
+		byKey = w.Enabled(tool)
+	}
+	if byKey {
+		msg, hint := tool+" is not in this API key's tool list", "use a key that allows it, or ask the user to add it to the key"
+		if batch {
+			msg, hint = tool+" is not in this API key's tool list, in a batch too", "leave that step out, or use a key that allows the tool"
+		}
+		return tools.ErrorResult(action.New(tools.CodeToolDisabled, msg, hint))
+	}
+	if batch {
+		return tools.ErrorResult(action.New(tools.CodeToolDisabled, tool+" is turned off in this server, in a batch too",
+			"leave that step out, or ask the user to enable the tool"))
+	}
+	return tools.ErrorResult(action.New(tools.CodeToolDisabled, tool+" is turned off in this server",
+		"ask the user to enable it in the mcp.tools setting"))
+}
+
+// Guard checks a call before it runs; a non-nil result refuses it. It sees every call the
+// dispatcher runs, the calls a tool makes through it (a replay script's steps) and each step
+// of a batch as a call of its own tool.
+type Guard func(tool string, args json.RawMessage) *tools.Result
+
+// Narrow returns a copy of d that serves only the tools of allow that d serves (an API key's
+// tool list within the service's filter). An empty allow leaves the filter as it is.
+func (d *Dispatcher) Narrow(allow []string) *Dispatcher {
+	if len(allow) == 0 {
+		return d
+	}
+	n := *d
+	n.wider = d
+	n.enabled = map[string]bool{}
+	for _, t := range allow {
+		if _, ok := d.reg.Lookup(t); ok && d.Enabled(t) {
+			n.enabled[t] = true
+		}
+	}
+	return &n
+}
+
+// WithGuard returns a copy of d that runs g before every call.
+func (d *Dispatcher) WithGuard(g Guard) *Dispatcher {
+	n := *d
+	n.guard = g
+	return &n
 }
 
 // NewDispatcher checks the tool filter (see CheckTools; prefix is the MCP tool-name prefix, empty
@@ -51,12 +106,19 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 	progress func(progress, total float64, message string)) *tools.Result {
 	if !d.Enabled(tool) {
 		if _, ok := d.reg.Lookup(tool); ok {
-			return tools.ErrorResult(action.New(tools.CodeToolDisabled, tool+" is turned off in this server",
-				"ask the user to enable it in the mcp.tools setting"))
+			return d.disabled(tool, false)
 		}
 	}
 	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
 		args = json.RawMessage("{}")
+	}
+	if res := d.checkBatch(tool, args); res != nil {
+		return res
+	}
+	if d.guard != nil {
+		if res := d.guard(tool, args); res != nil {
+			return res
+		}
 	}
 	call := &tools.Call{Tool: tool, Args: args, Owner: caller.Owner, Progress: progress}
 	if d.withCaller != nil {
@@ -68,4 +130,37 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 		return d.Dispatch(ctx, caller, tool, args, nil)
 	})
 	return d.reg.Invoke(ctx, call)
+}
+
+// checkBatch applies the tool filter and the guard to each step of a batch: a batch runs its
+// steps' tools itself, so a filter that turns a tool off must refuse it inside a batch too.
+// Arguments that do not decode are left to the batch tool to refuse.
+func (d *Dispatcher) checkBatch(tool string, args json.RawMessage) *tools.Result {
+	if tool != "batch" || (d.enabled == nil && d.guard == nil) {
+		return nil
+	}
+	var p struct {
+		Steps []struct {
+			Tool string          `json:"tool"`
+			Args json.RawMessage `json:"args"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(args, &p) != nil {
+		return nil
+	}
+	for _, st := range p.Steps {
+		if !d.Enabled(st.Tool) {
+			return d.disabled(st.Tool, true)
+		}
+		if d.guard != nil {
+			a := st.Args
+			if t := bytes.TrimSpace(a); len(t) == 0 || string(t) == "null" {
+				a = json.RawMessage("{}")
+			}
+			if res := d.guard(st.Tool, a); res != nil {
+				return res
+			}
+		}
+	}
+	return nil
 }

@@ -129,7 +129,11 @@ func (s *Server) dashboardBase() string {
 		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
 			host = "127.0.0.1"
 		}
-		return "http://" + net.JoinHostPort(host, port)
+		scheme := "http://"
+		if s.o.TLS {
+			scheme = "https://"
+		}
+		return scheme + net.JoinHostPort(host, port)
 	}
 	return ""
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/supervisor"
 )
@@ -121,6 +122,11 @@ type Prep struct {
 	// Supervisor holds the launch options, which may be changed (environment, engine arguments,
 	// window).
 	Supervisor *supervisor.Options
+	// Warm, when set, is what PoolOptions.Prepare returned for the pooled browser this session
+	// gets. The browser runs already: Prepare must make the launch settings it would make for a
+	// new browser (the manager compares them with the pooled browser's and starts a new browser
+	// when they differ, as it does when Prepare fails), and must not write to the profile.
+	Warm any
 
 	notices []Notice
 	started []func()
@@ -160,8 +166,40 @@ func (s *Session) takeLaunchNotices() []Notice {
 // agent-facing error.
 var errClosedWhileStarting = errors.New("the session was closed while it was starting")
 
-// launch prepares the profile and starts the session's browser.
+// baseLaunch is the launch template filled in for a session's browser, before its profile and
+// Options.Prepare: the same for a cold start and a warm pool's browser.
+func (m *Manager) baseLaunch(bin browser.Binary, engine, id string, headless bool, vp *Viewport) launcher.Options {
+	lo := m.o.Launch
+	lo.ExtraArgs = slices.Clone(lo.ExtraArgs)
+	lo.EngineArgs = slices.Clone(lo.EngineArgs)
+	lo.Env = slices.Clone(lo.Env)
+	lo.UnsetEnv = slices.Clone(lo.UnsetEnv)
+	lo.Path, lo.Engine, lo.Session = bin.Path, engine, id
+	lo.Headless = headless
+	lo.ManagedRoots = m.roots()
+	lo.EphemeralRoot = ""
+	if vp != nil {
+		lo.Window = browser.Size{Width: vp.Width, Height: vp.Height}
+	}
+	return lo
+}
+
+// launch prepares the profile and starts the session's browser: a warm pool's browser when
+// Create took one for it, else a new one.
 func (m *Manager) launch(ctx context.Context, s *Session) error {
+	s.mu.Lock()
+	w := s.warm
+	s.warm = nil
+	s.mu.Unlock()
+	if w != nil {
+		err := m.launchWarm(ctx, s, w)
+		m.returned()
+		if !errors.Is(err, errWarmUnusable) {
+			return err
+		}
+		// Launch normally instead; whatever the warm attempt set up is gone.
+		m.log.Warn("a warm browser could not be used; starting a new one", "session", s.id, "err", err)
+	}
 	cfg := s.cfg
 	dl, err := m.downloadDir(s)
 	if err != nil {
@@ -187,22 +225,21 @@ func (m *Manager) launch(ctx context.Context, s *Session) error {
 	if engine == "" {
 		engine = browser.EngineChrome
 	}
-	bin, err := m.o.Resolve(ctx, engine)
-	if err != nil {
+	var bin browser.Binary
+	s.mu.Lock()
+	resolved := s.resolved
+	s.resolved = nil
+	s.mu.Unlock()
+	if resolved != nil && resolved.engine == engine {
+		bin = resolved.bin // resolved for the warm pool's check already
+	} else if bin, err = m.o.Resolve(ctx, engine); err != nil {
 		return err
 	}
+	// A new browser: the warm pool gives up one of its own if the browsers would exceed the
+	// session limit, and holds its own launches back until this one is done.
+	defer m.coldStart()()
 
-	lo := m.o.Launch
-	lo.ExtraArgs = slices.Clone(lo.ExtraArgs)
-	lo.EngineArgs = slices.Clone(lo.EngineArgs)
-	lo.Env = slices.Clone(lo.Env)
-	lo.Path, lo.Engine, lo.Session = bin.Path, engine, s.id
-	lo.Headless = s.headless
-	lo.ManagedRoots = m.roots()
-	lo.EphemeralRoot = ""
-	if v := cfg.Viewport; v != nil {
-		lo.Window = browser.Size{Width: v.Width, Height: v.Height}
-	}
+	lo := m.baseLaunch(bin, engine, s.id, s.headless, cfg.Viewport)
 
 	var eph *ephemeralDir
 	if b != nil {

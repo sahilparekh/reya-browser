@@ -7,6 +7,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
+	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
@@ -195,4 +196,17 @@ func (p *Page) secretDrop(gone func(snapshot.DocKey, *cdp.Session) bool) {
 	if changed {
 		p.secretChangedLocked()
 	}
+}
+
+// noteSecretField tells Options.SecretField of a field a secret is about to go into. An error
+// means the secret is not to be typed.
+func (p *Page) noteSecretField(ctx context.Context, h *handle) error {
+	if p.o.SecretField == nil || h == nil {
+		return nil
+	}
+	if err := p.o.SecretField(ctx, h.sess, h.obj); err != nil {
+		return action.New(action.CodeTextRefused, "Secret text was not typed: the field could not be left out of the session's DOM recording",
+			"Retry; if it keeps failing, the operator can turn the session's DOM recording off.")
+	}
+	return nil
 }
