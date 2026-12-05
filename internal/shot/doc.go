@@ -19,7 +19,12 @@
 // image, measures again, and only if both measurements agree paints every
 // area (the convex hull of each quad, grown by a pad, every touched pixel)
 // in an opaque colour. If they differ the capture is repeated; after a few
-// tries it fails with SCREENSHOT_MASK_FAILED. A cross-site frame that cannot
+// tries it fails with SCREENSHOT_MASK_FAILED. Two equal measurements do
+// not prove the area stood still in between (it may have moved away and
+// back), so while a page with sensitive areas is captured the browser's
+// own reports of layout shifts and animations are watched as well, and any
+// that touch a sensitive area count as motion (see motion.go for what this
+// covers and what it cannot). A cross-site frame that cannot
 // be measured is covered whole. Any doubt ends in an error, never in an
 // image that might show a secret. Sensitive areas are found without running
 // page script: DOMSnapshot.captureSnapshot per frame session (open and

@@ -288,18 +288,25 @@ func (o *Options) normalize() error {
 	if o.Sensitive.Worlds == nil {
 		o.Sensitive.Worlds = o.Worlds
 	}
+	if o.Sensitive.FrameTimeout <= 0 {
+		o.Sensitive.FrameTimeout = DefaultFrameTimeout
+	}
 	return nil
 }
 
 // Capture takes a screenshot of the page behind s (a page target's
 // session). Unless Unmasked is set, sensitive areas are measured before and
 // after the browser captures, and painted over before the image is
-// encoded; if they moved in between, the capture is repeated, and after
-// Attempts tries it fails with SCREENSHOT_MASK_FAILED instead of returning
-// an image that might show them.
+// encoded; if they moved in between, or the browser reports that something
+// holding one moved or was animated meanwhile, the capture is repeated
+// (after the animation ends, when the browser says when), and after
+// Attempts tries, or at once for an animation that never ends, it fails
+// with SCREENSHOT_MASK_FAILED instead of returning an image that might show
+// them. Pages without sensitive areas pay nothing for the motion checks.
 //
 // Capture never changes the page's viewport or emulation, never scrolls,
-// and runs no script in the page. Full-page captures, and element captures
+// and runs no script in the page (reading animation keyframes and the
+// page's clock happens in our isolated world). Full-page captures, and element captures
 // outside the viewport, use captureBeyondViewport, which fires one window
 // resize event in the page (see Image.BeyondViewport).
 func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
@@ -319,7 +326,13 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 		p             plan
 		tiles         []tile
 		err           error
+		w             *watch
 	)
+	defer func() {
+		// An attempt cut short by an error still turns the reports off.
+		w.stop(ctx)
+		w.close()
+	}()
 	attempt := 0
 	dprSeen := 0.0
 	for {
@@ -327,6 +340,16 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 		if !o.Unmasked {
 			if before, err = measureWithin(ctx, s, o); err != nil {
 				return nil, maskFailed(err, "the sensitive fields of the page could not be located")
+			}
+			if before.moves() {
+				// Watch for motion from before the measurement the
+				// capture is judged by (see motion.go).
+				if w, err = startWatch(ctx, s, o, before); err != nil {
+					return nil, maskFailed(err, "the motion of the sensitive fields could not be followed")
+				}
+				if before, err = measureWithin(ctx, s, o); err != nil {
+					return nil, maskFailed(err, "the sensitive fields of the page could not be located")
+				}
 			}
 		}
 		pctx, cancel := context.WithTimeout(ctx, o.Timeout)
@@ -351,6 +374,15 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 		if before != nil {
 			regs = before.Regions
 		}
+		moved := ""
+		var seen []*Measurement
+		if before.transformed() {
+			// Script can move a transformed field without any report:
+			// measure once more at a random moment before the capture.
+			if moved, seen, err = sample(ctx, s, o, before, seen); err != nil {
+				return nil, maskFailed(err, "the sensitive fields of the page could not be located")
+			}
+		}
 		passthrough := !needsDecode(o, p, regs)
 		if tiles, err = captureTiles(ctx, s, o, p, passthrough, m.dpr); err != nil {
 			var rp *replan
@@ -359,6 +391,9 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 				// the browser used (once).
 				dprSeen = rp.dpr
 				attempt--
+				w.stop(ctx)
+				w.close()
+				w = nil
 				continue
 			}
 			return nil, err
@@ -370,12 +405,39 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 			wipe(tiles)
 			return nil, maskFailed(err, "the sensitive fields of the page could not be located")
 		}
-		if before.same(after, moveTolerance) {
+		if moved == "" && !before.same(after, moveTolerance) {
+			moved = "a sensitive field was at another place after the screenshot than before"
+		}
+		if moved == "" && before.transformed() {
+			if moved, seen, err = sample(ctx, s, o, before, seen); err != nil {
+				wipe(tiles)
+				return nil, maskFailed(err, "the sensitive fields of the page could not be located")
+			}
+		}
+		var mv motion
+		if w != nil {
+			w.beyond = p.beyond
+			mv = w.finish(ctx, append(seen, before, after)...)
+			w = nil
+			if moved == "" {
+				moved = mv.why
+			}
+		}
+		if moved == "" {
 			break
 		}
 		wipe(tiles)
-		if attempt >= o.Attempts {
-			return nil, maskFailed(nil, fmt.Sprintf("a sensitive field kept moving while the screenshot was taken (%d tries)", attempt))
+		if mv.endless || attempt >= o.Attempts {
+			return nil, maskFailed(nil, fmt.Sprintf("a sensitive field kept moving while the screenshot was taken (%d tries): %s", attempt, moved))
+		}
+		if mv.wait > 0 {
+			t := time.NewTimer(mv.wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, maskFailed(ctx.Err(), "the screenshot was cancelled")
+			}
 		}
 	}
 	img, err := finish(o, p, before, tiles)
@@ -395,6 +457,23 @@ func Capture(ctx context.Context, s *cdp.Session, o Options) (*Image, error) {
 		return again, nil
 	}
 	return img, nil
+}
+
+// sample measures the sensitive areas again after a random wait and
+// reports whether they are not where ref has them.
+func sample(ctx context.Context, s *cdp.Session, o Options, ref *Measurement, seen []*Measurement) (string, []*Measurement, error) {
+	if err := jitter(ctx); err != nil {
+		return "", seen, err
+	}
+	m, err := measureWithin(ctx, s, o)
+	if err != nil {
+		return "", seen, err
+	}
+	seen = append(seen, m)
+	if !ref.same(m, moveTolerance) {
+		return "a sensitive field was at another place shortly before or after the screenshot", seen, nil
+	}
+	return "", seen, nil
 }
 
 // measureWithin is Measure bounded by the capture timeout: a page whose
@@ -546,7 +625,7 @@ func chainTo(ctx context.Context, top, s *cdp.Session, sens Sensitive) ([]frameM
 		if sens.FrameTimeout <= 0 {
 			sens.FrameTimeout = DefaultFrameTimeout
 		}
-		m, rendered, err := ownerMap(ctx, parent, s, sens)
+		m, _, rendered, err := ownerMap(ctx, parent, s, sens)
 		if err != nil {
 			return nil, captureFailed(err)
 		}

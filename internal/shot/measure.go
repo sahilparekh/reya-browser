@@ -101,6 +101,9 @@ type Measurement struct {
 	Viewport Rect
 	// Content is the whole document, in page coordinates.
 	Content Rect
+
+	// scopes are the sessions whose content can move a region, by id.
+	scopes scopes
 }
 
 // Polys returns the outlines of all regions.
@@ -135,6 +138,12 @@ type level struct {
 	s     *cdp.Session
 	chain []frameMap
 	top   bool
+	// up[i] is the session that chain[i] maps into, and owners[i] the
+	// nodes of up[i] that hold the frame chain[i] maps (its owner element
+	// and that element's ancestors).
+	up     []*cdp.Session
+	owners []map[cdproto.BackendNodeID]bool
+	turned []bool // owners[i] is drawn with a transform
 }
 
 // Measure finds the sensitive areas of the page behind s (a page
@@ -151,7 +160,7 @@ func Measure(ctx context.Context, s *cdp.Session, sens Sensitive) (*Measurement,
 	if err != nil {
 		return nil, err
 	}
-	m := &Measurement{}
+	m := &Measurement{scopes: scopes{}}
 	if vv := lm.CSSVisualViewport; vv != nil {
 		m.Viewport = Rect{vv.PageX, vv.PageY, vv.ClientWidth, vv.ClientHeight}
 	} else if lv := lm.CSSLayoutViewport; lv != nil {
@@ -208,9 +217,10 @@ func Measure(ctx context.Context, s *cdp.Session, sens Sensitive) (*Measurement,
 				}
 				// The frame's content is unknown: cover the whole frame,
 				// which also covers every frame inside it.
-				r.regions = nil
+				r.regions, r.scopes = nil, scopes{}
 				if p := mapChain(l.chain[0].box().Polygon(), l.chain); len(p) > 0 {
 					r.regions = []Region{{Kind: KindFrame, Poly: p}}
+					r.scopes.noteChain(l, l.chain[0].box().Polygon(), false)
 				}
 				for _, c := range kids(l.s) {
 					dropSubtree(c, kids, fields)
@@ -221,6 +231,7 @@ func Measure(ctx context.Context, s *cdp.Session, sens Sensitive) (*Measurement,
 				reg.Poly = reg.Poly.Translate(m.Viewport.X, m.Viewport.Y)
 				m.Regions = append(m.Regions, reg)
 			}
+			m.scopes.merge(r.scopes)
 			for _, c := range r.children {
 				if !c.rendered {
 					// A frame without a box shows nothing; its flagged
@@ -228,7 +239,13 @@ func Measure(ctx context.Context, s *cdp.Session, sens Sensitive) (*Measurement,
 					dropSubtree(c.s, kids, fields)
 					continue
 				}
-				next = append(next, level{s: c.s, chain: append([]frameMap{c.m}, l.chain...)})
+				next = append(next, level{
+					s:      c.s,
+					chain:  append([]frameMap{c.m}, l.chain...),
+					up:     append([]*cdp.Session{l.s}, l.up...),
+					owners: append([]map[cdproto.BackendNodeID]bool{c.owner}, l.owners...),
+					turned: append([]bool{c.turned}, l.turned...),
+				})
 			}
 		}
 		batch = next
@@ -245,11 +262,14 @@ const maxParallelFrames = 8
 type childFrame struct {
 	s        *cdp.Session
 	m        frameMap
+	owner    map[cdproto.BackendNodeID]bool // the frame's owner element and its ancestors, in the parent
+	turned   bool                           // the owner element or an ancestor has a transform
 	rendered bool
 }
 
 type levelResult struct {
 	regions  []Region
+	scopes   scopes
 	children []childFrame
 	err      error
 }
@@ -263,18 +283,23 @@ func runLevel(ctx context.Context, l level, sens Sensitive, flagged []cdproto.Ba
 		defer cancel()
 	}
 	var r levelResult
-	if r.regions, r.err = measureLevel(ctx, l, sens, flagged); r.err != nil {
+	var t *tree
+	if r.regions, r.scopes, t, r.err = measureLevel(ctx, l, sens, flagged); r.err != nil {
 		return r
 	}
 	cs := kids(l.s)
 	sort.Slice(cs, func(i, j int) bool { return cs[i].TargetID() < cs[j].TargetID() })
 	for _, c := range cs {
-		fm, rendered, err := ownerMap(ctx, l.s, c, sens)
+		fm, owner, rendered, err := ownerMap(ctx, l.s, c, sens)
 		if err != nil {
 			r.err = fmt.Errorf("shot: locating a cross-site frame: %w", err)
 			return r
 		}
-		r.children = append(r.children, childFrame{s: c, m: fm, rendered: rendered})
+		rel := map[cdproto.BackendNodeID]bool{}
+		if owner != 0 {
+			t.ancestors(owner, rel)
+		}
+		r.children = append(r.children, childFrame{s: c, m: fm, owner: rel, turned: t.transformed(owner), rendered: rendered})
 	}
 	return r
 }
@@ -287,45 +312,58 @@ func dropSubtree(s *cdp.Session, kids func(*cdp.Session) []*cdp.Session, fields 
 }
 
 // measureLevel returns the regions of one session in top-level viewport
-// coordinates.
-func measureLevel(ctx context.Context, l level, sens Sensitive, flagged []cdproto.BackendNodeID) ([]Region, error) {
+// coordinates, what in the session and its parents can move them (see
+// scope), and the session's node tree.
+func measureLevel(ctx context.Context, l level, sens Sensitive, flagged []cdproto.BackendNodeID) ([]Region, scopes, *tree, error) {
 	type node struct {
 		id   cdproto.BackendNodeID
 		kind string
 	}
 	var nodes []node
-	if !sens.NoDetect {
-		found, err := detect(ctx, l.s)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range found {
-			nodes = append(nodes, node{f.id, f.kind})
-		}
+	found, t, err := detect(ctx, l.s, !sens.NoDetect)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, f := range found {
+		nodes = append(nodes, node{f.id, f.kind})
 	}
 	for _, id := range flagged {
 		nodes = append(nodes, node{id, KindFlagged})
 	}
 	var out []Region
-	if sens.Match != nil {
-		matched, err := matchLevel(ctx, l, sens)
-		if err != nil {
-			return nil, err
+	sc := scopes{}
+	add := func(kind string, q Polygon, ids ...cdproto.BackendNodeID) {
+		p := mapChain(q, l.chain)
+		if len(p) == 0 {
+			return
 		}
-		out = append(out, matched...)
+		out = append(out, Region{Kind: kind, Poly: p})
+		local := sc.get(l.s)
+		for _, id := range ids {
+			t.relatives(id, local.related)
+			local.transformed = local.transformed || t.transformed(id)
+		}
+		sc.noteChain(l, q, true)
+	}
+	if sens.Match != nil {
+		polys, ids, err := matchLevel(ctx, l, sens)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, q := range polys {
+			add(KindMatched, q, ids...)
+		}
 	}
 	for _, n := range nodes {
 		quads, err := contentQuads(ctx, l.s, n.id)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		for _, q := range quads {
-			if p := mapChain(q, l.chain); len(p) > 0 {
-				out = append(out, Region{Kind: n.kind, Poly: p})
-			}
+			add(n.kind, q, n.id)
 		}
 	}
-	return out, nil
+	return out, sc, t, nil
 }
 
 // contentQuads returns the node's quads in its session's viewport, or none
@@ -361,25 +399,26 @@ func notRendered(err error) bool {
 const jsViewportSize = `function(){return [innerWidth, innerHeight]}`
 
 // ownerMap returns the map of the cross-site frame of session child into
-// its parent's viewport. rendered is false when the frame's owner element
+// its parent's viewport, and the backend id of the frame's owner element in
+// the parent (zero when unknown). rendered is false when the owner element
 // has no box (display:none), so nothing of the frame is drawn.
-func ownerMap(ctx context.Context, parent, child *cdp.Session, sens Sensitive) (frameMap, bool, error) {
+func ownerMap(ctx context.Context, parent, child *cdp.Session, sens Sensitive) (frameMap, cdproto.BackendNodeID, bool, error) {
 	owner, err := cdproto.Call(ctx, parent, dom.GetFrameOwner, dom.GetFrameOwnerParams{FrameID: cdproto.FrameID(child.TargetID())})
 	if err != nil {
 		if notRendered(err) || frameGone(err) {
-			return frameMap{}, false, nil
+			return frameMap{}, 0, false, nil
 		}
-		return frameMap{}, false, err
+		return frameMap{}, 0, false, err
 	}
 	box, err := cdproto.Call(ctx, parent, dom.GetBoxModel, dom.GetBoxModelParams{BackendNodeID: owner.BackendNodeID})
 	if err != nil {
 		if notRendered(err) {
-			return frameMap{}, false, nil
+			return frameMap{}, 0, false, nil
 		}
-		return frameMap{}, false, err
+		return frameMap{}, 0, false, err
 	}
 	if box.Model == nil || len(box.Model.Content) < 8 {
-		return frameMap{}, false, nil
+		return frameMap{}, 0, false, nil
 	}
 	c := box.Model.Content
 	m := frameMap{
@@ -405,9 +444,9 @@ func ownerMap(ctx context.Context, parent, child *cdp.Session, sens Sensitive) (
 		m.w, m.h = hypot(m.a), hypot(m.b)
 	}
 	if m.w <= 0 || m.h <= 0 {
-		return frameMap{}, false, nil
+		return frameMap{}, 0, false, nil
 	}
-	return m, true, nil
+	return m, owner.BackendNodeID, true, nil
 }
 
 func frameGone(err error) bool {
@@ -428,30 +467,42 @@ type detected struct {
 // snapshotResult is the part of DOMSnapshot.captureSnapshot that detect
 // reads. Input values are never decoded.
 type snapshotResult struct {
-	Documents []struct {
-		Nodes struct {
-			NodeName      []int64   `json:"nodeName"`
-			BackendNodeID []int64   `json:"backendNodeId"`
-			Attributes    [][]int64 `json:"attributes"`
-		} `json:"nodes"`
-		Layout struct {
-			NodeIndex []int64   `json:"nodeIndex"`
-			Styles    [][]int64 `json:"styles"`
-		} `json:"layout"`
-	} `json:"documents"`
-	Strings []string `json:"strings"`
+	Documents []snapshotDoc `json:"documents"`
+	Strings   []string      `json:"strings"`
+}
+
+type snapshotDoc struct {
+	Nodes struct {
+		ParentIndex          []int64   `json:"parentIndex"`
+		NodeName             []int64   `json:"nodeName"`
+		BackendNodeID        []int64   `json:"backendNodeId"`
+		Attributes           [][]int64 `json:"attributes"`
+		ContentDocumentIndex struct {
+			Index []int64 `json:"index"`
+			Value []int64 `json:"value"`
+		} `json:"contentDocumentIndex"`
+	} `json:"nodes"`
+	Layout struct {
+		NodeIndex []int64   `json:"nodeIndex"`
+		Styles    [][]int64 `json:"styles"`
+	} `json:"layout"`
 }
 
 // detect finds the sensitive elements that are rendered in session s
 // (its main frame, same-site frames and shadow trees, open or closed),
-// in document order.
-func detect(ctx context.Context, s *cdp.Session) ([]detected, error) {
+// in document order, unless find is false. It also returns the node tree of
+// the session, which says what can move them.
+func detect(ctx context.Context, s *cdp.Session, find bool) ([]detected, *tree, error) {
 	var res snapshotResult
 	err := s.Call(ctx, "DOMSnapshot.captureSnapshot", map[string]any{
-		"computedStyles": []string{"-webkit-text-security"},
+		"computedStyles": snapshotStyles,
 	}, &res)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	t := buildTree(&res)
+	if !find {
+		return nil, t, nil
 	}
 	str := func(i int64) string {
 		if i >= 0 && int(i) < len(res.Strings) {
@@ -495,7 +546,7 @@ func detect(ctx context.Context, s *cdp.Session) ([]detected, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, t, nil
 }
 
 // otpName matches names and ids of one-time-code fields.
@@ -563,14 +614,15 @@ func camelSplit(s string) string {
 func hypot(p Point) float64 { return math.Hypot(p.X, p.Y) }
 
 // matchLevel asks Sensitive.Match about one session's layout snapshot and
-// returns the boxes of the nodes it picked, in top-level viewport
-// coordinates.
-func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Region, error) {
+// returns the boxes of the nodes it picked, in the session's viewport
+// coordinates, with the backend ids of the picked nodes.
+func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Polygon, []cdproto.BackendNodeID, error) {
 	snap, err := cdproto.Call(ctx, l.s, domsnapshot.CaptureSnapshot, domsnapshot.CaptureSnapshotParams{ComputedStyles: []string{}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Region
+	var out []Polygon
+	var ids []cdproto.BackendNodeID
 	for di, d := range snap.Documents {
 		if d == nil || d.Nodes == nil {
 			continue
@@ -579,19 +631,22 @@ func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Region, error) 
 		if len(picked) == 0 {
 			continue
 		}
+		for _, i := range picked {
+			if i >= 0 && i < len(d.Nodes.BackendNodeID) {
+				ids = append(ids, d.Nodes.BackendNodeID[i])
+			}
+		}
 		entries := matchEntries(d, snap.Strings, picked)
 		if di == 0 {
 			// The session's own document: its layout boxes are in document
 			// coordinates of the same snapshot as the text, in device pixels.
 			zoom, err := layoutZoom(ctx, l.s, d)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, r := range entryBoxes(d, entries) {
 				r = Rect{(r.X - d.ScrollOffsetX) / zoom, (r.Y - d.ScrollOffsetY) / zoom, r.W / zoom, r.H / zoom}
-				if p := mapChain(r.Polygon(), l.chain); len(p) > 0 {
-					out = append(out, Region{Kind: KindMatched, Poly: p})
-				}
+				out = append(out, r.Polygon())
 			}
 			continue
 		}
@@ -601,19 +656,15 @@ func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Region, error) 
 		for _, id := range entryNodes(d, entries) {
 			quads, err := contentQuads(ctx, l.s, id)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if len(quads) == 0 {
-				return nil, errors.New("shot: a node showing sensitive text disappeared while it was located")
+				return nil, nil, errors.New("shot: a node showing sensitive text disappeared while it was located")
 			}
-			for _, q := range quads {
-				if p := mapChain(q, l.chain); len(p) > 0 {
-					out = append(out, Region{Kind: KindMatched, Poly: p})
-				}
-			}
+			out = append(out, quads...)
 		}
 	}
-	return out, nil
+	return out, ids, nil
 }
 
 // matchEntries returns the layout entries that draw the picked nodes of d,
