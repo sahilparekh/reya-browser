@@ -68,6 +68,9 @@ type openRequest struct {
 	done chan struct{} // closed once the value was provided, or the request was cancelled
 	// cancelled says why the request ended without an answer (guarded by hitlState.mu).
 	cancelled string
+	// taken: an answer is being stored. The request stays listed meanwhile, so a wait that
+	// starts now still finds it; ended: done is closed (both guarded by hitlState.mu).
+	taken, ended bool
 }
 
 // hitlState holds the secret-use log and the open requests of a Service.
@@ -360,11 +363,21 @@ func (s *Service) closeRequest(id, why string) *openRequest {
 	defer s.hitl.mu.Unlock()
 	r := s.hitl.reqs[id]
 	if r != nil {
-		delete(s.hitl.reqs, id)
+		s.endRequestLocked(r, why)
+	}
+	return r
+}
+
+// endRequestLocked drops r and wakes its waiters, once; why says it was cancelled.
+func (s *Service) endRequestLocked(r *openRequest, why string) {
+	if s.hitl.reqs[r.ID] == r {
+		delete(s.hitl.reqs, r.ID)
+	}
+	if !r.ended {
+		r.ended = true
 		r.cancelled = why
 		close(r.done)
 	}
-	return r
 }
 
 // cancelRequests cancels the open requests of a session that closed: nobody can answer them.
@@ -421,8 +434,11 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 	now := time.Now()
 	s.hitl.mu.Lock()
 	r := s.hitl.reqs[id]
+	if r != nil && (r.taken || r.ended) {
+		r = nil
+	}
 	if r != nil {
-		delete(s.hitl.reqs, id)
+		r.taken = true
 	}
 	s.hitl.mu.Unlock()
 	if r == nil {
@@ -431,9 +447,8 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 	}
 	end := func(why string) {
 		s.hitl.mu.Lock()
-		r.cancelled = why
+		s.endRequestLocked(r, why)
 		s.hitl.mu.Unlock()
-		close(r.done)
 	}
 	// putBack leaves the request open after a refused answer (unless its session has gone).
 	putBack := func() {
@@ -442,9 +457,7 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 			return
 		}
 		s.hitl.mu.Lock()
-		if s.hitl.reqs != nil {
-			s.hitl.reqs[id] = r
-		}
+		r.taken = false
 		s.hitl.mu.Unlock()
 	}
 	if now.After(r.ExpiresAt) {
@@ -493,7 +506,7 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 		putBack()
 		return SecretRequest{}, "", err
 	}
-	close(r.done)
+	end("")
 	s.publish(r.SessionID, EventSecretProvided, map[string]any{"request_id": id, "name": r.Name, "session": r.Session, "sites": list})
 	s.logSecret(secretlog.Entry{Action: secretlog.ActionProvided, Name: r.Name, Session: r.Session, Site: r.PageSite, Detail: store})
 	out := r.SecretRequest
