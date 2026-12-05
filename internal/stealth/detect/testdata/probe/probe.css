@@ -1,0 +1,7 @@
+body { margin: 0; font: 14px sans-serif; min-height: 1200px; }
+#popup-btn { position: absolute; left: 40px; top: 40px; width: 160px; height: 36px; }
+#blank-link { position: absolute; left: 240px; top: 48px; }
+#target { position: absolute; left: 520px; top: 340px; width: 140px; height: 40px; }
+#field { position: absolute; left: 60px; top: 440px; width: 300px; height: 24px; }
+pre { display: none; }
+iframe { position: absolute; left: 0; top: 700px; border: 0; }
