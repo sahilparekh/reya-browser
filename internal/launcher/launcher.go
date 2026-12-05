@@ -105,6 +105,9 @@ type Options struct {
 	// Env holds extra environment entries (KEY=value) for the browser process
 	// only. Secrets belong here, never in the command line.
 	Env []string
+	// UnsetEnv names variables taken out of the inherited environment before Env is added (a
+	// virtual display's launch drops the Wayland variables and the session's own display).
+	UnsetEnv []string
 
 	// StartTimeout bounds start-up until the first CDP reply. Zero means
 	// DefaultStartTimeout.
@@ -234,7 +237,7 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 	}
 	// Engine switches may repeat a list switch of the base set; Chrome would keep only the last.
 	args := browser.MergeListSwitches(append(slices.Clone(flags.Args), o.EngineArgs...))
-	env := append(InheritedEnv(os.Environ()), o.Env...)
+	env := append(withoutEnv(InheritedEnv(os.Environ()), o.UnsetEnv), o.Env...)
 	if err := checkDisplay(host.GOOS, o.Headless, env); err != nil {
 		return nil, err
 	}
@@ -401,6 +404,7 @@ func (b *Browser) Options() Options {
 	o.ExtraArgs = slices.Clone(o.ExtraArgs)
 	o.EngineArgs = slices.Clone(o.EngineArgs)
 	o.Env = slices.Clone(o.Env)
+	o.UnsetEnv = slices.Clone(o.UnsetEnv)
 	o.ManagedRoots = slices.Clone(o.ManagedRoots)
 	return o
 }
@@ -501,7 +505,7 @@ func checkDisplay(goos string, headless bool, env []string) error {
 	}
 	return action.New(browser.CodeDisplayUnavailable,
 		"a headful browser needs a display, and neither DISPLAY nor WAYLAND_DISPLAY is set",
-		"Launch with headless:true, or run under a display (for example xvfb-run).")
+		"Launch with headless:true, or run under a display (with display.mode auto or virtual, Reya Browser starts Xvfb for headed sessions).")
 }
 
 // envValue returns the last value of key in env (exec uses the last one).

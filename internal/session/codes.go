@@ -21,4 +21,11 @@ const (
 	CodeConfigInvalid action.Code = "SESSION_CONFIG_INVALID"
 	// CodeShuttingDown: the service is stopping and takes no new sessions.
 	CodeShuttingDown action.Code = "SESSION_SHUTTING_DOWN"
+	// CodePaused: the session is paused for a person; driving calls (and, for a private pause,
+	// reads) are refused until it is resumed. The message says who paused it and why.
+	CodePaused action.Code = "SESSION_PAUSED"
+	// CodeNotPaused: a resume of a session that is not paused.
+	CodeNotPaused action.Code = "SESSION_NOT_PAUSED"
+	// CodeHeadless: the call needs the session's browser window, and it runs without one.
+	CodeHeadless action.Code = "SESSION_HEADLESS"
 )

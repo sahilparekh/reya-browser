@@ -114,14 +114,14 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.Recorder = network.New(network.Config{
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
-		OnDocument: rt.pace.observe,
+		OnDocument: rt.pace.observe, Private: rt.private,
 	})
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
 		BeforeChange: rt.beforeChange})
 	var cmask console.Masker = svc.masker
 	rt.Console = console.New(console.Config{
 		Session: rt.id, Bus: svc.bus, Masker: cmask, Redactor: rt.redactor,
-		RequestRef: rt.Recorder.RequestRef, Logger: svc.log,
+		RequestRef: rt.Recorder.RequestRef, Logger: svc.log, Private: rt.private,
 	})
 	return rt
 }
@@ -136,6 +136,13 @@ func metaBytesFor(entries int) int64 {
 
 // ID returns the session id.
 func (rt *Session) ID() string { return rt.id }
+
+// private reports whether the session is under a private pause now: what is captured then is
+// the person's, and is marked so agents never see it.
+func (rt *Session) private() bool {
+	ss := rt.svc.mgr.Lookup(rt.id)
+	return ss != nil && ss.PrivatelyPaused()
+}
 
 // Name returns the session name.
 func (rt *Session) Name() string { return rt.name }
@@ -174,6 +181,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	}
 	d := cfg.Policy.Dialog
 	to := tabs.Options{
+		Private: rt.private,
 		Session: rt.id,
 		Bus:     tabBus{Bus: rt.svc.bus, closed: rt.pace.forget},
 		Worlds:  inst.Worlds,
@@ -401,7 +409,7 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		SecretArmed:   b.rt.armed(tab),
 		Mask:          b.rt.svc.Mask,
 		Tab:           tab,
-		Activation:    activation(b.rt.headless, b.rt.svc.cfg.Browser.RaiseWindow),
+		Activation:    activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
 		Logger:        b.rt.svc.log,
 	})
 	if err != nil {
@@ -413,7 +421,8 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 }
 
 // activation picks how input reaches a background tab. A headless browser has no window to
-// raise. A headed one is shared with a person: a tab is made active only inside a window that
+// raise, nor does anyone share a virtual display with it (pass headless for both). A headed one
+// on a real display is shared with a person: a tab is made active only inside a window that
 // already has the focus (else TAB_HIDDEN says how to bring it forward), unless
 // browser.raise_window allows raising the window.
 func activation(headless, raise bool) page.Activation {

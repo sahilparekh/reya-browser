@@ -187,6 +187,10 @@ func Load(opts Options) (*Loaded, error) {
 		for _, k := range set {
 			l.origins[k] = Origin{Source: SourceFile, Name: path}
 		}
+		if slices.Contains(set, "policy.pause_on_captcha") {
+			l.Warnings = append(l.Warnings, path+": policy.pause_on_captcha is no longer used and has no effect; "+
+				`set walls.on_detect = "pause" to hand a session to a person when a page puts up a wall`)
+		}
 		if slices.Contains(set, "server.api_token") || slices.Contains(set, "server.operator_token") {
 			if w := loosePermissions(path); w != "" {
 				l.Warnings = append(l.Warnings, w)

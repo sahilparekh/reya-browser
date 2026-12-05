@@ -494,7 +494,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		e.Navigation = true
 		if p.RedirectResponse == nil {
 			r.navs[e.Tab] = navMark{seq: e.Seq, start: e.Start, id: e.ID}
-			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1})
+			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1, private: e.Private})
 			if len(r.pages) > 1024 {
 				r.pages = slices.Clone(r.pages[len(r.pages)-1024:])
 			}

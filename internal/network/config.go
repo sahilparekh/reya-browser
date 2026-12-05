@@ -181,6 +181,9 @@ type Config struct {
 	// document request (redirect hops included), after the recorder stored it
 	// and outside its lock. It must not block.
 	OnDocument func(DocumentResponse)
+	// Private, if set, reports whether what is captured now is private to a person (a private
+	// pause): such entries are marked and hidden from agents.
+	Private func() bool
 }
 
 // DocumentResponse is a server's answer to a tab's main-frame document

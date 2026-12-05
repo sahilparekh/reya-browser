@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/display"
 )
 
 // doctor --json prints one object with ok, version, os and a check per area, each with a name,
@@ -27,6 +29,9 @@ func TestDoctorJSONShape(t *testing.T) {
 		discover: func(context.Context, config.Browser, string) (browser.Binary, []string, error) {
 			return browser.Binary{Engine: "chrome", Channel: browser.ChannelStable, Path: "/opt/chrome", Version: "140.0.7339.80",
 				Major: 140, Source: browser.SourceSystem}, nil, nil
+		},
+		display: func(config.Config) displayProbe {
+			return displayProbe{goos: "darwin", native: display.Native{Kind: display.KindMacOS}}
 		},
 	}
 	// A profile folder others can read is reported.
@@ -68,7 +73,7 @@ func TestDoctorJSONShape(t *testing.T) {
 			t.Errorf("check %+v", c)
 		}
 	}
-	want := []string{"config", "browser", "libraries", "cft", "vault", "profiles", "daemon", "geo"}
+	want := []string{"config", "browser", "libraries", "cft", "vault", "profiles", "daemon", "geo", "display"}
 	if !slices.Equal(names, want) {
 		t.Errorf("checks %v, want %v", names, want)
 	}
@@ -95,5 +100,59 @@ func TestDoctorJSONShape(t *testing.T) {
 		if !bytes.Contains(out.Bytes(), []byte(n)) {
 			t.Errorf("text report lacks %s:\n%s", n, out.String())
 		}
+	}
+}
+
+// The display check: what headed sessions would use, Xvfb with its version, or the install hint;
+// it fails only when headed sessions are asked for and cannot start.
+func TestDoctorDisplay(t *testing.T) {
+	cfg := config.Default(testDirs(t))
+	x11 := display.Native{Kind: display.KindX11, Name: ":0"}
+	none := display.Native{Problems: []string{"DISPLAY=:9: no X server answers on /tmp/.X11-unix/X9"}}
+	for _, c := range []struct {
+		name     string
+		mode     string
+		headless string
+		probe    displayProbe
+		status   string
+		want     []string
+	}{
+		{"macOS", "auto", "auto", displayProbe{goos: "darwin", native: display.Native{Kind: display.KindMacOS}}, checkOK, []string{"macOS display"}},
+		{"desktop", "auto", "auto", displayProbe{goos: "linux", native: x11}, checkOK, []string{"X display :0 found"}},
+		{"desktop and Xvfb", "auto", "auto", displayProbe{goos: "linux", native: x11, xvfb: "/usr/bin/Xvfb", version: "21.1.4"}, checkOK,
+			[]string{"X display :0 found", "Xvfb 21.1.4 at /usr/bin/Xvfb"}},
+		{"server with Xvfb", "auto", "auto", displayProbe{goos: "linux", native: none, xvfb: "/usr/bin/Xvfb", version: "21.1.4"}, checkOK,
+			[]string{"no X server answers", "virtual display from Xvfb 21.1.4 at /usr/bin/Xvfb"}},
+		{"virtual mode", "virtual", "auto", displayProbe{goos: "linux", native: x11, xvfb: "/usr/bin/Xvfb"}, checkOK,
+			[]string{"display.mode is virtual"}},
+		{"server without Xvfb", "auto", "auto", displayProbe{goos: "linux", native: none}, checkWarn,
+			[]string{"Xvfb is not installed", "Install Xvfb", "headless"}},
+		{"headed asked, no Xvfb", "auto", "false", displayProbe{goos: "linux", native: none}, checkFail, []string{"Xvfb is not installed"}},
+		{"native mode on a server", "native", "auto", displayProbe{goos: "linux", native: none, xvfb: "/usr/bin/Xvfb"}, checkWarn,
+			[]string{"display.mode is native"}},
+	} {
+		cfg.Display.Mode, cfg.Browser.Headless = c.mode, c.headless
+		probed := false
+		env := doctorEnv{display: func(config.Config) displayProbe { probed = true; return c.probe }}
+		got := doctorDisplay(env, cfg)
+		if !probed || got.Name != "display" || got.Status != c.status {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(got.Summary, w) {
+				t.Errorf("%s: summary %q lacks %q", c.name, got.Summary, w)
+			}
+		}
+	}
+}
+
+// The real probe starts no display: it only reads the environment and asks Xvfb its version.
+func TestDoctorDisplayProbeStartsNothing(t *testing.T) {
+	p := probeDisplay(config.Default(testDirs(t)))
+	if p.goos == "" {
+		t.Fatal("no OS")
+	}
+	if p.goos != "linux" && !p.native.Found() {
+		t.Errorf("no native display on %s", p.goos)
 	}
 }

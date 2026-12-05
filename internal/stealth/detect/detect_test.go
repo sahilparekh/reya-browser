@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/browserslot"
 	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/launcher/chrometest"
 	"github.com/reya-ai/reya-browser/internal/stealth"
 )
@@ -41,6 +43,10 @@ func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 	browserslot.Acquire(t) // before the browser starts, so it closes before the slot is given back
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
+	var vd *display.Lease
+	if !headless {
+		vd = virtualDisplay(t, ctx)
+	}
 	h, err := Start(ctx, Options{
 		BrowserPath: path,
 		Headless:    headless,
@@ -48,9 +54,16 @@ func startHarness(t *testing.T, headless bool) (*Harness, context.Context) {
 		WorkDir:     t.TempDir(),
 		NoSandbox:   os.Getenv("REYA_TEST_CHROME_NO_SANDBOX") == "1",
 		SoftwareGL:  os.Getenv("CI") != "",
+		Display:     vd,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if vd != nil {
+		if s := h.persona.Screen; s.Width != vd.Size().Width || s.Height != vd.Size().Height {
+			t.Fatalf("the virtual display is %s but the persona's screen is %dx%d", vd.Size(), s.Width, s.Height)
+		}
+		t.Logf("headed run on the virtual display %s (%s, Xvfb pid %d), no window manager", vd.Display(), vd.Size(), vd.PID())
 	}
 	t.Cleanup(func() {
 		if err := h.Close(); err != nil {
@@ -247,6 +260,49 @@ func regressionGuards(t *testing.T, ctx context.Context, h *Harness) {
 // headedEnv opts in to the headed run, which opens a visible window.
 const headedEnv = "REYA_TEST_STEALTH_HEADED"
 
+// virtualEnv=1 runs the headed checks on a virtual display (package display, Xvfb) even where
+// there is a display, and makes a missing Xvfb a failure. Without it, a Linux machine without a
+// display uses one when Xvfb is installed.
+const virtualEnv = "REYA_TEST_VIRTUAL_DISPLAY"
+
+// canVirtual reports whether the headed run can have a virtual display.
+func canVirtual() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	_, err := display.FindXvfb("")
+	return err == nil || os.Getenv(virtualEnv) == "1"
+}
+
+// virtualDisplay starts the virtual display a headed session would get on this machine, sized
+// like the persona's screen, through the product's display manager; nil when the run uses the
+// machine's own display.
+func virtualDisplay(t *testing.T, ctx context.Context) *display.Lease {
+	t.Helper()
+	if runtime.GOOS != "linux" || (hasDisplay() && os.Getenv(virtualEnv) != "1") {
+		return nil
+	}
+	m, err := display.New(display.Options{Mode: display.ModeVirtual, Dir: filepath.Join(t.TempDir(), "display")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	// The persona Start derives (same seed and location): its screen is the display's size.
+	p, err := stealth.Derive(stealth.DetectHost(), stealth.DeriveOptions{Seed: defaultSeed, Geo: testGeo, Pinned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := m.Acquire(ctx, display.Request{Session: "detect", Screen: display.Size{Width: p.Screen.Width, Height: p.Screen.Height}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l == nil {
+		t.Fatal("no virtual display")
+	}
+	t.Cleanup(l.Release)
+	return l
+}
+
 func hasDisplay() bool {
 	switch runtime.GOOS {
 	case "darwin", "windows":
@@ -257,13 +313,13 @@ func hasDisplay() bool {
 
 // TestHeaded is TestHeadless with a visible window. It opens one on the
 // screen, so it runs only when REYA_TEST_STEALTH_HEADED=1 and a display is
-// available.
+// available: the machine's, or on Linux a virtual one (see virtualDisplay).
 func TestHeaded(t *testing.T) {
 	if os.Getenv(headedEnv) != "1" {
 		t.Skip("set " + headedEnv + "=1 to run the headed checks (opens a browser window)")
 	}
-	if !hasDisplay() {
-		t.Skip("no display")
+	if !hasDisplay() && !canVirtual() {
+		t.Skip("no display, and no Xvfb for a virtual one")
 	}
 	h, ctx := startHarness(t, false)
 	rep, err := h.Run(ctx)

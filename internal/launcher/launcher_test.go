@@ -570,3 +570,31 @@ func TestLaunchInUseHeldUntilExit(t *testing.T) {
 	}
 	assertNoProfilesLeft(t, o.EphemeralRoot)
 }
+
+// A launch on a virtual display takes the inherited display variables out and adds its own: the
+// browser sees only those.
+func TestLaunchUnsetEnv(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	t.Setenv("DISPLAY", ":0")
+	argsFile := filepath.Join(t.TempDir(), "args.json")
+	o := fakeOptions(t, fakebrowser.Config{ArgsFile: argsFile})
+	o.UnsetEnv = []string{"WAYLAND_DISPLAY", "DISPLAY"}
+	o.Env = append(o.Env, "DISPLAY=:42")
+	b := launchFake(t, o)
+	a, err := fakebrowser.ReadArgs(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var displays []string
+	for _, kv := range a.Env {
+		if strings.HasPrefix(kv, "WAYLAND_DISPLAY=") || strings.HasPrefix(kv, "DISPLAY=") {
+			displays = append(displays, kv)
+		}
+	}
+	if !slices.Equal(displays, []string{"DISPLAY=:42"}) {
+		t.Errorf("display variables %v", displays)
+	}
+	if got := b.Options().UnsetEnv; !slices.Equal(got, o.UnsetEnv) {
+		t.Errorf("a relaunch would unset %v", got)
+	}
+}

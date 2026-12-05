@@ -18,6 +18,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/cft"
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/stealth/geo"
 	"github.com/reya-ai/reya-browser/internal/vault"
@@ -55,6 +56,8 @@ type doctorEnv struct {
 	cft     func(*cft.Options)
 	// discover replaces browser discovery (tests).
 	discover func(ctx context.Context, b config.Browser, cache string) (browser.Binary, []string, error)
+	// display replaces the display probe (tests).
+	display func(config.Config) displayProbe
 }
 
 func defaultDoctorEnv() doctorEnv {
@@ -119,6 +122,7 @@ func runDoctor(args []string, env doctorEnv, stdout, stderr io.Writer) int {
 	add(doctorProfiles(dirs))
 	add(doctorDaemon(env, cfg, dirs))
 	add(doctorGeo(cfg, dirs))
+	add(doctorDisplay(env, cfg))
 	return printDoctor(rep, *jsonOut, stdout)
 }
 
@@ -418,6 +422,80 @@ func doctorGeo(cfg config.Config, dirs config.Dirs) doctorCheck {
 	if st.Stale {
 		c.Status = checkWarn
 		c.Summary = fmt.Sprintf("release %s is stale (not confirmed within the refresh interval)", st.Release)
+	}
+	return c
+}
+
+// displayProbe is what the display check reads.
+type displayProbe struct {
+	goos    string
+	native  display.Native
+	xvfb    string // the Xvfb executable; "" when there is none
+	version string // its version, when it said
+}
+
+// probeDisplay looks for a display and for Xvfb. It starts nothing: Xvfb is only asked for its
+// version.
+func probeDisplay(config.Config) displayProbe {
+	p := displayProbe{goos: goruntime.GOOS, native: display.Detect()}
+	if p.goos != "linux" {
+		return p
+	}
+	if x, err := display.FindXvfb(""); err == nil {
+		p.xvfb = x
+		p.version = display.XvfbVersion(context.Background(), x)
+	}
+	return p
+}
+
+// doctorDisplay says which display headed sessions would use.
+func doctorDisplay(env doctorEnv, cfg config.Config) doctorCheck {
+	probe := env.display
+	if probe == nil {
+		probe = probeDisplay
+	}
+	p := probe(cfg)
+	mode := cmp.Or(cfg.Display.Mode, display.ModeAuto)
+	c := doctorCheck{Name: "display", Status: checkOK, Details: map[string]any{"mode": mode, "native": p.native}}
+	if p.goos != "linux" {
+		c.Summary = p.native.String()
+		return c
+	}
+	xvfb := "Xvfb"
+	if p.xvfb != "" {
+		c.Details["xvfb"], c.Details["xvfb_version"] = p.xvfb, p.version
+		if p.version != "" {
+			xvfb += " " + p.version
+		}
+		xvfb += " at " + p.xvfb
+	}
+	// A headed session is what needs a display: one asked for by browser.headless = false, or
+	// every session with display.mode virtual.
+	headed := cfg.Browser.Headless == "false" || mode == display.ModeVirtual
+	switch {
+	case p.native.Found() && mode != display.ModeVirtual:
+		c.Summary = p.native.String() + " found"
+		if p.xvfb != "" {
+			c.Summary += "; " + xvfb + " is installed too"
+		}
+	case mode == display.ModeOff || mode == display.ModeNative:
+		c.Status, c.Summary = checkWarn, p.native.String()+" and display.mode is "+mode+": headed sessions cannot start (headless ones can)"
+		if headed {
+			c.Status = checkFail
+		}
+	case p.xvfb != "":
+		if mode == display.ModeVirtual {
+			c.Summary = "display.mode is virtual: sessions run on virtual displays from " + xvfb
+		} else {
+			c.Summary = p.native.String() + "; headed sessions get a virtual display from " + xvfb
+		}
+	default:
+		c.Status = checkWarn
+		if headed {
+			c.Status = checkFail
+		}
+		c.Summary = p.native.String() + ", and Xvfb is not installed: headed sessions cannot start. " +
+			display.InstallHint() + ", or use headless sessions"
 	}
 	return c
 }

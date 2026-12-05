@@ -17,6 +17,7 @@ import (
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/stealth"
@@ -59,6 +60,10 @@ type Options struct {
 	// opens to check that every new window has its size by its first
 	// script. Zero means DefaultWindowOpens; negative skips the phase.
 	WindowOpens int
+	// Display, when set, is the virtual display (package display) a headed
+	// browser runs on, as a session's does: its environment and switches are
+	// applied to the launch.
+	Display *display.Lease
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
 }
@@ -190,6 +195,11 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 			continue
 		}
 		lo.EngineArgs = append(lo.EngineArgs, a)
+	}
+	if d := o.Display; d != nil && !o.Headless {
+		lo.Env = append(lo.Env, d.Env()...)
+		lo.UnsetEnv = d.UnsetEnv()
+		lo.EngineArgs = append(lo.EngineArgs, d.Args()...)
 	}
 	if o.NoSandbox {
 		lo.ExtraArgs = append(lo.ExtraArgs, "--no-sandbox")

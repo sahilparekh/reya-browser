@@ -169,9 +169,28 @@ type Options struct {
 	// that error.
 	ClassifyExit func(exit launcher.Exit, stderrTail string) error
 
+	// Requires is something outside the browser that it cannot run without
+	// (its virtual display). When it is lost, the browser is ended and not
+	// restarted, and calls get its error. A browser that exits or stops
+	// answering is checked against it first.
+	Requires Dependency
+
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
 }
+
+// Dependency is what Options.Requires names.
+type Dependency interface {
+	// Lost is closed once the dependency is gone for good.
+	Lost() <-chan struct{}
+	// Err says why it is gone, or is nil while it works. It may take a
+	// moment to answer.
+	Err() error
+}
+
+// ReasonDependency is the reason in the browser.crashed event of a browser
+// ended because Options.Requires was lost.
+const ReasonDependency = "dependency_lost"
 
 // Instance is one launch of the browser with its target registry and
 // isolated worlds.
@@ -462,10 +481,17 @@ func (s *Supervisor) watch(inst *Instance) (unresponsive bool) {
 	results := make(chan error, 1)
 	pinging := false
 	misses := 0
+	var lost <-chan struct{}
+	if s.o.Requires != nil {
+		lost = s.o.Requires.Lost()
+	}
 	for {
 		select {
 		case <-s.stop:
 			return false
+		case <-lost:
+			// afterFailure ends the browser with the dependency's error.
+			return true
 		case <-inst.Browser.Done():
 			return false
 		case <-inst.Browser.Conn().Done():
@@ -510,6 +536,9 @@ func (s *Supervisor) watch(inst *Instance) (unresponsive bool) {
 // returns true when a new instance is running and should be watched.
 func (s *Supervisor) afterFailure(inst *Instance, unresponsive bool) bool {
 	b := inst.Browser
+	if s.dependencyLost(inst, false) {
+		return false
+	}
 	pages := pageURLs(inst.Targets)
 	if unresponsive {
 		s.publish(EventUnresponsive, map[string]any{"pid": b.PID(), "misses": s.o.HealthMisses})
@@ -559,6 +588,9 @@ func (s *Supervisor) afterFailure(inst *Instance, unresponsive bool) bool {
 			return false
 		case <-t.C:
 		}
+		if s.dependencyLost(inst, true) {
+			return false
+		}
 		next, err := s.launch(s.life, lo, s.totalRestarts()+1)
 		if err != nil {
 			select {
@@ -586,6 +618,28 @@ func (s *Supervisor) afterFailure(inst *Instance, unresponsive bool) bool {
 		}
 		return true
 	}
+}
+
+// dependencyLost ends the session's browser for good when Options.Requires
+// is gone, and reports whether it did. discarded says the instance was
+// already discarded.
+func (s *Supervisor) dependencyLost(inst *Instance, discarded bool) bool {
+	if s.o.Requires == nil {
+		return false
+	}
+	derr := s.o.Requires.Err()
+	if derr == nil {
+		return false
+	}
+	b := inst.Browser
+	if !discarded {
+		s.discard(inst, true)
+	}
+	s.publish(EventCrashed, map[string]any{"pid": b.PID(), "reason": ReasonDependency,
+		"code": action.CodeOf(derr), "error": errMessage(derr)})
+	s.log.Warn("the browser cannot run without what it depends on; it was ended", "pid", b.PID(), "err", derr)
+	s.final(b, StateCrashed, derr)
+	return true
 }
 
 // reserveRestart records a restart in the window, if one is allowed, and

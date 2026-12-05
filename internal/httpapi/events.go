@@ -82,8 +82,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("X-Accel-Buffering", "no")
 	st := &sseStream{s: s, r: r, c: c, info: info, w: w, rc: rc,
-		f:   events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types},
-		all: events.Filter{Session: info.ID}}
+		// The operator also gets what was captured under a private pause.
+		f:   events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types, Private: c.caller.Human},
+		all: events.Filter{Session: info.ID, Private: c.caller.Human}}
 	// The first subscription is taken before the stream opens: a client that has seen the
 	// stream open gets every event published after that, from the first.
 	sub := s.o.Events.Subscribe(st.all, 0)
@@ -128,17 +129,34 @@ const (
 // closed, or, with private reads on, another live agent leased it. The check has no side effects,
 // so it can run before every event.
 func (s *Server) unreadable(c *apiClient, id string) string {
-	if !s.o.PrivateReads {
-		return ""
-	}
 	_, err := s.o.Sessions.CanRead(c.caller, id)
 	switch action.CodeOf(err) {
 	case "":
 		return ""
+	case session.CodePaused:
+		// A private pause: the stream stays open but carries nothing of the session until the
+		// pause ends (its own events aside).
+		return privatePause
 	case session.CodeLeased:
+		if !s.o.PrivateReads {
+			return ""
+		}
 		return endLeased
 	}
+	if !s.o.PrivateReads {
+		return ""
+	}
 	return endClosed
+}
+
+// privatePause is unreadable's answer while a private pause hides the session: not a reason to
+// end the stream.
+const privatePause = "private pause"
+
+// pauseEvent reports the events that announce a pause and its end, which a stream delivers
+// even while a private pause hides everything else.
+func pauseEvent(typ string) bool {
+	return typ == session.EventPaused || typ == session.EventResumed || typ == session.EventPauseExpired
 }
 
 // sseStream is one open event stream.
@@ -160,6 +178,8 @@ type sseStream struct {
 	// readable is when a check last found the session readable; zero means check at the next
 	// event.
 	readable time.Time
+	// hidden is set while a private pause hides the session's events from the client.
+	hidden bool
 }
 
 // readRecheck is how long a passed private-reads check holds for the events that follow: the
@@ -200,12 +220,19 @@ func (st *sseStream) end(reason string) {
 // stop (the end event is already sent when that is why).
 func (st *sseStream) sendEvent(e events.Event) bool {
 	lease := strings.HasPrefix(e.Type, "lease.")
-	if st.s.o.PrivateReads && (lease || time.Since(st.readable) > readRecheck) {
-		if reason := st.s.unreadable(st.c, st.info.ID); reason == endLeased {
+	if lease || pauseEvent(e.Type) || time.Since(st.readable) > readRecheck {
+		reason := st.s.unreadable(st.c, st.info.ID)
+		if reason == endLeased {
 			st.end(reason)
 			return false
 		}
+		st.hidden = reason == privatePause
 		st.readable = time.Now()
+	}
+	if pauseEvent(e.Type) {
+		st.readable = time.Time{} // what follows a pause or its end is checked again
+	} else if st.hidden || (e.Private && !st.c.caller.Human) {
+		return true
 	}
 	if (st.f.Tab != "" || len(st.f.Types) > 0) && !st.f.Match(e) {
 		return true
@@ -280,7 +307,7 @@ func (st *sseStream) follow(sub events.Subscription, cursor *uint64, ping *time.
 				st.end(endClosed)
 				return false
 			}
-			if reason := s.unreadable(c, st.info.ID); reason != "" {
+			if reason := s.unreadable(c, st.info.ID); reason != "" && reason != privatePause {
 				st.end(reason)
 				return false
 			}

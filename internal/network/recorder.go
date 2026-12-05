@@ -71,6 +71,7 @@ type pageMark struct {
 	url           string
 	onContentLoad float64 // ms after start; -1 unknown
 	onLoad        float64
+	private       bool // the document entry is private (see Entry.Private)
 }
 
 type ruleTag struct {
@@ -189,7 +190,8 @@ func (r *Recorder) RequestRef(cdpRequestID string) string {
 // newEntryLocked creates an entry and makes room for it.
 func (r *Recorder) newEntryLocked() *Entry {
 	r.nextID++
-	e := &Entry{ID: "r" + strconv.FormatUint(r.nextID, 10), State: StatePending}
+	e := &Entry{ID: "r" + strconv.FormatUint(r.nextID, 10), State: StatePending,
+		Private: r.cfg.Private != nil && r.cfg.Private()}
 	r.entries = append(r.entries, e)
 	r.byID[e.ID] = e
 	r.seq++

@@ -87,12 +87,12 @@ func secretTool() *ToolSpec {
 	return &ToolSpec{
 		Name:            "secret",
 		Title:           "Vault secrets",
-		Description:     "List vault secret names (never values), describe one, or ask the human to add one. Use as <secret>NAME</secret> in fill/act.",
+		Description:     "List vault secret names (never values), describe one, or ask the human for one and wait. Use as <secret>NAME</secret> in fill/act.",
 		Params:          SecretParams{},
 		Annotations:     Annotations{},
 		ReadOnlyActions: []string{"list", "describe"},
 		Check:           actionNeeds(map[string][]string{"describe": {"name"}, "request": {"name"}}),
-		HumanActions:    []string{"add", "rm", "scope", "fulfil", "audit", "key"},
+		HumanActions:    []string{"add", "remove", "rm", "provide", "log"},
 		Stream:          true,
 		CLI:             CLI{Positionals: []string{"action", "name"}},
 		Examples: []Example{

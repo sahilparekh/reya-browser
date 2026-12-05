@@ -15,6 +15,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/cdp"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/input"
 	"github.com/reya-ai/reya-browser/internal/profile"
 	"github.com/reya-ai/reya-browser/internal/session"
@@ -53,6 +54,7 @@ type extras struct {
 	exitIP        string              // the proxy's exit address when its check reported it
 	proxyURL      string              // masked
 	browserInfo   stealth.BrowserInfo // what was known of the browser before launch
+	vdisplay      *display.Lease      // the virtual display it runs on; nil otherwise
 
 	proxyFails   atomic.Uint64
 	proxyLastErr atomic.Pointer[string]
@@ -83,6 +85,10 @@ func (s *Service) prepare(ctx context.Context, p *session.Prep) (func(), error) 
 		return nil, err
 	}
 	if err := s.prepareIdentity(ctx, rt, p, proxied); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := s.prepareDisplay(ctx, rt, p, &cleanups); err != nil {
 		cleanup()
 		return nil, err
 	}

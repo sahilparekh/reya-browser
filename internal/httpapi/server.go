@@ -117,6 +117,9 @@ type Options struct {
 	Sessions Sessions
 	// Secrets is the host secret store, nil when the secrets source does not include the host.
 	Secrets HostSecretStore
+	// HITL serves the operator routes that pause, take over and hand back sessions, check
+	// profiles and answer secret requests. Nil answers them with NOT_IMPLEMENTED.
+	HITL HITL
 	// Events is the event bus for event streams. Nil answers them with NOT_IMPLEMENTED.
 	Events EventSource
 	// PrivateReads refuses event streams of a session leased to another live client, and ends
@@ -264,6 +267,7 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 		o.Secrets = h
 	}
 	o.Events = svc.Bus()
+	o.HITL = serviceHITL{svc}
 	o.PrivateReads = svc.Config().Sessions.PrivateReads
 	if o.Tools == "" {
 		o.Tools = svc.Config().MCP.Tools

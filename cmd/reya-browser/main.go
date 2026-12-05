@@ -68,6 +68,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if isUnmarkCommand(args) {
 			return runUnmark(args[2:], config.ResolveDirs, stdout, stderr)
 		}
+		if isHITLCommand(args) {
+			return runHITL(args, stdout, stderr)
+		}
 		if isVaultCommand(args) {
 			env, err := defaultVaultEnv(stderr)
 			if err != nil {
@@ -105,6 +108,14 @@ Commands:
   browser list | prune [--keep N]    list or remove cached Chrome for Testing builds
   secret add NAME --domains SITE   store a secret in the vault (prompts for the value)
   secret remove NAME               delete a secret from the vault
+  session pause|resume|takeover|handback SESSION
+                                   stop the agent driving a session, or let it carry on;
+                                   takeover also brings its window to the front
+  login PROFILE URL [--until COND] sign a profile in yourself, in a browser window
+  profile check PROFILE SITE [--cookie NAME]…
+                                   is the profile still signed in? (offline, no values read)
+  secret provide [SESSION NAME]    answer an agent's request for a secret (prompts for it)
+  secret log [--json]              show which secrets were used, where and when (never values)
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
   profile cookies PROFILE [--site HOST] [--name NAME] [--format json|netscape] [--values]
                                    export a kept profile's cookies (values only with --values)

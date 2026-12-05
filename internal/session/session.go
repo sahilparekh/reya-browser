@@ -109,6 +109,17 @@ type Session struct {
 	cleanup func()
 	// launchNotices are the creator's notices from Options.Prepare.
 	launchNotices []Notice
+	// pause is the session's open pause, nil when it is not paused (see pause.go); pauseCh is
+	// closed at the next pause or resume.
+	pause   *pauseState
+	pauseCh chan struct{}
+	// private mirrors privateLocked for readers that may not take s.mu (event transformers and
+	// capture hooks, which can run while s.mu is held).
+	private atomic.Bool
+	// driveCancel cancels the driving call that holds cmd, if any.
+	driveCancel context.CancelCauseFunc
+	// reads are the agents' read calls that run, so a private pause can stop them.
+	reads map[*readCall]struct{}
 }
 
 // ID returns the generated id (s_xxxxxx).
@@ -228,6 +239,8 @@ type Info struct {
 	Proxy string `json:"proxy,omitempty"`
 	// Identity is the persona the session presents, when one is applied.
 	Identity *IdentityInfo `json:"identity,omitempty"`
+	// Paused describes the session's pause while a person has it; driving calls are refused.
+	Paused *PauseInfo `json:"paused,omitempty"`
 	// ScriptedSites are the sites the agent's own code ran on (eval, mock or modify routes):
 	// secrets there are cleaned for or refused (secrets.scripted_sites). "*" means the sites
 	// could not be told.
@@ -249,6 +262,16 @@ type IdentityInfo struct {
 	WorkerError     string `json:"worker_error,omitempty"`
 }
 
+// InfoFor describes the session as c may see it: while a private pause holds, an agent does not
+// learn which page the person has open.
+func (s *Session) InfoFor(c Caller) Info {
+	i := s.Info()
+	if !c.Human && s.PrivatelyPaused() {
+		i.URL = ""
+	}
+	return i
+}
+
 // Info describes the session.
 func (s *Session) Info() Info {
 	now := s.m.now()
@@ -264,6 +287,10 @@ func (s *Session) Info() Info {
 	}
 	if s.crashErr != nil {
 		i.Error = errMessage(s.crashErr)
+	}
+	if s.pause != nil {
+		p := s.pauseInfoLocked(now)
+		i.Paused = &p
 	}
 	sup := s.sup
 	s.mu.Unlock()
@@ -505,10 +532,42 @@ func (s *Session) Do(ctx context.Context, c Caller, access Access, fn func(ctx c
 		s.mu.Unlock()
 		return s.m.TakeNotices(c.Owner), err
 	}
+	if err := s.pauseRefusalLocked(ctx, c, access, now); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	notices, err := s.checkLeaseLocked(c, access, now, 0)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
+	}
+	if access != Read {
+		// A pause that starts while this call runs stops it (see pause.go).
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		s.driveCancel = cancel
+		defer func() {
+			s.mu.Lock()
+			s.driveCancel = nil
+			s.mu.Unlock()
+			cancel(nil)
+		}()
+	} else if !c.Human {
+		// A private pause that starts while this read runs stops it: it returns nothing of the
+		// page the person then has.
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		rc := &readCall{cancel: cancel, bypass: bypassFor(ctx)}
+		if s.reads == nil {
+			s.reads = map[*readCall]struct{}{}
+		}
+		s.reads[rc] = struct{}{}
+		defer func() {
+			s.mu.Lock()
+			delete(s.reads, rc)
+			s.mu.Unlock()
+			cancel(nil)
+		}()
 	}
 	s.busy++
 	s.lastUsed = now
@@ -547,5 +606,11 @@ func (s *Session) Do(ctx context.Context, c Caller, access Access, fn func(ctx c
 	if fn == nil {
 		return notices, nil
 	}
-	return notices, fn(ctx, inst)
+	err = fn(ctx, inst)
+	if StoppedByPause(ctx) != nil && (err != nil || access == Read) {
+		// A read a private pause stopped fails whatever it returned: what it saw last may
+		// already be the person's page.
+		err = s.stoppedErr(c)
+	}
+	return notices, err
 }

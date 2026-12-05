@@ -290,7 +290,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 	}
 	r.mu.Lock()
 	e := r.byID[id]
-	if e == nil {
+	if e == nil || e.Private {
 		oldest := r.oldestIDLocked()
 		r.mu.Unlock()
 		return BodyData{}, notFound(id, oldest)

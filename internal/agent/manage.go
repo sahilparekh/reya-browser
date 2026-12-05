@@ -189,6 +189,13 @@ func sessionLine(s session.Info) string {
 	if s.Lease != nil {
 		line += " · leased to " + s.Lease.Owner
 	}
+	if p := s.Paused; p != nil {
+		line += fmt.Sprintf(" · paused by %s for %ds (%s", p.By, p.AgeS, p.Kind)
+		if p.Private {
+			line += ", page hidden"
+		}
+		line += ")"
+	}
 	if s.Input != "" {
 		line += " · input " + s.Input
 	}
@@ -372,10 +379,7 @@ func (a *Agent) secret(ctx context.Context, c *tools.Call) (*tools.Result, error
 		if m, err := src.Describe(sess, p.Name); err == nil && m.Readable && !m.Stale {
 			return a.finish(ctx, c, &tools.Result{OK: true, Data: map[string]any{"status": "exists", "secret": toSecretMeta(m)}}, pre, nil)
 		}
-		r := &tools.Result{OK: true, Data: map[string]any{"status": "pending", "name": p.Name},
-			Notices: []tools.Notice{{Type: "secret.requested", Text: addHint +
-				" When they confirm, use <secret>" + p.Name + "</secret>."}}}
-		return a.finish(ctx, c, r, pre, nil)
+		return a.requestSecret(ctx, c, sess, pre, p)
 	}
 	return a.finish(ctx, c, nil, pre, invalid(fmt.Sprintf("unknown action %q", p.Action), "use list, describe or request"))
 }

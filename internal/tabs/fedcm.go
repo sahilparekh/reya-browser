@@ -54,6 +54,7 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 				Title: p.Title, Subtitle: p.Subtitle, Accounts: accounts, OpenedAt: time.Now()},
 			opened: time.Now(), session: s, dialogID: p.DialogID,
 		}
+		d.Private = t.privateNow()
 		t.pending[d.ID] = d
 		t.notifyLocked()
 		if p.DialogType == fedcm.DialogTypeAccountChooser {

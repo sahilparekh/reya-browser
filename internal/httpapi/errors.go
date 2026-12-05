@@ -54,7 +54,8 @@ func statusFor(code action.Code) int {
 		return http.StatusMethodNotAllowed
 	case tools.CodeTimeout:
 		return http.StatusRequestTimeout
-	case session.CodeLeased, session.CodeExists, profile.CodeInUse, CodeHostSecretsOff:
+	case session.CodeLeased, session.CodeExists, profile.CodeInUse, CodeHostSecretsOff,
+		session.CodePaused, session.CodeNotPaused, session.CodeHeadless:
 		return http.StatusConflict
 	case CodeBodyTooLarge:
 		return http.StatusRequestEntityTooLarge

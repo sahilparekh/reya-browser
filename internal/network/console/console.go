@@ -103,6 +103,9 @@ type Frame struct {
 
 // Entry is one console line.
 type Entry struct {
+	// Private marks a line captured while a person had the session under a private pause:
+	// lists and notices for agents leave it out.
+	Private    bool      `json:"-"`
 	ID         string    `json:"id"` // "c7"
 	Seq        uint64    `json:"seq"`
 	Tab        string    `json:"tab,omitempty"`
@@ -147,6 +150,9 @@ type Config struct {
 	EnableTimeout time.Duration
 	Now           func() time.Time
 	Logger        *slog.Logger
+	// Private, if set, reports whether what is captured now is private to a person (a private
+	// pause): such lines are marked and hidden from agents.
+	Private func() bool
 }
 
 // Capture records one session's console. Methods are safe for concurrent use.
@@ -480,6 +486,7 @@ func (c *Capture) addLocked(e *Entry) {
 	if e.TS.IsZero() {
 		e.TS = c.now()
 	}
+	e.Private = c.cfg.Private != nil && c.cfg.Private()
 	c.entries = append(c.entries, e)
 	c.counts[e.Level]++
 	for len(c.entries)-c.head > c.cfg.MaxEntries {
@@ -1010,6 +1017,9 @@ func (c *Capture) list(f *filter) Result {
 	// Masker learned after capture.
 	var matched []*Entry
 	for _, e := range c.entries[c.head:] {
+		if e.Private {
+			continue
+		}
 		if f.q != "" || f.re != nil {
 			if x := c.maskEntry(e); !f.match(&x) {
 				continue
@@ -1075,7 +1085,7 @@ func (c *Capture) Notice(after uint64) (string, uint64) {
 	defer c.mu.Unlock()
 	var errs []*Entry
 	for _, e := range c.entries[c.head:] {
-		if e.Seq > after && e.Level == LevelError {
+		if e.Seq > after && e.Level == LevelError && !e.Private {
 			errs = append(errs, e)
 		}
 	}

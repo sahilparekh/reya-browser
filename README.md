@@ -39,6 +39,17 @@ go test ./...
 ./reya-browser browser install   # only on hosts without Chrome: cache Chrome for Testing
 ```
 
+### Headed browsers on Linux servers
+
+A headed (windowed) browser is harder for sites to tell from a person's than a headless one. On a Linux machine
+without a display, a headed session gets a virtual X display: Reya Browser starts Xvfb itself (install it with
+`apt-get install xvfb`, `dnf install xorg-x11-server-Xvfb`, `pacman -S xorg-server-xvfb` or `apk add xvfb`), sized
+like the session's persona screen, and stops it when the last session using it ends. Ask for headed sessions with
+`browser.headless = "false"`, or set `display.mode = "virtual"`. Without Xvfb a headed session fails to start with
+`DISPLAY_XVFB_NOT_FOUND`; it never falls back to headless. `display.size` (`auto` or e.g. `1920x1080`),
+`display.depth` (24) and `display.share` (true) tune it; `reya-browser doctor` shows what headed sessions would use
+and `reya-browser status` lists running virtual displays. No window manager is run.
+
 ## Responsible use
 
 Reya Browser is for automating your own accounts and workflows, testing, research and accessibility. Read the

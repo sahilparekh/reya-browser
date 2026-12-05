@@ -10,6 +10,13 @@ const (
 	EventLeaseRenew   = "lease.renewed"
 	EventLeaseRelease = "lease.released"
 	EventLeaseReclaim = "lease.reclaimed"
+	// EventPaused: the session was paused for a person (or the operator took a pause over).
+	EventPaused = "session.paused"
+	// EventResumed: the session's pause ended.
+	EventResumed = "session.resumed"
+	// EventPauseExpired: a pause outlived hitl.max_pause: an agent's own pause was lifted, any
+	// other leaves the session to the idle policy.
+	EventPauseExpired = "session.pause_expired"
 )
 
 // Reasons in session.closed events.

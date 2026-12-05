@@ -101,6 +101,10 @@ type TextResolver func(ctx context.Context, frames []string, text string) (strin
 type Options struct {
 	// Session labels published events.
 	Session string
+	// Private, if set, reports whether what happens now is private to a person (a private
+	// pause): downloads and dialogs that start then are marked, and agents' lists leave them
+	// out (dialogs are listed without their text, so the page can still be freed).
+	Private func() bool
 	// Bus, if set, receives every event as it happens.
 	Bus events.Bus
 	// Worlds runs our page scripts in isolated worlds. Needed for uploads

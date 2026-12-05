@@ -9,6 +9,7 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/runtime"
+	"github.com/reya-ai/reya-browser/internal/session"
 	"github.com/reya-ai/reya-browser/internal/stealth/pace"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
@@ -112,6 +113,18 @@ func (a *Agent) checkWall(ctx context.Context, b *runtime.Browser, r *tools.Resu
 	data := maskData(maps.Clone(n.Data), mask)
 	data["next"] = string(v.Next)
 	data["action"] = next
+	if v.Next == pace.NextHandoff && a.svc.Config().Walls.OnDetect == "pause" {
+		// walls.on_detect = pause: the service hands the session to a person. The call that found
+		// the wall finishes; the next driving call is refused, and the agent is told (a
+		// session.paused notice on this result).
+		reason := fmt.Sprintf("%s on %s needs a person; solve it in the browser window, then resume the session", v.Kind, hostOf(url))
+		info, _, err := a.svc.Manager().Pause(ctx, session.Caller{Owner: "service"}, b.Session().ID(),
+			session.PauseRequest{By: session.PauseByAuto, Kind: session.PauseWall, Reason: mask(reason), Leave: true})
+		if err == nil {
+			data["paused"] = info.ID
+			data["action"] = "the session is paused for a person; wait for session.resumed"
+		}
+	}
 	switch m := r.Data.(type) {
 	case nil:
 		r.Data = map[string]any{"wall": data}

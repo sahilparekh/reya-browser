@@ -35,6 +35,9 @@ type Event struct {
 	// Data is the JSON payload. Events handed out by the bus share their Data with its buffers: treat it as
 	// read-only.
 	Data json.RawMessage `json:"data"`
+	// Private marks an event of a session captured while a person had it under a private pause.
+	// Readers for agents never see it (Filter.Private); it is set when the event is stored.
+	Private bool `json:"private,omitempty"`
 }
 
 // Gap tells a reader that events it asked for are gone because they left retention.

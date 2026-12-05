@@ -235,7 +235,7 @@ func TestReviewToolListShape(t *testing.T) {
 func TestReviewExamplesRunForReal(t *testing.T) {
 	e := startE2E(t, runtime.SourceVault)
 	e.must("open", map[string]any{"url": url("app.test", "/e2e/login")})
-	skip := map[string]bool{"human wait": true, "human login": true, "wait human": true, "wait download": true, "downloads wait": true,
+	skip := map[string]bool{"human wait": true, "human login": true, "secret request": true, "wait human": true, "wait download": true, "downloads wait": true,
 		"session attach": true, "tabs new": true, "open https": true, "record run": true, "record export": true, "wait url": true}
 	ran := 0
 	var notImpl []string

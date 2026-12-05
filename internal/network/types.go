@@ -126,6 +126,10 @@ type Message struct {
 // Entry is one request hop. Redirects produce one entry per hop, linked by
 // RedirectedFrom and RedirectedTo.
 type Entry struct {
+	// Private marks a request captured while a person had the session under a private pause:
+	// agents' lists, details, bodies, waits and HAR exports leave it out.
+	Private bool `json:"-"`
+
 	ID     string `json:"id"`      // "r17", per session, increasing
 	Seq    uint64 `json:"seq"`     // creation sequence
 	UpdSeq uint64 `json:"upd_seq"` // sequence of the last change; cursors use it

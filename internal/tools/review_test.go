@@ -36,7 +36,7 @@ func TestReviewCanonicalSurface(t *testing.T) {
 		"tabs":    {"list", "switch", "new", "close", "follow"},
 		"network": {"list", "get", "har", "stats", "clear", "route", "unroute", "routes"},
 		"secret":  {"list", "describe", "request"},
-		"human":   {"wait", "resume", "status", "cancel", "login"},
+		"human":   {"pause", "wait", "resume", "status", "cancel", "login"},
 		"record":  {"start", "stop", "status", "log", "export", "save", "run", "patch", "show", "list", "delete"},
 	}
 	if len(All()) != 21 {

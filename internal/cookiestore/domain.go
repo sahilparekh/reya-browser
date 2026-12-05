@@ -154,3 +154,19 @@ func HostApplies(hostKey, d string) bool {
 	}
 	return strings.HasPrefix(strings.TrimSpace(hostKey), ".") && strings.HasSuffix(dd, "."+h)
 }
+
+// IsPublicSuffix reports whether host is a public suffix ("com", "co.uk", "github.io"): a name
+// under which unrelated sites register, so it names no site of its own. IP addresses and
+// single-label private names (localhost) are not public suffixes. host is normalised as
+// NormalizeHost does; an invalid host counts as one, so callers refuse it.
+func IsPublicSuffix(host string) bool {
+	h, err := NormalizeHost(host)
+	if err != nil {
+		return true
+	}
+	if parseIP(h) != nil {
+		return false
+	}
+	ps, icann := publicsuffix.PublicSuffix(h)
+	return ps == h && (icann || strings.Contains(h, "."))
+}

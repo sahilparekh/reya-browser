@@ -409,6 +409,9 @@ func (m *StatusMatcher) Match(e *Entry) bool {
 
 // matchMeta checks everything except scope, cursors and q.
 func (f *Filter) matchMeta(e *Entry) bool {
+	if e.Private {
+		return false
+	}
 	if e.Internal && !f.Internal {
 		return false
 	}

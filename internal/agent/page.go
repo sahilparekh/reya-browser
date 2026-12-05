@@ -174,7 +174,8 @@ func (a *Agent) openCore(ctx context.Context, b *runtime.Browser, p tools.OpenPa
 			}
 			return pg.Navigate(ctx, page.NavigateOptions{Common: cm, URL: p.URL})
 		}})
-	if err != nil || !r.OK {
+	if err != nil || !r.OK || ctx.Err() != nil {
+		// A pause that started in this step (a wall) ends the call here.
 		return r, err
 	}
 	if p.WaitUntil == "networkidle" {

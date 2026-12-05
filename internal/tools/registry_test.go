@@ -33,7 +33,7 @@ var canonicalActions = map[string][]string{
 	"session":   {"create", "list", "get", "close", "configure", "release", "renew"},
 	"profile":   {"list", "get", "create", "clone", "rename", "delete"},
 	"secret":    {"list", "describe", "request"},
-	"human":     {"wait", "resume", "status", "cancel", "login"},
+	"human":     {"pause", "wait", "resume", "status", "cancel", "login"},
 	"record":    {"start", "stop", "status", "log", "export", "save", "run", "patch", "show", "list", "delete"},
 }
 
@@ -258,7 +258,7 @@ var featureMap = map[string][]string{
 	"secret names only":                         {"secret list", "secret describe"},
 	"login for a human":                         {"human login", "human .until"},
 	"FedCM account chooser":                     {"dialog choose", "dialog .account"},
-	"pause / resume / hands-off":                {"human wait", "human resume", "human cancel", "human status"},
+	"pause / resume / hands-off":                {"human pause", "human wait", "human resume", "human cancel", "human status"},
 	"CAPTCHA hand-off":                          {"wait .for", "human wait"},
 	"secret request":                            {"secret request", "secret .purpose", "secret .domains"},
 	"action log":                                {"record log"},
@@ -379,8 +379,10 @@ func TestToolListBudget(t *testing.T) {
 		t.Fatalf("tool list does not parse: %v (%d tools)", err, len(parsed.Tools))
 	}
 	// What a transport serves leaves out tools that are not built, and stays well inside the
-	// budget: real tokenizers count more than chars/4.
-	const served = 4500
+	// budget: real tokenizers count more than chars/4. The target was 4,500 while human and record
+	// were both unbuilt; serving human adds its ~230 tokens, so it is 4,700 now, which keeps 300
+	// tokens under the cap. The cap itself (the whole catalog, above) is unchanged.
+	const served = 4700
 	r, err := Default().Bind(nil)
 	if err != nil {
 		t.Fatal(err)

@@ -18,7 +18,7 @@ func openTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "open",
 		Title:       "Open URL",
-		Description: "Open a URL (or go back, forward, reload) and return the page snapshot. Starts the browser and session automatically.",
+		Description: "Open a URL (or go back, forward, reload) and return the page snapshot. Starts a session if none runs.",
 		Params:      OpenParams{},
 		Annotations: Annotations{OpenWorld: true},
 		Check:       checkOpen,

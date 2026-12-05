@@ -120,7 +120,7 @@ const MaxNotices = 8
 // urgentNotices are kept in view when notices must be collapsed, because the agent has to react
 // to them.
 var urgentNotices = map[string]bool{
-	"hitl.paused": true, "hitl.takeover": true, "captcha.suspected": true,
+	"hitl.paused": true, "hitl.takeover": true, "session.paused": true, "session.resumed": true, "secret.provided": true, "captcha.suspected": true,
 	"stealth.bot_wall": true, "stealth.login_wall": true,
 	"dialog.opened": true, "fedcm.shown": true, "filechooser.opened": true,
 	"auth.challenge": true, "secret.refused": true, "secret.requested": true,

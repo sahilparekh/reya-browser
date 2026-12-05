@@ -46,8 +46,7 @@ func New(svc *runtime.Service) *Agent {
 		"network": a.network, "console": a.console, "events": a.events,
 		"session": a.session, "profile": a.profile, "secret": a.secret,
 		"screenshot": a.screenshot,
-		"human": tools.NotImplementedWith(
-			"ask the user directly; when they are done, continue with snapshot"),
+		"human":      a.human,
 		"record": tools.NotImplementedWith(
 			"use events for what happened in the session, and network har to export traffic"),
 	}
@@ -138,6 +137,10 @@ func (a *Agent) finish(ctx context.Context, c *tools.Call, r *tools.Result, sn [
 		er := errResult(err)
 		if r != nil {
 			er.Notices, er.Session, er.Tab = r.Notices, r.Session, r.Tab
+			if action.CodeOf(err) == session.CodePaused {
+				// What the call did before the pause stopped it (the steps that ran).
+				er.Data, er.URL, er.Title, er.Changed = r.Data, r.URL, r.Title, r.Changed
+			}
 		}
 		r = er
 	}

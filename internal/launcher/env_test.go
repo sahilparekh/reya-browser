@@ -15,3 +15,14 @@ func TestInheritedEnvDropsSecrets(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestWithoutEnv(t *testing.T) {
+	in := []string{"PATH=/bin", "WAYLAND_DISPLAY=wayland-0", "DISPLAY=:0", "XAUTHORITY=/h/.Xauthority", "WAYLAND_DISPLAYX=keep"}
+	got := withoutEnv(in, []string{"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"})
+	if want := []string{"PATH=/bin", "WAYLAND_DISPLAYX=keep"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := withoutEnv(in, nil); !slices.Equal(got, in) {
+		t.Errorf("no names: %v", got)
+	}
+}

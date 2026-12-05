@@ -54,6 +54,21 @@ type Dialog struct {
 	Mode string `json:"mode,omitempty"`
 
 	OpenedAt time.Time `json:"opened_at"`
+	// Private marks a dialog that opened while a person had the session (see Options.Private).
+	Private bool `json:"-"`
+}
+
+// privateNow reports whether what happens now is private to a person.
+func (t *Tracker) privateNow() bool { return t.o.Private != nil && t.o.Private() }
+
+// forAgents is a dialog as agents see it: one that opened while a person had the session under
+// a private pause keeps its id, kind and tab (so the page can be freed) and nothing it showed.
+func (d Dialog) forAgents() Dialog {
+	if !d.Private {
+		return d
+	}
+	return Dialog{ID: d.ID, Kind: d.Kind, Tab: d.Tab, Type: d.Type, OpenedAt: d.OpenedAt, Private: true,
+		Message: "(opened while a person had the session; what it showed is theirs)"}
 }
 
 // pendingDialog is a Dialog with what is needed to answer it.
@@ -153,6 +168,7 @@ func (t *Tracker) holdDialogLocked(d *pendingDialog, failed string) []Notice {
 	d.ID = t.newDialogIDLocked(DialogJS)
 	id := d.ID
 	d.timer = t.after(t.o.Dialogs.askTimeout(), "a dialog timeout", func() { t.dialogTimedOut(id) })
+	d.Private = t.privateNow()
 	t.pending[id] = d
 	t.notifyLocked()
 	text := textDialogOpened(id, d.Type, d.Tab, d.Message)
@@ -345,7 +361,11 @@ func (t *Tracker) HandleDialog(ctx context.Context, req DialogRequest) (DialogRe
 	case "", DialogList:
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		return DialogResult{Pending: t.dialogsLocked(""), Tab: t.active}, nil
+		ds := t.dialogsLocked("")
+		for i := range ds {
+			ds[i] = ds[i].forAgents()
+		}
+		return DialogResult{Pending: ds, Tab: t.active}, nil
 	case DialogAccept, DialogDismiss, DialogChoose:
 	default:
 		return DialogResult{}, action.New(CodeInvalidArgs, fmt.Sprintf("unknown dialog action %q", req.Action),
@@ -442,6 +462,7 @@ func (t *Tracker) takeLocked(d *pendingDialog) bool {
 // restoreLocked puts back a dialog whose answer failed.
 func (t *Tracker) restoreLocked(d *pendingDialog) {
 	if _, ok := t.pending[d.ID]; !ok {
+		d.Private = t.privateNow()
 		t.pending[d.ID] = d
 		t.notifyLocked()
 	}

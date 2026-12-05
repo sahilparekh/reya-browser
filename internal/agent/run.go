@@ -30,6 +30,10 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 	sn, err := a.svc.Use(ctx, CallerOf(ctx, c), ref, acc, func(ctx context.Context, b *runtime.Browser) error {
 		name = b.Session().Name()
 		res, err := fn(ctx, b)
+		if err == nil && res != nil && res.Error != nil {
+			// A step a pause cut short reports why the call stopped (Do adds the pause's details).
+			err = session.StoppedByPause(ctx)
+		}
 		if err != nil {
 			er := errResult(err)
 			if res != nil {
@@ -43,6 +47,16 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 		r = res
 		return err
 	})
+	if r != nil && err != nil && action.CodeOf(err) == session.CodePaused {
+		if acc == session.Read {
+			// A read a pause stopped returns nothing it saw: it may be the person's page.
+			r = nil
+		} else {
+			// finish reports the pause, not the step it cut short, and keeps what the call did
+			// before it (a batch's steps that ran).
+			r.Error = nil
+		}
+	}
 	if r != nil {
 		addActionNotices(r, background)
 		if r.Session == "" {

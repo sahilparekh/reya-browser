@@ -1,6 +1,9 @@
 package launcher
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // IsSecretEnv reports whether an environment variable holds one of our secrets: an API token,
 // a key or a password given to reya-browser. A browser, or any other program we start, never
@@ -24,6 +27,21 @@ func InheritedEnv(environ []string) []string {
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
 		if !IsSecretEnv(name) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// withoutEnv is environ without the variables named in names.
+func withoutEnv(environ, names []string) []string {
+	if len(names) == 0 {
+		return environ
+	}
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(names, name) {
 			out = append(out, kv)
 		}
 	}

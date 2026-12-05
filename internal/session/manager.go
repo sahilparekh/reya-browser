@@ -118,6 +118,12 @@ type Options struct {
 	PrivateReads bool
 	// AgentForce lets non-human callers force a release (single-user setups).
 	AgentForce bool
+	// PausesPrivate refuses agents' reads too while a session is paused (every pause is then
+	// private).
+	PausesPrivate bool
+	// MaxPause bounds a pause (0: none). The reaper lifts an agent's own pause that outlived
+	// it; any other pause stays but stops keeping the session from the idle policy.
+	MaxPause time.Duration
 
 	// Now is the clock (tests). Nil means time.Now.
 	Now func() time.Time
@@ -511,7 +517,7 @@ func (m *Manager) Get(ctx context.Context, c Caller, ref string) (Info, []Notice
 	if err != nil {
 		return Info{}, notices, err
 	}
-	return s.Info(), append(notices, n...), nil
+	return s.InfoFor(c), append(notices, n...), nil
 }
 
 // CanRead reports whether the caller may read a session now and describes it, without any of
@@ -532,8 +538,8 @@ func (m *Manager) CanRead(c Caller, ref string) (Info, error) {
 	}
 	now := m.now()
 	s.mu.Lock()
-	var err error
-	if l := s.lease; l != nil && l.Owner != c.Owner && m.o.PrivateReads {
+	err := s.pauseRefusalLocked(context.Background(), c, Read, now)
+	if l := s.lease; err == nil && l != nil && l.Owner != c.Owner && m.o.PrivateReads {
 		if alive, how := liveness(l, now, s.pausedLocked(), m.pidAlive); alive {
 			err = leasedError(s.label(), l, how, now.Sub(s.lastUsed), s.urlLocked(), false)
 		}
@@ -542,7 +548,7 @@ func (m *Manager) CanRead(c Caller, ref string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return s.Info(), nil
+	return s.InfoFor(c), nil
 }
 
 // hiddenOwner stands for a lease owner that private reads hide.
@@ -572,7 +578,7 @@ func (m *Manager) List(c Caller) ListResult {
 	})
 	res := ListResult{Sessions: make([]Info, 0, len(all)), Limit: m.o.Max}
 	for _, s := range all {
-		i := s.Info()
+		i := s.InfoFor(c)
 		if i.State == StateReady || i.State == StateStarting {
 			res.Running++
 		}
@@ -1095,6 +1101,10 @@ func (m *Manager) Close(ctx context.Context, c Caller, ref string, force bool) (
 	}
 	now := m.now()
 	s.mu.Lock()
+	if err := s.closeRefusalLocked(c, now); err != nil {
+		s.mu.Unlock()
+		return CloseResult{}, notices, err
+	}
 	if l := s.lease; l != nil && l.Owner != c.Owner {
 		alive, how := liveness(l, now, s.pausedLocked(), m.pidAlive)
 		if alive && !(force && (c.Human || m.o.AgentForce)) {
@@ -1164,7 +1174,9 @@ func (m *Manager) closeSession(ctx context.Context, s *Session, reason string, b
 	if notifyOwner == "" {
 		notifyOwner = s.createdBy
 	}
+	endPause := s.endPauseLocked()
 	s.mu.Unlock()
+	endPause()
 
 	// Let a running command finish (bounded), so that closing never tears a browser from under
 	// a command that is about to complete.

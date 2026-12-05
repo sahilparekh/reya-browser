@@ -20,6 +20,9 @@ type Filter struct {
 	Session string
 	Tab     string
 	Types   []string
+	// Private includes the events captured under a private pause (Event.Private), which are
+	// left out otherwise: only the operator's readers set it.
+	Private bool
 }
 
 // Match reports whether e passes the filter. For repeated matching the bus compiles the filter once.
@@ -34,10 +37,11 @@ type matcher struct {
 	all     bool
 	tab     string
 	types   []glob
+	private bool
 }
 
 func (f Filter) compile() matcher {
-	m := matcher{session: f.Session, all: f.Session == AllSessions, tab: f.Tab}
+	m := matcher{session: f.Session, all: f.Session == AllSessions, tab: f.Tab, private: f.Private}
 	for _, t := range f.Types {
 		g := compileGlob(t)
 		if g.any {
@@ -60,6 +64,9 @@ func (m *matcher) match(e *Event) bool {
 
 // matchInRing checks tab and type only; the caller has already picked the right session ring.
 func (m *matcher) matchInRing(e *Event) bool {
+	if e.Private && !m.private {
+		return false
+	}
 	if m.tab != "" && e.Tab != m.tab {
 		return false
 	}

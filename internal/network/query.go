@@ -54,6 +54,9 @@ type ListResult struct {
 
 // matchLocked checks scope, cursors and metadata (not q).
 func (r *Recorder) matchLocked(f *Filter, e *Entry) bool {
+	if e.Private {
+		return false
+	}
 	if f == nil {
 		return true
 	}
@@ -219,7 +222,7 @@ func (r *Recorder) summary(e *Entry) Summary {
 func (r *Recorder) Get(id string) (Entry, error) {
 	r.mu.Lock()
 	e := r.byID[id]
-	if e == nil {
+	if e == nil || e.Private {
 		oldest := r.oldestIDLocked()
 		r.mu.Unlock()
 		return Entry{}, notFound(id, oldest)

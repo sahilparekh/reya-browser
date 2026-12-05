@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/proc"
+	"github.com/reya-ai/reya-browser/internal/runtime"
 )
 
 // Exit codes of `start`, `stop` and `status`.
@@ -556,6 +560,8 @@ Flags:
 		Health    *health `json:"health,omitempty"`
 		Socket    string  `json:"socket"`
 		Log       string  `json:"log"`
+		// Displays are the virtual displays the service runs.
+		Displays []display.Status `json:"displays,omitempty"`
 	}
 	rep := report{Running: c.running(), Socket: c.paths.Socket, Log: c.paths.Log}
 	if rep.Running {
@@ -567,6 +573,7 @@ Flags:
 		} else {
 			rep.Answering, rep.Health = true, &h
 		}
+		rep.Displays, _ = display.ReadStatus(runtime.DisplayDir(dirs))
 	}
 	if *jsonOut {
 		b, _ := json.Marshal(rep)
@@ -587,6 +594,14 @@ Flags:
 			fmt.Fprintf(stdout, "  uptime          %s\n", (time.Duration(h.UptimeS) * time.Second).String())
 			if h.Sessions != nil {
 				fmt.Fprintf(stdout, "  sessions        %d\n", *h.Sessions)
+			}
+			for _, d := range rep.Displays {
+				kind := "own"
+				if d.Shared {
+					kind = "shared"
+				}
+				fmt.Fprintf(stdout, "  display         %s (Xvfb pid %d, %sx%d, %s; sessions %s)\n", d.Display, d.PID, d.Size, d.Depth, kind,
+					cmp.Or(strings.Join(d.Sessions, ", "), "none"))
 			}
 		}
 	}

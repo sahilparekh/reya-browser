@@ -364,7 +364,12 @@ func (r *Recorder) planHAR(f *Filter, opts HAROptions) *harPlan {
 	}
 	entries := r.Entries(f)
 	r.mu.Lock()
-	pages := append([]pageMark(nil), r.pages...)
+	pages := make([]pageMark, 0, len(r.pages))
+	for _, pm := range r.pages {
+		if !pm.private {
+			pages = append(pages, pm)
+		}
+	}
 	r.mu.Unlock()
 	pl := &harPlan{opts: opts, entries: entries, pageRef: make([]string, len(entries)),
 		creator: HARCreator{Name: "reya-browser", Version: opts.Version}, pages: []HARPage{}}

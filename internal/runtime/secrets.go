@@ -204,6 +204,7 @@ func (rt *Session) expand(ctx context.Context, tab string, origins []string, act
 	}
 	segs, err := rt.svc.secrets.Expand(ctx, vault.Use{Session: rt.name, Profile: rt.profile, Tab: tab, Origins: origins,
 		Action: act, Actor: vault.ActorAgent}, text)
+	rt.logUse(origins, text, segs, err)
 	if err != nil {
 		return nil, err
 	}

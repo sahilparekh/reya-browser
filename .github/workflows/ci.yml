@@ -24,13 +24,43 @@ jobs:
         run: test -z "$(gofmt -l $(git ls-files '*.go'))" || (gofmt -l $(git ls-files '*.go'); exit 1)
       - name: vet
         run: go vet ./...
+      - name: install Xvfb
+        # Real virtual displays (internal/display) are tested on this runner; it has no display.
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb
+          Xvfb -version 2>&1 | head -n 3
       - name: test
         env:
           # Hosted Linux runners restrict unprivileged user namespaces, which Chrome's sandbox needs.
           REYA_TEST_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
           # The macOS runner has three cores; real-browser tests from several packages at once starve each other.
           TEST_PACKAGES_AT_ONCE: ${{ runner.os == 'macOS' && '2' || '4' }}
+          # Where Xvfb is installed, its tests must run rather than skip.
+          REYA_TEST_XVFB: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: go test -race -count=1 -timeout 30m -p "$TEST_PACKAGES_AT_ONCE" ./...
+      - name: headed browser on a virtual display
+        # The headed detection suite and a headed launch, on a display the product's own manager
+        # starts (not xvfb-run): no DISPLAY or WAYLAND_DISPLAY is set.
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          REYA_TEST_CHROME_NO_SANDBOX: "1"
+          REYA_TEST_XVFB: "1"
+          REYA_TEST_STEALTH_HEADED: "1"
+          REYA_TEST_VIRTUAL_DISPLAY: "1"
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          go test -race -count=1 -timeout 20m -v -run 'TestRealHeadedChromeOnVirtualDisplay|TestServerEndsWithItsParent' ./internal/display/
+          go test -race -count=1 -timeout 20m -v -run 'TestHeadedSessionOnVirtualDisplay' ./internal/runtime/
+          go test -race -count=1 -timeout 20m -v -run 'TestHeaded$' ./internal/stealth/detect/
+      - name: no Xvfb left behind
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: |
+          if pgrep -a Xvfb; then
+            echo "::error::Xvfb processes outlived the tests"
+            exit 1
+          fi
       - name: build (size budget 20 MB)
         env:
           CGO_ENABLED: "0"

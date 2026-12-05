@@ -46,6 +46,9 @@ type Download struct {
 	StartedAt time.Time  `json:"started_at"`
 	DoneAt    *time.Time `json:"done_at,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	// Private marks a download that started while a person had the session under a private
+	// pause: agents' lists, gets and waits leave it out.
+	Private bool `json:"-"`
 }
 
 type dlRec struct {
@@ -197,7 +200,8 @@ func (t *Tracker) downloadBeganLocked(p browser.EventDownloadWillBegin) *dlRec {
 	// Promise the first free name now, in start order.
 	reserved := freeName(t.dl.dir, name, func(n string) bool { return t.dl.reserved[n] != nil })
 	r := &dlRec{Download: Download{ID: fmt.Sprintf("dl%d", t.dl.seq), Tab: tab, URL: p.URL, Name: reserved,
-		State: DownloadInProgress, Source: "download", StartedAt: time.Now()}, guid: p.GUID, suggested: name, reserved: reserved}
+		State: DownloadInProgress, Source: "download", StartedAt: time.Now(), Private: t.privateNow()},
+		guid: p.GUID, suggested: name, reserved: reserved}
 	t.dl.reserved[reserved] = r
 	t.dl.recs = append(t.dl.recs, r)
 	t.dl.byGUID[p.GUID] = r
@@ -361,9 +365,11 @@ func downloadData(d Download) map[string]any {
 func (t *Tracker) Downloads() []Download {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]Download, len(t.dl.recs))
-	for i, r := range t.dl.recs {
-		out[i] = r.Download
+	out := make([]Download, 0, len(t.dl.recs))
+	for _, r := range t.dl.recs {
+		if !r.Private {
+			out = append(out, r.Download)
+		}
 	}
 	return out
 }
@@ -373,7 +379,7 @@ func (t *Tracker) GetDownload(id string) (Download, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r := t.dlLocked(id)
-	if r == nil {
+	if r == nil || r.Private {
 		return Download{}, t.noDownload(id)
 	}
 	return r.Download, nil
@@ -420,7 +426,7 @@ func (t *Tracker) WaitDownloads(ctx context.Context, id string, timeout time.Dur
 		}
 		out = out[:0]
 		for _, r := range t.dl.recs {
-			if (id == "" || r.ID == id) && r.done() && (id != "" || !r.claimed) {
+			if (id == "" || r.ID == id) && r.done() && (id != "" || !r.claimed) && !r.Private {
 				out = append(out, r.Download)
 			}
 		}

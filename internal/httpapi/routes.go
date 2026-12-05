@@ -64,6 +64,7 @@ func (s *Server) routes() {
 		http.MethodGet:  {classAgent, s.withClient(s.queryEvents)},
 		http.MethodPost: {classAgent, s.withClient(s.callTool)},
 	})
+	s.hitlRoutes(add)
 	add("/v1/admin/shutdown", route{http.MethodPost: {classOperator, s.shutdown}})
 	add("/v1/{tool}", route{http.MethodPost: {classAgent, s.withClient(s.callTool)}})
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

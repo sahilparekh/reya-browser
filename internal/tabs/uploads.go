@@ -77,6 +77,7 @@ func (t *Tracker) holdChooserLocked(s *cdp.Session, p page.EventFileChooserOpene
 			}
 		})
 	})
+	d.Private = t.privateNow()
 	t.pending[id] = d
 	t.notifyLocked()
 	return id

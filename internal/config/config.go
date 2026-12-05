@@ -23,6 +23,7 @@ type Config struct {
 	Server    Server    `toml:"server"`
 	Sessions  Sessions  `toml:"sessions"`
 	Browser   Browser   `toml:"browser"`
+	Display   Display   `toml:"display"`
 	Policy    Policy    `toml:"policy"`
 	HITL      HITL      `toml:"hitl"`
 	Uploads   Uploads   `toml:"uploads"`
@@ -38,6 +39,7 @@ type Config struct {
 	Pace      Pace      `toml:"pace"`
 	Geo       Geo       `toml:"geo"`
 	Shots     Shots     `toml:"screenshot"`
+	Walls     Walls     `toml:"walls"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -150,7 +152,8 @@ type Sessions struct {
 
 // Policy configures automatic behavior on pages.
 type Policy struct {
-	// PauseOnCaptcha pauses the session for a human when a CAPTCHA is detected.
+	// PauseOnCaptcha is kept so existing files still load; it has no effect. walls.on_detect
+	// decides whether a CAPTCHA or bot check pauses the session for a person.
 	PauseOnCaptcha bool `toml:"pause_on_captcha"`
 	// Dialog is how JavaScript dialogs are answered automatically.
 	Dialog DialogPolicy `toml:"dialog"`
@@ -170,6 +173,13 @@ type DialogPolicy struct {
 type HITL struct {
 	// AgentReadsWhilePaused lets read-only tools run while a human is in control.
 	AgentReadsWhilePaused bool `toml:"agent_reads_while_paused"`
+	// LoginPrivate hides the page from agents while a person signs in (human login, and
+	// `reya-browser login`): they learn only that the sign-in ended.
+	LoginPrivate bool `toml:"login_private"`
+	// MaxPause bounds a pause (0: no bound). After it an agent's own pause is lifted; any
+	// other pause stays, and the session may then be closed by the idle policy like one that
+	// nobody uses.
+	MaxPause Duration `toml:"max_pause"`
 }
 
 // Browser configures the browser windows of sessions.
@@ -201,6 +211,43 @@ func (b Browser) HeadlessFor(display bool) bool {
 		return false
 	}
 	return !display
+}
+
+// Display configures the screen headed browsers open their windows on. It matters on Linux;
+// macOS always has a display.
+type Display struct {
+	// Mode is auto (the default: the desktop's display when there is one; otherwise, for a headed
+	// session, a virtual display (Xvfb) when Xvfb is installed, and a clear error naming the
+	// package to install when it is not: a headed session never quietly starts headless),
+	// native (the desktop's display only), virtual (always a virtual display, even on a desktop;
+	// with browser.headless auto, sessions then open windows) or off (the environment is used as
+	// it is). DISPLAY or WAYLAND_DISPLAY counts only when its socket answers.
+	Mode string `toml:"mode"`
+	// Size is the size of a virtual display, WIDTHxHEIGHT, or auto (the default): the screen of
+	// the persona of the session that needs it (1920x1080 without one), so the screen pages see,
+	// the window and the display agree; sessions whose personas have other screens get displays
+	// of their own. With a fixed size, a session whose persona's screen differs gets a notice,
+	// pages see the display's size, and a larger window is shrunk to fit.
+	Size string `toml:"size"`
+	// Depth is the colour depth of a virtual display: 24 (the default) or 30.
+	Depth int `toml:"depth"`
+	// Share lets sessions use the same virtual display (the default); it stops when the last of
+	// them ends. Off gives every session a virtual display of its own.
+	Share bool `toml:"share"`
+}
+
+// FixedSize returns display.size as a width and a height, or ok false for auto.
+func (d Display) FixedSize() (width, height int, ok bool) {
+	w, h, cut := strings.Cut(strings.ToLower(strings.TrimSpace(d.Size)), "x")
+	if !cut {
+		return 0, 0, false
+	}
+	wi, err1 := strconv.Atoi(w)
+	hi, err2 := strconv.Atoi(h)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return wi, hi, true
 }
 
 // Uploads limits which files pages may receive.
@@ -355,6 +402,15 @@ type Pace struct {
 	Mode string `toml:"mode"`
 }
 
+// Walls configures what happens when a page turns out to be a wall that needs a person (a
+// CAPTCHA or a bot check that did not clear by itself). Nothing ever solves or gets around one.
+type Walls struct {
+	// OnDetect is notice (the default: the agent's result says so, and a stealth.wall event is
+	// published) or pause (the same, and the session is paused for a person: agents' driving
+	// calls are refused until the operator resumes it with `reya-browser session resume`).
+	OnDetect string `toml:"on_detect"`
+}
+
 // Geo configures how a proxied session's persona follows the proxy's country.
 type Geo struct {
 	// Mode is auto (the default: when a session has a proxy and personas are on, the proxy's
@@ -424,8 +480,9 @@ func Default(d Dirs) Config {
 			Dialog: DialogPolicy{Alert: "accept", Confirm: "ask", Prompt: "ask", BeforeUnload: "accept",
 				AskTimeout: Duration(2 * time.Minute)},
 		},
-		HITL:      HITL{AgentReadsWhilePaused: true},
+		HITL:      HITL{AgentReadsWhilePaused: true, LoginPrivate: true, MaxPause: Duration(2 * time.Hour)},
 		Browser:   Browser{Headless: "auto", Source: "auto"},
+		Display:   Display{Mode: "auto", Size: "auto", Depth: 24, Share: true},
 		Uploads:   Uploads{AllowedRoots: []string{}},
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
@@ -438,6 +495,7 @@ func Default(d Dirs) Config {
 		Input:    Input{Mode: "fast"},
 		Proxy:    Proxy{Check: "on", CheckURL: DefaultProxyCheckURL},
 		Pace:     Pace{Mode: "standard"},
+		Walls:    Walls{OnDetect: "notice"},
 		Geo:      Geo{Mode: "auto"},
 		Shots:    Shots{MaxDim: 1568, MaxBytes: 5 << 20},
 	}
@@ -577,6 +635,11 @@ func (c *Config) Validate() error {
 	oneOf("browser.source", c.Browser.Source, "auto", "system", "cft")
 	c.Pace.Mode = strings.ToLower(strings.TrimSpace(c.Pace.Mode))
 	oneOf("pace.mode", c.Pace.Mode, "off", "standard", "strict")
+	c.Walls.OnDetect = strings.ToLower(strings.TrimSpace(c.Walls.OnDetect))
+	oneOf("walls.on_detect", c.Walls.OnDetect, "notice", "pause")
+	if t := c.HITL.MaxPause.Std(); t != 0 && (t < time.Minute || t > 7*24*time.Hour) {
+		bad("hitl.max_pause", "%s must be between 1m and 168h (0 means no bound)", c.HITL.MaxPause)
+	}
 	c.Geo.Mode = strings.ToLower(strings.TrimSpace(c.Geo.Mode))
 	oneOf("geo.mode", c.Geo.Mode, "auto", "offline", "off")
 	if u := strings.TrimSpace(c.Geo.URL); u != "" {
@@ -603,6 +666,19 @@ func (c *Config) Validate() error {
 		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" || pu.User != nil {
 			bad("proxy.check_url", "%q must be an http or https URL without credentials", clipValue(maskURL(u), 120))
 		}
+	}
+	c.Display.Mode = strings.ToLower(strings.TrimSpace(c.Display.Mode))
+	oneOf("display.mode", c.Display.Mode, "auto", "native", "virtual", "off")
+	c.Display.Size = strings.ToLower(strings.TrimSpace(c.Display.Size))
+	if c.Display.Size != "auto" {
+		if w, h, ok := c.Display.FixedSize(); !ok {
+			bad("display.size", "%q is not auto or a size such as 1920x1080", clipValue(c.Display.Size, 40))
+		} else if w < 640 || h < 480 || w > 8192 || h > 8192 {
+			bad("display.size", "%dx%d is outside 640x480 to 8192x8192", w, h)
+		}
+	}
+	if d := c.Display.Depth; d != 24 && d != 30 {
+		bad("display.depth", "%d must be 24 or 30", d)
 	}
 	return errors.Join(errs...)
 }

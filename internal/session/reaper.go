@@ -47,6 +47,7 @@ func (m *Manager) reapableLocked(s *Session, now time.Time) bool {
 // holds (the reaper calls it on every tick). Throwaway profiles are deleted with their
 // sessions; "default" is recreated on demand. It returns the ids of the sessions it closed.
 func (m *Manager) Reap(ctx context.Context) []string {
+	m.expirePauses()
 	now := m.now()
 	var victims []*Session
 	m.mu.Lock()
@@ -67,4 +68,40 @@ func (m *Manager) Reap(ctx context.Context) []string {
 		ids = append(ids, s.id)
 	}
 	return ids
+}
+
+// expirePauses ends what a pause does once it has lasted MaxPause: an agent's own pause is
+// lifted (session.pause_expired, then session.resumed); any other pause (the operator's, the
+// service's, a sign-in) stays and keeps refusing agents, but no longer holds the session open:
+// the idle policy may close it like one nobody uses. Nothing resumes an operator's pause.
+func (m *Manager) expirePauses() {
+	if m.o.MaxPause <= 0 {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	all := make([]*Session, 0, len(m.byID))
+	for _, s := range m.byID {
+		all = append(all, s)
+	}
+	m.mu.Unlock()
+	for _, s := range all {
+		s.mu.Lock()
+		p := s.pause
+		if p == nil || p.expired || now.Sub(p.info.Since) < m.o.MaxPause {
+			s.mu.Unlock()
+			continue
+		}
+		p.expired = true
+		info := s.pauseInfoLocked(now)
+		s.mu.Unlock()
+		lifted := info.By == PauseByAgent
+		m.publish(s.id, EventPauseExpired, map[string]any{"name": s.name, "pause_id": info.ID, "by": string(info.By),
+			"kind": info.Kind, "paused_s": info.AgeS, "lifted": lifted})
+		if lifted {
+			_, _ = m.resume(s, Caller{Owner: info.Owner}, info.ID, false, PauseByAuto)
+			continue
+		}
+		p.release() // the session may now be closed for idleness
+	}
 }

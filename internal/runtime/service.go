@@ -25,6 +25,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/browser"
 	"github.com/reya-ai/reya-browser/internal/cft"
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/display"
 	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/page"
@@ -96,6 +97,9 @@ type Options struct {
 	// PaceConfig replaces the pacing presets (tests). Nil means pace.Defaults.
 	PaceConfig func(pace.Level) pace.Config
 
+	// Display adjusts the virtual display settings taken from the configuration (tests).
+	Display func(*display.Options)
+
 	// Logger receives diagnostics. Nil discards them. It never receives secret values.
 	Logger *slog.Logger
 }
@@ -120,6 +124,10 @@ type Service struct {
 
 	// geo is the country database, opened on first use (see geo.go).
 	geo geoState
+	// displays gives headed sessions a display (see display.go).
+	displays *display.Manager
+	// hitl is the secret-use log and the open secret requests (see secretreq.go).
+	hitl hitlState
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by session id
@@ -146,6 +154,14 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	s.bus.AddTransformer(func(e events.Event) (events.Event, bool) {
 		if len(e.Data) > 0 {
 			e.Data = m.MaskBytes(e.Data)
+		}
+		// What happens while a person has a session under a private pause stays theirs: the
+		// event is marked when it is stored, and agents' readers never see it (the pause's own
+		// events excepted, which tell agents to wait).
+		if e.Session != "" && !pauseEvent(e.Type) && s.mgr != nil {
+			if ss := s.mgr.Lookup(e.Session); ss != nil && ss.PrivatelyPaused() {
+				e.Private = true
+			}
 		}
 		return e, true
 	})
@@ -175,7 +191,12 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if resolve == nil {
 		resolve = s.discover
 	}
-	headless := s.cfg.Browser.HeadlessFor(hasDisplay())
+	if s.displays, err = s.newDisplays(); err != nil {
+		s.closeVault()
+		s.bus.Close()
+		return nil, fmt.Errorf("runtime: displays: %w", err)
+	}
+	headless := s.cfg.Browser.HeadlessFor(s.displays.Windowed())
 	if o.Headless != nil {
 		headless = *o.Headless
 	}
@@ -222,8 +243,11 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		ReapInterval: o.ReapInterval,
 		PrivateReads: s.cfg.Sessions.PrivateReads,
 		AgentForce:   s.cfg.Sessions.AgentForce,
-		Restart:      o.Restart,
-		Logger:       log,
+		// Reads while a person has the session are the hitl setting's to allow.
+		PausesPrivate: !s.cfg.HITL.AgentReadsWhilePaused,
+		MaxPause:      s.cfg.HITL.MaxPause.Std(),
+		Restart:       o.Restart,
+		Logger:        log,
 	}
 	s.mgr, err = session.New(so)
 	if err != nil {
@@ -377,6 +401,7 @@ func (s *Service) Close(ctx context.Context) {
 	if s.host != nil {
 		s.host.Close()
 	}
+	s.displays.Close()
 	s.closeVault()
 	s.closeGeo()
 	s.bus.Close()
@@ -437,6 +462,9 @@ func (s *Service) findSession(ref string) *session.Session {
 // closeAllowed is the manager's rule for Close: a session leased to another live owner closes
 // only by force, and only for a person or when agents may force.
 func (s *Service) closeAllowed(info session.Info, c session.Caller, force bool) bool {
+	if p := info.Paused; p != nil && !c.Human && !(p.By == session.PauseByAgent && p.Owner == c.Owner) {
+		return false // a person is using it: the manager refuses
+	}
 	l := info.Lease
 	if l == nil || l.Owner == c.Owner || !l.OwnerAlive {
 		return true
@@ -602,6 +630,7 @@ func (s *Service) supervise(o *supervisor.Options) {
 		if s.host != nil {
 			s.host.Forget(ss.ID())
 		}
+		s.cancelRequests(ss.ID())
 		s.bus.CloseSession(ss.ID())
 	}()
 }
@@ -624,4 +653,13 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// pauseEvent reports the events that announce a pause and its end.
+func pauseEvent(typ string) bool {
+	switch typ {
+	case session.EventPaused, session.EventResumed, session.EventPauseExpired:
+		return true
+	}
+	return false
 }
