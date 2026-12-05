@@ -1092,8 +1092,11 @@ func TestCancelClosingRestoresReplacement(t *testing.T) {
 	}
 }
 
-// With a window of its own, the session's first tab opens a new window;
-// the next joins it, and a tab already open is left alone.
+// With a window of its own, the session's first tab opens a new window; a
+// later tab to be shown in a visible browser gets a window of its own too
+// (unfocused: the only way it is shown without raising the browser), a
+// background tab joins the session's window, and a tab already open is
+// left alone.
 func TestOwnWindow(t *testing.T) {
 	conn, fake := cdptest.Start(t, cdp.Options{})
 	env := &fakeEnv{t: t, fake: fake, conn: conn}
@@ -1117,13 +1120,18 @@ func TestOwnWindow(t *testing.T) {
 	if _, err := env.tr.Open(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := env.tr.Open(ctx, "", true); err != nil {
+		t.Fatal(err)
+	}
 	var created []string
 	for _, r := range fake.Requests() {
 		if r.Method == "Target.createTarget" {
 			created = append(created, string(r.Params))
 		}
 	}
-	if len(created) != 2 || !strings.Contains(created[0], `"newWindow":true`) || strings.Contains(created[1], "newWindow") {
+	if len(created) != 3 || !strings.Contains(created[0], `"newWindow":true`) ||
+		!strings.Contains(created[1], `"newWindow":true`) || !strings.Contains(created[1], `"focus":false`) ||
+		strings.Contains(created[2], "newWindow") || !strings.Contains(created[2], `"background":true`) {
 		t.Errorf("createTarget calls %v", created)
 	}
 	user, _ := env.tr.Tab("t1")

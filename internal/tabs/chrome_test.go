@@ -36,6 +36,12 @@ type browserEnv struct {
 // fixture routes before the browser starts; tune adjusts the options.
 func startBrowser(t *testing.T, setup func(*testsite.Site), tune func(*tabs.Options), chromeArgs ...string) *browserEnv {
 	t.Helper()
+	return startBrowserMode(t, false, setup, tune, chromeArgs...)
+}
+
+// startBrowserMode is startBrowser with a visible browser window when headed is set.
+func startBrowserMode(t *testing.T, headed bool, setup func(*testsite.Site), tune func(*tabs.Options), chromeArgs ...string) *browserEnv {
+	t.Helper()
 	chrometest.Require(t)
 	browserslot.Acquire(t) // at most a few browsers at once across packages
 	site := testsite.Start(t)
@@ -48,7 +54,19 @@ func startBrowser(t *testing.T, setup func(*testsite.Site), tune func(*tabs.Opti
 		lo.ExtraArgs = append(lo.ExtraArgs, chromeArgs...)
 		lo.AllowUnsafeArgs = true // test-only flags
 	}
-	env.b = chrometest.Launch(t, lo)
+	if headed {
+		lo.Headless = false
+		lctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		b, err := launcher.Launch(lctx, lo)
+		cancel()
+		if err != nil {
+			t.Fatalf("launch Chrome: %v", err)
+		}
+		t.Cleanup(func() { _, _ = b.Close(context.Background(), launcher.CloseOptions{}) })
+		env.b = b
+	} else {
+		env.b = chrometest.Launch(t, lo)
+	}
 	conn := env.b.Conn()
 	reg, err := worlds.New(conn, worlds.RandomName(), worlds.Options{})
 	if err != nil {

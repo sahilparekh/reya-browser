@@ -21,6 +21,7 @@ func TestBuildFlagsExact(t *testing.T) {
 		"--no-default-browser-check",
 		"--hide-crash-restore-bubble",
 		"--disable-blink-features=AutomationControlled",
+		"--disable-features=RenderDocument",
 	}
 	bigShm := int64(2 << 30)
 	cases := []struct {
@@ -47,10 +48,12 @@ func TestBuildFlagsExact(t *testing.T) {
 			append(slices.Clone(base), "--headless=new", "--window-size=1280,900", "--use-mock-keychain")},
 		{"extra args appended, blink features merged",
 			FlagOptions{Host: HostInfo{GOOS: "linux", ShmBytes: bigShm},
-				ExtraArgs: []string{"--lang=de-DE", "--disable-blink-features=Foo,AutomationControlled", "--force-dark-mode"}},
+				ExtraArgs: []string{"--lang=de-DE", "--disable-blink-features=Foo,AutomationControlled", "--force-dark-mode",
+					"--disable-features=Translate,RenderDocument", "--disable-features=MediaRouter"}},
 			[]string{
 				"--remote-debugging-pipe", "--user-data-dir=" + udd, "--no-first-run", "--no-default-browser-check",
 				"--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled,Foo",
+				"--disable-features=RenderDocument,Translate,MediaRouter",
 				"--window-size=1280,900", "--password-store=basic", "--lang=de-DE", "--force-dark-mode",
 			}},
 	}
@@ -240,5 +243,33 @@ func TestDetectHost(t *testing.T) {
 	}
 	if h.GOOS == "linux" && h.ShmBytes == 0 {
 		t.Log("no /dev/shm on this host")
+	}
+}
+
+// TestMergeListSwitches: repeated list switches collapse into one at the first place, values
+// merged in order without duplicates; single switches and other args are left alone.
+func TestMergeListSwitches(t *testing.T) {
+	in := []string{"--a", "--disable-features=RenderDocument", "--enable-features=X", "--b=1",
+		"--disable-features=Foo,RenderDocument", "--disable-blink-features=AutomationControlled", "--disable-features="}
+	want := []string{"--a", "--disable-features=RenderDocument,Foo", "--enable-features=X", "--b=1",
+		"--disable-blink-features=AutomationControlled"}
+	if got := MergeListSwitches(in); !slices.Equal(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	f, err := BuildFlags(FlagOptions{UserDataDir: udd, Host: HostInfo{GOOS: "darwin"}, Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, a := range MergeListSwitches(append(f.Args, "--disable-features=Other")) {
+		if strings.HasPrefix(a, "--disable-features=") {
+			n++
+			if a != "--disable-features=RenderDocument,Other" {
+				t.Fatalf("merged switch %q", a)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d --disable-features switches", n)
 	}
 }

@@ -76,6 +76,7 @@ func startHTTPE2E(t *testing.T) *e2eHTTP {
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Browser.Headless = "true"
 	cfg.Secrets.Source = runtime.SourceHost
 	if err := cfg.Validate(); err != nil {

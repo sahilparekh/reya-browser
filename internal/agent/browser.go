@@ -8,6 +8,7 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/stealth/pace"
 	"github.com/reya-ai/reya-browser/internal/tabs"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
@@ -30,6 +31,15 @@ func (a *Agent) tabs(ctx context.Context, c *tools.Call) (*tools.Result, error) 
 
 func (a *Agent) tabsCore(ctx context.Context, b *runtime.Browser, p tools.TabsParams, quiet bool) (*tools.Result, error) {
 	before := b.Tabs.ActiveTab()
+	var paced *tools.Notice
+	seq := b.DocumentSeq()
+	if p.Action == "new" && strings.TrimSpace(p.URL) != "" {
+		n, err := a.pace(ctx, b, p.URL, pace.Navigation)
+		if err != nil {
+			return nil, err
+		}
+		paced = n
+	}
 	res, err := b.Tabs.HandleTabs(ctx, tabs.TabsRequest{Action: p.Action, Tab: p.Tab, URL: p.URL, Follow: p.Follow})
 	if err != nil {
 		return nil, err
@@ -40,6 +50,12 @@ func (a *Agent) tabsCore(ctx context.Context, b *runtime.Browser, p tools.TabsPa
 	}
 	if !quiet && res.Active != "" && (p.Action == "switch" || p.Action == "new" || (p.Action == "close" && res.Active != before)) {
 		a.observeInto(ctx, b, r, res.Active, "diff", a.maxTokens)
+	}
+	if paced != nil {
+		r.Notices = append(r.Notices, *paced)
+	}
+	if p.Action == "new" {
+		a.checkWall(ctx, b, r, res.Active, seq, p.URL)
 	}
 	return r, nil
 }

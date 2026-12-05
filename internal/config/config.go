@@ -35,6 +35,9 @@ type Config struct {
 	Stealth   Stealth   `toml:"stealth"`
 	Input     Input     `toml:"input"`
 	Proxy     Proxy     `toml:"proxy"`
+	Pace      Pace      `toml:"pace"`
+	Geo       Geo       `toml:"geo"`
+	Shots     Shots     `toml:"screenshot"`
 }
 
 // Server configures the local API listener of the background service (`reya-browser daemon`).
@@ -180,6 +183,13 @@ type Browser struct {
 	// it forward (no browser call can switch tabs in a window behind another app without
 	// raising it). Headless sessions have no window to raise and always activate.
 	RaiseWindow bool `toml:"raise_window"`
+	// Source is where the browser comes from: auto (an installed Chrome or Chromium, else a
+	// Chrome for Testing build already in the cache), system (installed browsers only) or cft
+	// (Chrome for Testing from the cache only; `reya-browser browser install` puts one there).
+	Source string `toml:"source"`
+	// AutoInstall lets a session start download Chrome for Testing when no usable browser is
+	// found. Off by default: nothing is downloaded unless you run `reya-browser browser install`.
+	AutoInstall bool `toml:"auto_install"`
 }
 
 // HeadlessFor reports whether sessions start without a window, given whether a display exists.
@@ -333,6 +343,50 @@ type Proxy struct {
 	CheckURL string `toml:"check_url"`
 }
 
+// DefaultProxyCheckURL is proxy.check_url when the configuration sets none.
+const DefaultProxyCheckURL = "https://api.ipify.org"
+
+// Pace configures how sessions space out their requests to each site.
+type Pace struct {
+	// Mode is standard (the default: about 12 page loads a minute per site, with a short burst,
+	// and a back-off when a site answers 429 or 503), strict (half that) or off (no pacing; a
+	// site's 429 and 503 answers are still reported). A single call may ask to go slower, never
+	// faster.
+	Mode string `toml:"mode"`
+}
+
+// Geo configures how a proxied session's persona follows the proxy's country.
+type Geo struct {
+	// Mode is auto (the default: when a session has a proxy and personas are on, the proxy's
+	// exit address is looked up in a country database, downloaded on first use into the cache
+	// directory, and the persona's language and time zone follow that country unless the
+	// session sets them), offline (the same, but the database is never downloaded: only a copy
+	// already in the cache is used) or off.
+	//
+	// The exit address is the one the proxy check (proxy.check_url) answered. When it gave
+	// none, a proxy.check_url of your own is asked for it through the proxy; otherwise, only in
+	// auto mode and with proxy.check not off, the built-in public echo services
+	// https://api.ipify.org and https://checkip.amazonaws.com (third parties, which see the
+	// proxy's exit address and nothing else) are asked, in that order. In offline mode, or with
+	// proxy.check off and no proxy.check_url, nothing is asked and the session says its location
+	// could not be aligned.
+	Mode string `toml:"mode"`
+	// URL overrides where the country database comes from: an http(s) URL ({YYYY} and {MM}
+	// stand for the current month), a file:// URL or an absolute path to a CSV file
+	// (first_ip,last_ip,country), gzip-compressed or not. Empty means DB-IP's free
+	// "IP to Country Lite" download.
+	URL string `toml:"url" redact:"url"`
+}
+
+// Shots configures the screenshot tool.
+type Shots struct {
+	// MaxDim caps the longer side of a screenshot in pixels (the image is scaled down to fit).
+	MaxDim int `toml:"max_dim"`
+	// MaxBytes caps an encoded screenshot; a larger one is re-encoded at lower quality, then
+	// scaled down.
+	MaxBytes int `toml:"max_bytes"`
+}
+
 // MaxNetworkEntries is the largest network.max_entries.
 const MaxNetworkEntries = 50_000
 
@@ -371,7 +425,7 @@ func Default(d Dirs) Config {
 				AskTimeout: Duration(2 * time.Minute)},
 		},
 		HITL:      HITL{AgentReadsWhilePaused: true},
-		Browser:   Browser{Headless: "auto"},
+		Browser:   Browser{Headless: "auto", Source: "auto"},
 		Uploads:   Uploads{AllowedRoots: []string{}},
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
@@ -382,7 +436,10 @@ func Default(d Dirs) Config {
 		Webhooks: Webhooks{URLs: []string{}},
 		Stealth:  Stealth{Identity: true},
 		Input:    Input{Mode: "fast"},
-		Proxy:    Proxy{Check: "on", CheckURL: "https://api.ipify.org"},
+		Proxy:    Proxy{Check: "on", CheckURL: DefaultProxyCheckURL},
+		Pace:     Pace{Mode: "standard"},
+		Geo:      Geo{Mode: "auto"},
+		Shots:    Shots{MaxDim: 1568, MaxBytes: 5 << 20},
 	}
 }
 
@@ -515,6 +572,31 @@ func (c *Config) Validate() error {
 		if !secretName.MatchString(n) {
 			bad("proxy.default_secret", "%q is not a secret name such as PROXY_LOGIN", clipValue(n, 80))
 		}
+	}
+	c.Browser.Source = strings.ToLower(strings.TrimSpace(c.Browser.Source))
+	oneOf("browser.source", c.Browser.Source, "auto", "system", "cft")
+	c.Pace.Mode = strings.ToLower(strings.TrimSpace(c.Pace.Mode))
+	oneOf("pace.mode", c.Pace.Mode, "off", "standard", "strict")
+	c.Geo.Mode = strings.ToLower(strings.TrimSpace(c.Geo.Mode))
+	oneOf("geo.mode", c.Geo.Mode, "auto", "offline", "off")
+	if u := strings.TrimSpace(c.Geo.URL); u != "" {
+		if !filepath.IsAbs(u) {
+			pu, err := url.Parse(u)
+			switch {
+			case err != nil:
+				bad("geo.url", "%q is not a URL", clipValue(maskURL(u), 120))
+			case pu.Scheme == "file":
+			case (pu.Scheme == "http" || pu.Scheme == "https") && pu.Host != "" && pu.User == nil:
+			default:
+				bad("geo.url", "%q must be an http(s) URL without credentials, a file:// URL or an absolute path", clipValue(maskURL(u), 120))
+			}
+		}
+	}
+	if v := c.Shots.MaxDim; v < 256 || v > 16384 {
+		bad("screenshot.max_dim", "%d must be between 256 and 16384", v)
+	}
+	if v := c.Shots.MaxBytes; v < 64<<10 || v > 32<<20 {
+		bad("screenshot.max_bytes", "%d must be between %d (64 KiB) and %d (32 MiB)", v, 64<<10, 32<<20)
 	}
 	oneOf("proxy.check", c.Proxy.Check, "on", "warn", "off")
 	if u := c.Proxy.CheckURL; u != "" || c.Proxy.Check != "off" {

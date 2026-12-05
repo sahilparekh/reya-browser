@@ -456,6 +456,7 @@ func reviewService(t *testing.T, mut func(*config.Config)) *runtime.Service {
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	mut(&cfg)
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

@@ -35,7 +35,9 @@ type Result struct {
 	Text string `json:"text,omitempty"`
 	// Artifacts are files the call produced (downloads, HAR, screenshots, exports).
 	Artifacts []Artifact `json:"artifacts,omitempty"`
-	// Image is inline image content for transports that can show it (MCP ImageContent).
+	// Image is inline image content: an MCP image content block, and in the HTTP API's JSON an
+	// "image" member ({"mime", "data" in base64}) added by [AppendImageJSON] after the masking
+	// pass (pixels are made safe by the tool that took them; base64 text must not be rewritten).
 	Image *Image `json:"-"`
 	// Error is set when OK is false.
 	Error *action.Error `json:"error,omitempty"`
@@ -75,8 +77,30 @@ type Artifact struct {
 
 // Image is inline image content.
 type Image struct {
-	MIME string
-	Data []byte
+	MIME string `json:"mime"`
+	Data []byte `json:"data"`
+}
+
+// AppendImageJSON adds img to a rendered JSON envelope (body, a JSON object) as its "image"
+// member. A body that is not an object, or a nil or empty image, is returned unchanged.
+func AppendImageJSON(body string, img *Image) string {
+	if img == nil || len(img.Data) == 0 {
+		return body
+	}
+	t := strings.TrimRight(body, " \t\r\n")
+	if !strings.HasPrefix(t, "{") || !strings.HasSuffix(t, "}") {
+		return body
+	}
+	b, err := json.Marshal(img)
+	if err != nil {
+		return body
+	}
+	head := strings.TrimRight(t[:len(t)-1], " \t\r\n")
+	sep := ","
+	if strings.HasSuffix(head, "{") {
+		sep = ""
+	}
+	return head + sep + `"image":` + string(b) + "}"
 }
 
 // Mode selects a rendering.
@@ -97,6 +121,7 @@ const MaxNotices = 8
 // to them.
 var urgentNotices = map[string]bool{
 	"hitl.paused": true, "hitl.takeover": true, "captcha.suspected": true,
+	"stealth.bot_wall": true, "stealth.login_wall": true,
 	"dialog.opened": true, "fedcm.shown": true, "filechooser.opened": true,
 	"auth.challenge": true, "secret.refused": true, "secret.requested": true,
 	"session.crashed": true, "session.created": true, "download.failed": true,

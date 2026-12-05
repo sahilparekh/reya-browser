@@ -165,6 +165,7 @@ func startE2E(t *testing.T, source string) *e2e {
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Browser.Headless = "true"
 	cfg.Secrets.Source = source
 	if err := cfg.Validate(); err != nil {
@@ -437,7 +438,7 @@ func TestEndToEndAgentFlows(t *testing.T) {
 	if !strings.Contains(text, "APP_PASS") || !strings.Contains(text, "EVIL_ONLY") {
 		t.Errorf("secret list:\n%s", text)
 	}
-	if text, isErr := e.call("screenshot", map[string]any{}); !isErr || !strings.Contains(text, "NOT_IMPLEMENTED") {
+	if text, isErr := e.call("screenshot", map[string]any{}); isErr || !strings.Contains(text, `"format":"jpeg"`) {
 		t.Errorf("screenshot:\n%s", text)
 	}
 	text = e.must("session", map[string]any{"action": "close"})

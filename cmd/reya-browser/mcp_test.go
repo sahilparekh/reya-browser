@@ -26,6 +26,7 @@ func mcpTestSetup(t *testing.T, source string) mcpSetup {
 	t.Helper()
 	dirs := testDirs(t)
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Secrets.Source = source
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func TestOneShotPipedMCP(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"session","arguments":{"action":"list"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"screenshot","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"record","arguments":{"action":"status"}}}`,
 	}, "\n") + "\n"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -84,7 +85,7 @@ func TestOneShotPipedMCP(t *testing.T) {
 		}
 	}
 	list, _ := json.Marshal(got["2"])
-	if strings.Contains(string(list), `"screenshot"`) || !strings.Contains(string(list), `"snapshot"`) {
+	if strings.Contains(string(list), `"record"`) || !strings.Contains(string(list), `"snapshot"`) {
 		t.Errorf("tools/list = %s", list)
 	}
 	hidden, _ := json.Marshal(got["4"])

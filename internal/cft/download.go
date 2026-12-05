@@ -328,7 +328,7 @@ func checksumMismatch(got, want string) error {
 func downloadDisabled(version string) error {
 	return action.Wrap(ErrDownloadDisabled, CodeDownloadDisabled,
 		fmt.Sprintf("Chrome for Testing %s is not in the cache and downloading is off", version),
-		"Install Google Chrome, set browser_path, or allow downloads (browser.auto_download).")
+		"Install Google Chrome, set browser_path, or run `reya-browser browser install` to download Chrome for Testing.")
 }
 
 // openNoFollow opens path, refusing to follow a symlink in its last element.

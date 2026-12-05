@@ -489,8 +489,15 @@ type content struct {
 	Text string `json:"text"`
 }
 
+// imageContent is an image content block: base64 data and its media type.
+type imageContent struct {
+	Type     string `json:"type"`
+	Data     []byte `json:"data"` // encoded as base64 by encoding/json
+	MimeType string `json:"mimeType"`
+}
+
 type callResult struct {
-	Content           []content       `json:"content"`
+	Content           []any           `json:"content"`
 	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
 	IsError           bool            `json:"isError,omitempty"`
 }
@@ -553,12 +560,19 @@ func (c *conn) run(ctx context.Context, caller session.Caller, name string, args
 		}
 		r = s.calls.Dispatch(ctx, caller, strings.TrimPrefix(name, s.o.Prefix), args, progress)
 	}
-	out := callResult{Content: []content{{Type: "text", Text: s.o.Render(r)}}, IsError: r.IsError()}
+	out := callResult{Content: []any{content{Type: "text", Text: s.o.Render(r)}}, IsError: r.IsError()}
+	if img := r.Image; img != nil && len(img.Data) > 0 && !r.IsError() {
+		// Pixels are not text: the masker cannot read them, so the tool that made the image
+		// painted over everything secret before it got here.
+		out.Content = append(out.Content, imageContent{Type: "image", Data: img.Data, MimeType: img.MIME})
+	}
 	if s.o.Structured {
 		// The pre-rendered text is already the text content; repeating it in the structured
-		// copy would make a client that passes both to the model pay for it twice.
+		// copy would make a client that passes both to the model pay for it twice. The image
+		// is its own content block.
 		sc := *r
 		sc.Text = ""
+		sc.Image = nil
 		out.StructuredContent = json.RawMessage(s.o.RenderJSON(&sc))
 	}
 	return out

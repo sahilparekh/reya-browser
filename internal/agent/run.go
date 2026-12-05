@@ -8,6 +8,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/stealth/pace"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
 
@@ -83,7 +84,11 @@ type actSpec struct {
 	// agent's runs and no field is set by script, so an action stopped before its input went
 	// out did nothing.
 	pureInput bool
-	run       func(ctx context.Context, p *page.Page, cm page.Common) *action.Result
+	// paceKind, when set, waits for the session's per-site budget first: a navigation to
+	// paceURL (or a reload or history step of the tab), or an action on the tab's site.
+	paceKind pace.Kind
+	paceURL  string
+	run      func(ctx context.Context, p *page.Page, cm page.Common) *action.Result
 }
 
 // pageAct runs an input action with the tab layer around it (stale refs, dialogs, popups). When
@@ -95,6 +100,21 @@ func (a *Agent) pageAct(ctx context.Context, b *runtime.Browser, s actSpec) (*to
 		mode, note = "none", nil
 	}
 	cm := page.Common{Observe: mode, MaxTokens: a.budget(s.maxTokens)}
+	var paced *tools.Notice
+	if s.paceKind != "" {
+		target := s.paceURL
+		if target == "" {
+			target = tabURL(b, s.tab)
+		}
+		n, err := a.pace(ctx, b, target, s.paceKind)
+		if err != nil {
+			r := errResult(err)
+			r.Tab = s.tab
+			return r, nil
+		}
+		paced = n
+	}
+	seq := b.DocumentSeq()
 	out, err := b.Act(ctx, runtime.ActOptions{Tab: s.tab, Targets: s.targets, PureInput: s.pureInput}, func(ctx context.Context, p *page.Page) *action.Result {
 		return s.run(ctx, p, cm)
 	})
@@ -102,9 +122,16 @@ func (a *Agent) pageAct(ctx context.Context, b *runtime.Browser, s actSpec) (*to
 		r := errResult(err)
 		addTabNotices(r, out.Notices)
 		r.Tab = out.Active
+		if paced != nil {
+			r.Notices = append(r.Notices, *paced)
+		}
+		a.checkWall(ctx, b, r, out.Active, seq, s.paceURL)
 		return r, nil
 	}
 	r := fromAction(out.Result)
+	if paced != nil {
+		r.Notices = append(r.Notices, *paced)
+	}
 	if note != nil {
 		r.Notices = append(r.Notices, *note)
 	}
@@ -138,6 +165,7 @@ func (a *Agent) pageAct(ctx context.Context, b *runtime.Browser, s actSpec) (*to
 		}
 		r.Notices = kept
 	}
+	a.checkWall(ctx, b, r, out.Active, seq, s.paceURL)
 	return r, nil
 }
 

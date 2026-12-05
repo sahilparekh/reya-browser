@@ -15,6 +15,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/domsnapshot"
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/cdp"
 	"github.com/reya-ai/reya-browser/internal/targets"
@@ -636,5 +637,121 @@ func TestCapturePinchZoom(t *testing.T) {
 			t.Fatalf("%s: %v", o.Scope, err)
 		}
 		assertMasked(t, "zoomed "+string(o.Scope), img, false)
+	}
+}
+
+// Text a Sensitive.Match picks, drawn magenta: in a scrolled page, through
+// generated content, and in a same-site frame. The re-rendering page
+// replaces the node showing it every few milliseconds.
+const matchPage = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#00ff00;font:24px sans-serif}
+.m{color:#ff00ff}#tall{height:2400px}
+#a{position:absolute;left:40px;top:640px}
+#b{position:absolute;left:40px;top:720px}#b::after{content:attr(data-v);color:#ff00ff}
+#f{position:absolute;left:400px;top:600px;width:400px;height:200px;border:0}
+#blue{position:absolute;left:40px;top:820px;width:120px;height:60px;background:#0000ff}
+</style></head><body><div id="tall"></div>
+<p id="a" class="m">MATCH-ME</p><p id="b" data-v="MATCH-ME"></p>
+<iframe id="f" src="/match-child"></iframe><div id="blue"></div>
+<script>scrollTo(0, 500)</script></body></html>`
+
+const matchChild = `<!doctype html><html><head><style>
+html,body{margin:0;background:#00ff00;font:24px sans-serif}</style></head>
+<body><p style="color:#ff00ff;margin:40px">MATCH-ME</p></body></html>`
+
+const matchRerender = `<!doctype html><html><head><style>
+html,body{margin:0;background:#00ff00;font:24px sans-serif}</style></head>
+<body><div id="out"></div><script>
+setInterval(() => { const p = document.createElement('p'); p.style.color = '#ff00ff'; p.textContent = 'MATCH-ME';
+document.getElementById('out').replaceChildren(p); }, 4);</script></body></html>`
+
+// matchText picks the nodes whose value, attributes or rendered text hold
+// MATCH-ME.
+func matchText(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int {
+	has := func(i domsnapshot.StringIndex) bool {
+		return i >= 0 && int(i) < len(strs) && strings.Contains(strs[i], "MATCH-ME")
+	}
+	var out []int
+	for i, v := range d.Nodes.NodeValue {
+		if has(v) {
+			out = append(out, i)
+		}
+	}
+	for i, attrs := range d.Nodes.Attributes {
+		for k := 1; k < len(attrs); k += 2 {
+			if has(domsnapshot.StringIndex(attrs[k])) {
+				out = append(out, i)
+			}
+		}
+	}
+	if d.Layout != nil {
+		for li, ti := range d.Layout.Text {
+			if has(ti) {
+				out = append(out, int(d.Layout.NodeIndex[li]))
+			}
+		}
+	}
+	return out
+}
+
+func TestCaptureMasksMatchedText(t *testing.T) {
+	pages := map[string]string{"app.test/match": matchPage, "app.test/match-child": matchChild, "app.test/rerender": matchRerender}
+	t.Run("ratio1", func(t *testing.T) { testMatchedText(t, newEnv(t, pages)) })
+	t.Run("ratio2", func(t *testing.T) { testMatchedText(t, newEnvArgs(t, pages, "--force-device-scale-factor=2")) })
+}
+
+func testMatchedText(t *testing.T, e *env) {
+	s := e.open(t, "https://app.test/match", 0, targets.OpenOptions{})
+	var y float64
+	e.eval(t, s, `function(){return scrollY}`, &y)
+	if y != 500 {
+		t.Fatalf("scrollY = %v", y)
+	}
+	raw, err := Capture(tctx(t), s, Options{Format: PNG, Unmasked: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(decodeAny(t, raw), isMagenta); n < 100 {
+		t.Fatalf("unmasked capture shows only %d matched pixels", n)
+	}
+	img, err := Capture(tctx(t), s, Options{Format: PNG, Sensitive: Sensitive{Match: matchText}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := decodeAny(t, img)
+	if n := count(im, isMagenta); n > 0 {
+		t.Errorf("%d matched pixels left", n)
+	}
+	if count(im, isBlue) == 0 {
+		t.Error("the blue block was masked too")
+	}
+	full, err := Capture(tctx(t), s, Options{Scope: ScopeFull, Format: PNG, Sensitive: Sensitive{Match: matchText}, MaxDim: 1568})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(decodeAny(t, full), isMagenta); n > 0 {
+		t.Errorf("full page: %d matched pixels left", n)
+	}
+	seen := map[image.Rectangle]bool{}
+	for _, r := range img.Masked {
+		if seen[r] {
+			t.Errorf("region %+v masked twice", r)
+		}
+		seen[r] = true
+	}
+
+	// A node replaced every few milliseconds is masked or the capture fails closed.
+	e.nav(t, s, "https://app.test/rerender", 0)
+	for range 3 {
+		img, err := Capture(tctx(t), s, Options{Format: PNG, Sensitive: Sensitive{Match: matchText}})
+		if err != nil {
+			if !errors.Is(err, ErrMaskFailed) {
+				t.Fatalf("re-rendered: %v", err)
+			}
+			continue
+		}
+		if n := count(decodeAny(t, img), isMagenta); n > 0 {
+			t.Errorf("re-rendered: %d matched pixels left", n)
+		}
 	}
 }

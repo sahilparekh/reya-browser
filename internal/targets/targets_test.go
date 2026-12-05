@@ -714,7 +714,7 @@ func TestOpenOptionsMapToCreateTarget(t *testing.T) {
 	}{
 		{OpenOptions{}, "unset", "unset", "unset", false},
 		{OpenOptions{Background: true}, "false", "unset", "unset", false},
-		{OpenOptions{Focus: &no}, "false", "unset", "unset", false},
+		{OpenOptions{Focus: &no}, "false", "unset", "true", false},
 		{OpenOptions{Focus: &yes}, "true", "unset", "unset", false},
 		{OpenOptions{Inactive: true}, "unset", "true", "unset", false},
 		{OpenOptions{Inactive: true, Focus: &no}, "false", "true", "unset", false},

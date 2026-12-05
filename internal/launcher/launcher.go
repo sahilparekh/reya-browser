@@ -123,6 +123,13 @@ type Options struct {
 	// confirmed gone, because nothing could be swept.
 	ManagedRoots []string
 
+	// InUse, if set, is called with Path just before the browser starts; the
+	// release it returns is called once the browser process has exited, or
+	// at once when it does not start. An error refuses the launch. The
+	// browser cache uses it to keep a build from being removed while a
+	// browser runs from it.
+	InUse func(path string) (release func(), err error)
+
 	// Host overrides host detection for the flag set (tests).
 	Host browser.HostInfo
 	// Logger receives diagnostics. Nil discards them.
@@ -225,19 +232,36 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 	if err != nil {
 		return nil, err
 	}
-	args := append(slices.Clone(flags.Args), o.EngineArgs...)
+	// Engine switches may repeat a list switch of the base set; Chrome would keep only the last.
+	args := browser.MergeListSwitches(append(slices.Clone(flags.Args), o.EngineArgs...))
 	env := append(InheritedEnv(os.Environ()), o.Env...)
 	if err := checkDisplay(host.GOOS, o.Headless, env); err != nil {
 		return nil, err
 	}
 
+	release := func() {}
+	if o.InUse != nil {
+		rel, uerr := o.InUse(o.Path)
+		if uerr != nil {
+			return nil, action.Wrap(uerr, browser.CodeLaunchFailed, "the browser cannot be started: "+uerr.Error(),
+				"Retry; a cached build being removed is installed again with `reya-browser browser install`.")
+		}
+		if rel != nil {
+			release = sync.OnceFunc(rel)
+		}
+	}
 	p, err := startProcess(o.Path, args, env)
 	if err != nil {
+		release()
 		return nil, action.Wrap(err, browser.CodeLaunchFailed,
 			fmt.Sprintf("could not start the browser %s: %v", o.Path, err),
 			"Check that the browser path points at an executable Chrome or Chromium binary.")
 	}
 	started = true
+	go func() {
+		<-p.done
+		release()
+	}()
 	transport := cdp.NewPipeTransport(p.fromBrowser, p.toBrowser, cdp.PipeOptions{MaxMessage: o.MaxMessage})
 	b := &Browser{
 		opts: o, log: log, p: p, conn: cdp.NewConn(transport, o.CDP),

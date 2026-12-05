@@ -8,9 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"testing"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/reya-ai/reya-browser/internal/testbin"
 )
 
 // Environment variables read by DefaultKeySources.
@@ -276,21 +277,21 @@ type osKeyring struct{}
 func OSKeyring() KeyringBackend { return osKeyring{} }
 
 func (osKeyring) Get(service, user string) (string, error) {
-	if testing.Testing() {
+	if testbin.Running() {
 		return "", errKeyringInTest
 	}
 	return keyring.Get(service, user)
 }
 
 func (osKeyring) Set(service, user, password string) error {
-	if testing.Testing() {
+	if testbin.Running() {
 		return errKeyringInTest
 	}
 	return keyring.Set(service, user, password)
 }
 
 func (osKeyring) Delete(service, user string) error {
-	if testing.Testing() {
+	if testbin.Running() {
 		return errKeyringInTest
 	}
 	return keyring.Delete(service, user)

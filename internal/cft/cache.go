@@ -180,7 +180,7 @@ func (m *Manager) Install(ctx context.Context, spec string) (Install, error) {
 		if m.opts.NeverDownload && action.CodeOf(rerr) == CodeDownloadDisabled {
 			return Install{}, action.Wrap(ErrDownloadDisabled, CodeDownloadDisabled,
 				fmt.Sprintf("no cached Chrome for Testing matches %q and downloading is off", s.String()),
-				"Install Google Chrome, set browser_path, or allow downloads (browser.auto_download).")
+				"Install Google Chrome, set browser_path, or run `reya-browser browser install` to download Chrome for Testing.")
 		}
 		return Install{}, rerr
 	}
@@ -409,9 +409,16 @@ func (c *capped) Write(p []byte) (int, error) {
 // leftover partial downloads of versions that are not being installed. It
 // returns the versions removed.
 func (m *Manager) Prune(keep int, protect ...string) ([]string, error) {
+	removed, _, err := m.PruneInUse(keep, protect...)
+	return removed, err
+}
+
+// PruneInUse is Prune that also returns the builds it left because a
+// running browser uses them (see Hold).
+func (m *Manager) PruneInUse(keep int, protect ...string) (removed, inUse []string, err error) {
 	all, err := m.List() // List re-checks the cache root
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keepSet := map[string]bool{}
 	for _, v := range protect {
@@ -420,7 +427,6 @@ func (m *Manager) Prune(keep int, protect ...string) ([]string, error) {
 	if m.opts.Pins != nil {
 		keepSet[m.opts.Pins.Version] = true
 	}
-	var removed []string
 	kept := 0
 	for _, in := range all {
 		if kept < keep || keepSet[in.Version] {
@@ -433,9 +439,17 @@ func (m *Manager) Prune(keep int, protect ...string) ([]string, error) {
 		if !ok {
 			continue
 		}
+		unuse, ok := tryRemoveLock(in.Dir)
+		if !ok {
+			unlock()
+			inUse = append(inUse, in.Version)
+			continue
+		}
 		vdir := filepath.Join(m.dir, in.Version)
 		trash := filepath.Join(vdir, ".trash-"+randSuffix())
-		if err := os.Rename(in.Dir, trash); err == nil {
+		err := os.Rename(in.Dir, trash)
+		unuse()
+		if err == nil {
 			os.RemoveAll(trash)
 			removed = append(removed, in.Version)
 			os.Remove(vdir) // only succeeds when no other platform is there
@@ -443,7 +457,7 @@ func (m *Manager) Prune(keep int, protect ...string) ([]string, error) {
 		unlock()
 	}
 	m.pruneDownloads()
-	return removed, nil
+	return removed, inUse, nil
 }
 
 func (m *Manager) pruneDownloads() {

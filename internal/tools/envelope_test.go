@@ -208,3 +208,21 @@ func TestRenderBlocksCannotForgeLines(t *testing.T) {
 		t.Errorf("notice not escaped and capped:\n%.300s", out)
 	}
 }
+
+func TestAppendImageJSON(t *testing.T) {
+	img := &Image{MIME: "image/png", Data: []byte("ab")}
+	if got := AppendImageJSON(`{"ok":true}`+"\n", img); got != `{"ok":true,"image":{"mime":"image/png","data":"YWI="}}` {
+		t.Errorf("got %s", got)
+	}
+	if got := AppendImageJSON(`{}`, img); got != `{"image":{"mime":"image/png","data":"YWI="}}` {
+		t.Errorf("empty object: %s", got)
+	}
+	for _, body := range []string{"ok", `[1]`} {
+		if got := AppendImageJSON(body, img); got != body {
+			t.Errorf("%q changed to %q", body, got)
+		}
+	}
+	if got := AppendImageJSON(`{"ok":true}`, nil); got != `{"ok":true}` {
+		t.Errorf("nil image: %s", got)
+	}
+}

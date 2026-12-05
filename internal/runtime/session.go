@@ -55,6 +55,9 @@ type Session struct {
 	routeHold atomic.Bool
 	// armMu orders the last check of the marks before a secret's first character (armed) with
 	// the route guard's answer to a request and the evaluate guard: each sees what the other did.
+	// It is held only to read or change memory, never across a call to the browser: armGen
+	// counts those last checks, and a guard that worked without the lock makes its marks only if
+	// armGen has not moved since it began (taint.go).
 	armMu  sync.Mutex
 	armGen uint64
 	// tops are the top-level sites (scheme://site) seen in the session: a frame of a cleaned site
@@ -74,11 +77,16 @@ type Session struct {
 
 	// x is the persona, input driver and proxy the launch set up (see stealth.go).
 	x extras
+
+	// pace spaces out the session's requests per site and remembers each tab's last
+	// main-frame document answer (see pace.go).
+	pace *pacing
 }
 
 func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	cfg := svc.cfg
-	rt := &Session{svc: svc, ss: ss, id: ss.ID(), name: ss.Name(), profile: ss.Profile(), headless: headless}
+	rt := &Session{svc: svc, ss: ss, id: ss.ID(), name: ss.Name(), profile: ss.Profile(), headless: headless,
+		pace: newPacing(paceLevel(cfg.Pace.Mode), svc.o.PaceConfig)}
 	if c := ss.Config(); c.DownloadDir != "" {
 		rt.downloadDir = c.DownloadDir
 	} else if root := cfg.Downloads.Dir; root != "" {
@@ -106,6 +114,7 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.Recorder = network.New(network.Config{
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
+		OnDocument: rt.pace.observe,
 	})
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
 		BeforeChange: rt.beforeChange})
@@ -166,7 +175,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	d := cfg.Policy.Dialog
 	to := tabs.Options{
 		Session: rt.id,
-		Bus:     rt.svc.bus,
+		Bus:     tabBus{Bus: rt.svc.bus, closed: rt.pace.forget},
 		Worlds:  inst.Worlds,
 		Dialogs: tabs.DialogPolicy{
 			Alert: dialogAnswer(d.Alert), Confirm: dialogAnswer(d.Confirm), Prompt: dialogAnswer(d.Prompt),
@@ -179,6 +188,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 		// the browser's last active window, which is the session's own unless a person moved
 		// the focus to another window of the same browser.
 		OwnWindow:   true,
+		Headless:    rt.headless,
 		ResolveText: rt.resolvePrompt,
 		Mask:        rt.svc.Mask,
 		Logger:      rt.svc.log,

@@ -23,12 +23,15 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/action"
 	"github.com/reya-ai/reya-browser/internal/browser"
+	"github.com/reya-ai/reya-browser/internal/cft"
 	"github.com/reya-ai/reya-browser/internal/config"
 	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/launcher"
 	"github.com/reya-ai/reya-browser/internal/page"
 	"github.com/reya-ai/reya-browser/internal/profile"
 	"github.com/reya-ai/reya-browser/internal/session"
+	"github.com/reya-ai/reya-browser/internal/stealth/geo"
+	"github.com/reya-ai/reya-browser/internal/stealth/pace"
 	"github.com/reya-ai/reya-browser/internal/stealth/proxy"
 	"github.com/reya-ai/reya-browser/internal/supervisor"
 	"github.com/reya-ai/reya-browser/internal/vault"
@@ -80,6 +83,19 @@ type Options struct {
 	// fixture site and its certificate authority). An empty URL means proxy.check_url.
 	ProxyProbe proxy.Probe
 
+	// Geo adjusts the country database settings taken from the configuration (tests: a local
+	// file and its row limits).
+	Geo func(*geo.Options)
+	// GeoExitIP configures how a proxied session's exit address is learned when the proxy check
+	// did not report it. The zero value uses public echo services.
+	GeoExitIP geo.ExitIPOptions
+
+	// CfT adjusts the Chrome for Testing cache settings discovery uses (tests: a local index).
+	CfT func(*cft.Options)
+
+	// PaceConfig replaces the pacing presets (tests). Nil means pace.Defaults.
+	PaceConfig func(pace.Level) pace.Config
+
 	// Logger receives diagnostics. Nil discards them. It never receives secret values.
 	Logger *slog.Logger
 }
@@ -101,6 +117,9 @@ type Service struct {
 	frags   *page.FragmentSet
 	secrets SecretSource
 	host    *HostSecrets // nil unless secrets.source includes host
+
+	// geo is the country database, opened on first use (see geo.go).
+	geo geoState
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by session id
@@ -154,7 +173,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	}
 	resolve := o.Resolve
 	if resolve == nil {
-		resolve = discover
+		resolve = s.discover
 	}
 	headless := s.cfg.Browser.HeadlessFor(hasDisplay())
 	if o.Headless != nil {
@@ -163,6 +182,13 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	idle := s.cfg.Sessions.IdleTimeout.Std()
 	if idle == 0 {
 		idle = -1 // 0 in the config means never
+	}
+	launch := o.Launch
+	if launch.InUse == nil {
+		// A browser started from the Chrome for Testing cache marks its build in use until it
+		// exits, so `browser prune` (from any process) leaves it alone.
+		root := CfTDir(o.Dirs.Cache)
+		launch.InUse = func(path string) (func(), error) { return cft.Hold(root, path) }
 	}
 	so := session.Options{
 		Profiles:      s.profiles,
@@ -173,7 +199,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		RunDir:        o.Dirs.Run,
 		Bus:           s.bus,
 		Resolve:       resolve,
-		Launch:        o.Launch,
+		Launch:        launch,
 		Supervise:     s.supervise,
 		// A session is listed while it starts; the operator may hand its secrets over then.
 		OnRegister: func(id, name string) {
@@ -213,20 +239,6 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		}
 	}
 	return s, nil
-}
-
-// discover resolves a browser binary with the operator's environment (REYA_BROWSER_CHROME_PATH)
-// and the installed browsers.
-func discover(ctx context.Context, engine string) (browser.Binary, error) {
-	if engine != "" && engine != browser.EngineChrome {
-		return browser.Binary{}, action.New(CodeEngineUnavailable, fmt.Sprintf("engine %q is not available in this build", engine),
-			`Use engine "chrome".`)
-	}
-	bin, err := browser.Resolve(ctx, browser.DiscoverOpts{})
-	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
-		return browser.Binary{}, action.Cancelled()
-	}
-	return bin, err
 }
 
 func (s *Service) openVault() error {
@@ -366,6 +378,7 @@ func (s *Service) Close(ctx context.Context) {
 		s.host.Close()
 	}
 	s.closeVault()
+	s.closeGeo()
 	s.bus.Close()
 }
 

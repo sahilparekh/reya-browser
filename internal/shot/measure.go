@@ -14,6 +14,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/domsnapshot"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/reya-ai/reya-browser/internal/cdp"
@@ -57,6 +58,19 @@ type Sensitive struct {
 	// does not answer in time is masked whole. Zero means
 	// DefaultFrameTimeout.
 	FrameTimeout time.Duration
+	// Match, when set, is asked at every measurement (so before and after
+	// each capture) which rendered nodes of a session show something that
+	// must not leave: it gets one document of the session's layout
+	// snapshot (nodes with their attributes and field values, layout boxes
+	// and the rendered text, generated content included) and returns the
+	// indexes of d's nodes to paint over. Each is painted over by its own
+	// layout boxes, or those of its descendants when it has none; an option
+	// of a closed list by the list. The boxes come from the same snapshot
+	// as the text, so a node the page replaces meanwhile is still covered
+	// where it was drawn, and one that moves or disappears between the
+	// measurements before and after the capture makes them differ, which
+	// fails closed like a moving field.
+	Match func(s *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int
 }
 
 // DefaultFrameTimeout bounds the measurement of one cross-site frame.
@@ -70,6 +84,7 @@ const (
 	KindFlagged    = "flagged"       // a caller Field
 	KindRect       = "rect"          // a caller Rect
 	KindFrame      = "frame"         // a whole cross-site frame that could not be measured
+	KindMatched    = "matched"       // a rendered node Sensitive.Match picked
 )
 
 // Region is one area to paint over, in page coordinates.
@@ -292,6 +307,13 @@ func measureLevel(ctx context.Context, l level, sens Sensitive, flagged []cdprot
 		nodes = append(nodes, node{id, KindFlagged})
 	}
 	var out []Region
+	if sens.Match != nil {
+		matched, err := matchLevel(ctx, l, sens)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, matched...)
+	}
 	for _, n := range nodes {
 		quads, err := contentQuads(ctx, l.s, n.id)
 		if err != nil {
@@ -539,3 +561,186 @@ func camelSplit(s string) string {
 }
 
 func hypot(p Point) float64 { return math.Hypot(p.X, p.Y) }
+
+// matchLevel asks Sensitive.Match about one session's layout snapshot and
+// returns the boxes of the nodes it picked, in top-level viewport
+// coordinates.
+func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Region, error) {
+	snap, err := cdproto.Call(ctx, l.s, domsnapshot.CaptureSnapshot, domsnapshot.CaptureSnapshotParams{ComputedStyles: []string{}})
+	if err != nil {
+		return nil, err
+	}
+	var out []Region
+	for di, d := range snap.Documents {
+		if d == nil || d.Nodes == nil {
+			continue
+		}
+		picked := sens.Match(l.s, d, snap.Strings)
+		if len(picked) == 0 {
+			continue
+		}
+		entries := matchEntries(d, snap.Strings, picked)
+		if di == 0 {
+			// The session's own document: its layout boxes are in document
+			// coordinates of the same snapshot as the text, in device pixels.
+			zoom, err := layoutZoom(ctx, l.s, d)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range entryBoxes(d, entries) {
+				r = Rect{(r.X - d.ScrollOffsetX) / zoom, (r.Y - d.ScrollOffsetY) / zoom, r.W / zoom, r.H / zoom}
+				if p := mapChain(r.Polygon(), l.chain); len(p) > 0 {
+					out = append(out, Region{Kind: KindMatched, Poly: p})
+				}
+			}
+			continue
+		}
+		// A same-site frame's document: each node drawing the text is
+		// located through the browser, and one gone meanwhile fails the
+		// measurement.
+		for _, id := range entryNodes(d, entries) {
+			quads, err := contentQuads(ctx, l.s, id)
+			if err != nil {
+				return nil, err
+			}
+			if len(quads) == 0 {
+				return nil, errors.New("shot: a node showing sensitive text disappeared while it was located")
+			}
+			for _, q := range quads {
+				if p := mapChain(q, l.chain); len(p) > 0 {
+					out = append(out, Region{Kind: KindMatched, Poly: p})
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// matchEntries returns the layout entries that draw the picked nodes of d,
+// in order: each node's own entries, else those of its descendants (a
+// shadow root, an element without a box of its own); an option or option
+// group without a box is drawn by its list. A node drawn by nothing (not
+// rendered) has none.
+func matchEntries(d *domsnapshot.DocumentSnapshot, strs []string, picked []int) []int {
+	nt := d.Nodes
+	n := len(nt.ParentIndex)
+	own := make(map[int][]int) // node -> layout entries
+	if d.Layout != nil {
+		for li, ni := range d.Layout.NodeIndex {
+			own[int(ni)] = append(own[int(ni)], li)
+		}
+	}
+	kids := make([][]int, n)
+	for i := 0; i < n; i++ {
+		if p := int(nt.ParentIndex[i]); p >= 0 && p < n && p != i {
+			kids[p] = append(kids[p], i)
+		}
+	}
+	entries := map[int]bool{}
+	var walk func(i, depth int) bool
+	walk = func(i, depth int) bool {
+		found := false
+		for _, li := range own[i] {
+			entries[li], found = true, true
+		}
+		if found || depth > 256 {
+			return found
+		}
+		for _, c := range kids[i] {
+			if walk(c, depth+1) {
+				found = true
+			}
+		}
+		return found
+	}
+	isList := func(i int) bool {
+		if i >= len(nt.NodeName) {
+			return false
+		}
+		j := int(nt.NodeName[i])
+		return j >= 0 && j < len(strs) && strings.EqualFold(strs[j], "select")
+	}
+	for _, i := range picked {
+		if i < 0 || i >= n {
+			continue
+		}
+		if walk(i, 0) {
+			continue
+		}
+		// Not drawn itself: an option shows in its closed list's box.
+		for a, hops := int(nt.ParentIndex[i]), 0; a >= 0 && a < n && hops < 4; a, hops = int(nt.ParentIndex[a]), hops+1 {
+			if len(own[a]) > 0 {
+				if isList(a) {
+					for _, li := range own[a] {
+						entries[li] = true
+					}
+				}
+				break
+			}
+		}
+	}
+	if d.Layout == nil {
+		return nil
+	}
+	var out []int
+	for li := range d.Layout.NodeIndex {
+		if entries[li] {
+			out = append(out, li)
+		}
+	}
+	return out
+}
+
+// entryBoxes returns the non-empty bounds of layout entries of d.
+func entryBoxes(d *domsnapshot.DocumentSnapshot, entries []int) []Rect {
+	var out []Rect
+	for _, li := range entries {
+		if li < 0 || li >= len(d.Layout.Bounds) || len(d.Layout.Bounds[li]) < 4 {
+			continue
+		}
+		b := d.Layout.Bounds[li]
+		if r := (Rect{b[0], b[1], b[2], b[3]}); !r.Empty() {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// entryNodes returns the backend ids of the nodes owning layout entries of
+// d, each once.
+func entryNodes(d *domsnapshot.DocumentSnapshot, entries []int) []cdproto.BackendNodeID {
+	var out []cdproto.BackendNodeID
+	seen := map[cdproto.BackendNodeID]bool{}
+	for _, li := range entries {
+		ni := int(d.Layout.NodeIndex[li])
+		if ni < 0 || ni >= len(d.Nodes.BackendNodeID) {
+			continue
+		}
+		if id := d.Nodes.BackendNodeID[ni]; !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// layoutZoom returns how many layout units of the snapshot document d of s
+// make one CSS pixel (the device scale factor times the page zoom): the
+// ratio of its content size to the CSS content size the browser reports.
+// Width and height must agree, so a document resized meanwhile fails the
+// measurement.
+func layoutZoom(ctx context.Context, s *cdp.Session, d *domsnapshot.DocumentSnapshot) (float64, error) {
+	lm, err := cdproto.Call(ctx, s, page.GetLayoutMetrics, cdproto.Empty{})
+	if err != nil {
+		return 0, err
+	}
+	cs := lm.CSSContentSize
+	if cs == nil || cs.Width <= 0 || cs.Height <= 0 || d.ContentWidth <= 0 || d.ContentHeight <= 0 {
+		return 0, errors.New("shot: the page's scale could not be read")
+	}
+	zw, zh := d.ContentWidth/cs.Width, d.ContentHeight/cs.Height
+	if math.Abs(zw-zh) > 0.02*max(zw, zh) || zw <= 0 || math.IsInf(zw, 0) {
+		return 0, errors.New("shot: the page changed size while it was measured")
+	}
+	return (zw + zh) / 2, nil
+}

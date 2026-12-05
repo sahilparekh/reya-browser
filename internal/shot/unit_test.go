@@ -9,7 +9,10 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"github.com/chromedp/cdproto/domsnapshot"
 )
 
 func TestHullAndGrow(t *testing.T) {
@@ -428,4 +431,45 @@ func FuzzWebpSize(f *testing.F) {
 			t.Fatalf("size %dx%d", w, h)
 		}
 	})
+}
+
+// The boxes painted over for matched nodes: a node's own boxes, those of
+// its descendants when it has none, a closed list's box for its option,
+// and nothing for a node that is not rendered.
+func TestMatchEntries(t *testing.T) {
+	strs := []string{"SELECT", "OPTION", "P", "#text", "DIV"}
+	d := &domsnapshot.DocumentSnapshot{
+		Nodes: &domsnapshot.NodeTreeSnapshot{
+			//            0   1  2  3  4  5  6  7
+			ParentIndex: []int64{-1, 0, 1, 0, 3, 0, 5, 0},
+			NodeName:    []domsnapshot.StringIndex{4, 2, 3, 0, 1, 4, 2, 4},
+		},
+		Layout: &domsnapshot.LayoutTreeSnapshot{
+			NodeIndex: []int64{0, 2, 3, 6},
+			Bounds:    []domsnapshot.Rectangle{{0, 0, 800, 600}, {10, 20, 30, 40}, {50, 60, 70, 80}, {5, 5, 0, 0}},
+		},
+	}
+	cases := []struct {
+		picked []int
+		want   []int
+	}{
+		{[]int{2}, []int{1}},       // a text node: its own box
+		{[]int{1}, []int{1}},       // a paragraph without a box: its text's
+		{[]int{4}, []int{2}},       // an option: its list
+		{[]int{7}, nil},            // not rendered
+		{[]int{2, 1, 2}, []int{1}}, // each once
+		{[]int{-1, 99}, nil},
+	}
+	for _, c := range cases {
+		if got := matchEntries(d, strs, c.picked); !slices.Equal(got, c.want) {
+			t.Errorf("matchEntries(%v) = %v, want %v", c.picked, got, c.want)
+		}
+	}
+	// An element whose only box is empty draws nothing.
+	if got := entryBoxes(d, matchEntries(d, strs, []int{6})); len(got) != 0 {
+		t.Errorf("empty box: %v", got)
+	}
+	if got := entryBoxes(d, []int{2}); len(got) != 1 || got[0] != (Rect{50, 60, 70, 80}) {
+		t.Errorf("entryBoxes = %v", got)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -430,4 +431,24 @@ func (p *Provider) start(force bool) *call {
 		close(c.done)
 	}()
 	return c
+}
+
+// Cached reports the copy in the cache directory from its metadata, without
+// reading the database, fetching, locking or writing anything: for a
+// diagnostic that must leave the cache as it is. Release is empty when there
+// is no usable copy (no metadata, or a data file that is missing or not the
+// size the metadata records).
+func (p *Provider) Cached() Status {
+	s := Status{Path: p.dataPath()}
+	m, err := p.readMeta()
+	if err != nil || m.Release == "" {
+		return s
+	}
+	fi, err := os.Lstat(p.dataPath())
+	if err != nil || !fi.Mode().IsRegular() || (m.Size > 0 && fi.Size() != m.Size) {
+		return s
+	}
+	s.Release, s.Rows, s.FetchedAt, s.CheckedAt = m.Release, m.Rows, m.FetchedAt, m.CheckedAt
+	s.Stale = p.stale(m)
+	return s
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -520,4 +521,52 @@ func TestRemoveProfileAfterKeepingIt(t *testing.T) {
 	if again, _ := b.Close(context.Background(), CloseOptions{}); !again.RemovedUserDataDir {
 		t.Error("the report does not record the removal")
 	}
+}
+
+// InUse marks the executable in use from just before the start until the browser has exited,
+// is released at once when the browser does not start, and refuses the launch on error.
+func TestLaunchInUseHeldUntilExit(t *testing.T) {
+	var held, released atomic.Int32
+	var got atomic.Value
+	inUse := func(path string) (func(), error) {
+		got.Store(path)
+		held.Add(1)
+		return func() { released.Add(1) }, nil
+	}
+	o := fakeOptions(t, fakebrowser.Config{})
+	o.InUse = inUse
+	b := launchFake(t, o)
+	if held.Load() != 1 || released.Load() != 0 || got.Load() != o.Path {
+		t.Fatalf("while running: held %d released %d path %v", held.Load(), released.Load(), got.Load())
+	}
+	if _, err := b.Close(context.Background(), CloseOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for released.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if released.Load() != 1 {
+		t.Fatalf("released %d times after exit", released.Load())
+	}
+
+	code := 1
+	o = fakeOptions(t, fakebrowser.Config{ExitCode: &code})
+	o.InUse = inUse
+	if _, err := Launch(context.Background(), o); err == nil {
+		t.Fatal("a failing browser launched")
+	}
+	for released.Load() != 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if released.Load() != 2 {
+		t.Errorf("a failed start released %d times in all", released.Load())
+	}
+
+	o = fakeOptions(t, fakebrowser.Config{})
+	o.InUse = func(string) (func(), error) { return nil, errors.New("the build is being removed") }
+	if _, err := Launch(context.Background(), o); action.CodeOf(err) != browser.CodeLaunchFailed || !strings.Contains(err.Error(), "being removed") {
+		t.Errorf("err = %v", err)
+	}
+	assertNoProfilesLeft(t, o.EphemeralRoot)
 }

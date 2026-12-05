@@ -13,6 +13,7 @@ import (
 	"github.com/reya-ai/reya-browser/internal/runtime"
 	"github.com/reya-ai/reya-browser/internal/session"
 	"github.com/reya-ai/reya-browser/internal/snapshot"
+	"github.com/reya-ai/reya-browser/internal/stealth/pace"
 	"github.com/reya-ai/reya-browser/internal/tabs"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
@@ -109,10 +110,16 @@ func (a *Agent) openCore(ctx context.Context, b *runtime.Browser, p tools.OpenPa
 		mode, note = "none", nil
 	}
 	budget := a.budget(p.MaxTokens)
+	ctx = withPace(ctx, p.Pace)
 	if p.NewTab {
 		if p.URL == "" {
 			return nil, invalid(`new_tab needs "url"`, `add "url", or use go without new_tab`)
 		}
+		paced, err := a.pace(ctx, b, p.URL, pace.Navigation)
+		if err != nil {
+			return nil, err
+		}
+		seq := b.DocumentSeq()
 		info, err := b.Tabs.Open(ctx, p.URL, false)
 		if err != nil {
 			return nil, err
@@ -134,10 +141,14 @@ func (a *Agent) openCore(ctx context.Context, b *runtime.Browser, p tools.OpenPa
 		if r.Snapshot != nil {
 			b.SetRefTab(tab)
 		}
+		if paced != nil {
+			r.Notices = append(r.Notices, *paced)
+		}
 		if note != nil {
 			r.Notices = append(r.Notices, *note)
 		}
 		r.Changed = true
+		a.checkWall(ctx, b, r, tab, seq, p.URL)
 		return r, nil
 	}
 	navMode := mode
@@ -145,6 +156,7 @@ func (a *Agent) openCore(ctx context.Context, b *runtime.Browser, p tools.OpenPa
 		navMode = "none"
 	}
 	r, err := a.pageAct(ctx, b, actSpec{observe: navMode, maxTokens: budget, quiet: quiet,
+		paceKind: pace.Navigation, paceURL: p.URL,
 		run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 			if navMode == "full" {
 				cm.Observe = "full"
@@ -226,6 +238,7 @@ func (a *Agent) clickCore(ctx context.Context, b *runtime.Browser, p tools.Click
 		mods = append(mods, "ControlOrMeta")
 	}
 	return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: []string{p.Target}, observe: p.Observe, quiet: quiet, pureInput: p.Count <= 1,
+		paceKind: pace.Action,
 		run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 			return pg.Click(ctx, page.ClickOptions{Common: cm, Locator: page.Locator{Target: p.Target},
 				Button: p.Button, Count: p.Count, Modifiers: mods})
@@ -262,7 +275,11 @@ func (a *Agent) fillCore(ctx context.Context, b *runtime.Browser, p tools.FillPa
 		targets = append(targets, submit)
 	}
 	var uploads []tabs.UploadedFile
-	r, err := a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: targets, observe: p.Observe, quiet: quiet,
+	var paceKind pace.Kind
+	if submit != "" {
+		paceKind = pace.Action // submitting sends the form
+	}
+	r, err := a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: targets, observe: p.Observe, quiet: quiet, paceKind: paceKind,
 		run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 			step := page.Common{Observe: "none", Settle: cm.Settle}
 			var steps []page.Step
@@ -402,7 +419,11 @@ func (a *Agent) actCore(ctx context.Context, b *runtime.Browser, p tools.ActPara
 		targets = append(targets, p.To)
 	}
 	loc := page.Locator{Target: p.Target}
-	return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: targets, observe: p.Observe, quiet: quiet,
+	var paceKind pace.Kind
+	if p.Action == "press" || (p.Action == "mouse" && p.Mouse != "" && p.Mouse != "move" && p.Mouse != "wheel") {
+		paceKind = pace.Action // a key or a mouse button can submit or follow a link
+	}
+	return a.pageAct(ctx, b, actSpec{tab: p.Tab, targets: targets, observe: p.Observe, quiet: quiet, paceKind: paceKind,
 		run: func(ctx context.Context, pg *page.Page, cm page.Common) *action.Result {
 			switch p.Action {
 			case "press":

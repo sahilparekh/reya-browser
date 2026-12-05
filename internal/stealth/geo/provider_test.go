@@ -901,3 +901,47 @@ func TestOversizedValidatorsAreNotStored(t *testing.T) {
 		t.Errorf("validators stored: etag %d bytes, last-modified %q", len(m.ETag), m.LastModified)
 	}
 }
+
+// Cached reports the copy in the cache from its metadata alone: nothing before the first
+// import (and no directory made), the release and rows after, nothing once the data file no
+// longer matches; it never fetches or writes.
+func TestCachedReadsMetadataOnly(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "dbip-country-lite-2026-10.csv")
+	if err := os.WriteFile(src, []byte(testCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clk := &clock{t: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)}
+	dir := filepath.Join(t.TempDir(), "geo")
+	fresh := newProvider(t, Options{URL: src, Dir: dir, Now: clk.Now})
+	if st := fresh.Cached(); st.Release != "" || st.Path == "" {
+		t.Fatalf("before any import: %+v", st)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Cached made the cache directory: %v", err)
+	}
+	session := newProvider(t, Options{URL: src, Dir: dir, Now: clk.Now})
+	lookup(t, session, "8.8.8.8")
+	want := session.Status()
+	other := newProvider(t, Options{URL: src, Dir: dir, Now: clk.Now})
+	st := other.Cached()
+	if st.Release != want.Release || st.Rows != want.Rows || st.Rows == 0 || !st.CheckedAt.Equal(want.CheckedAt) || st.Stale {
+		t.Fatalf("Cached = %+v, the session's copy is %+v", st, want)
+	}
+	if other.Status().Release != "" {
+		t.Error("Cached loaded the database")
+	}
+	clk.Add(400 * 24 * time.Hour)
+	if !other.Cached().Stale {
+		t.Error("an old copy is not stale")
+	}
+	before, _ := os.ReadDir(dir)
+	if err := os.WriteFile(filepath.Join(dir, dataName), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := other.Cached(); st.Release != "" {
+		t.Errorf("a data file that does not match its metadata is reported: %+v", st)
+	}
+	if after, _ := os.ReadDir(dir); len(after) != len(before) {
+		t.Errorf("Cached changed the cache: %d entries, then %d", len(before), len(after))
+	}
+}

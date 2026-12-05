@@ -45,6 +45,11 @@ type InputParams struct {
 	Humanize string `json:"humanize,omitempty" jsonschema:"Input style" enum:"off,fast,careful"`
 }
 
+// PaceParam lets one call wait longer between requests to a site than the session does.
+type PaceParam struct {
+	Pace string `json:"pace,omitempty" jsonschema:"Slower pacing for this call" enum:"standard,strict"`
+}
+
 // BudgetParams caps the size of returned text.
 type BudgetParams struct {
 	MaxTokens int `json:"max_tokens,omitempty" jsonschema:"Max output tokens (default 3000)" min:"1" max:"20000"`

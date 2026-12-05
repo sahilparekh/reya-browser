@@ -81,6 +81,7 @@ func hostService(t *testing.T, source string, log *slog.Logger) *runtime.Service
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Secrets.Source = source
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

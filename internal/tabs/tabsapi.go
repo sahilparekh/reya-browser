@@ -194,15 +194,23 @@ func (t *Tracker) listHintLocked() string {
 }
 
 // Open opens a tab, prepared before it loads url. Unless background, it
-// becomes the active tab. The browser window is not brought to the front.
+// becomes the active tab, and the shown tab of its window. Nothing is
+// brought in front of the person's other applications: in a visible
+// browser a tab that is to be shown is opened without focus, which opens it
+// in a window of its own (see targets.OpenOptions.Focus); a background tab
+// opens behind the active tab of the session's window, as a person's does.
 func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInfo, error) {
 	oo := lockedGet(t, func() targets.OpenOptions {
 		t.agentOpening++
 		no := false
 		oo := targets.OpenOptions{Focus: &no, Inactive: background}
+		if t.o.Headless && !background {
+			oo.Focus = nil
+		}
 		if t.o.OwnWindow {
 			// The session's first tab (or the first after all of its own
-			// closed) makes the session's window; later ones join it.
+			// closed) makes the session's window; later background tabs join
+			// it.
 			mine := false
 			for _, r := range t.tabs {
 				if !r.closed && r.origin == OriginAgent {

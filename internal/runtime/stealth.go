@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +49,8 @@ type extras struct {
 	human         *input.Human
 	inputMode     input.Mode
 	fwd           *proxy.Forwarder
+	upstream      *proxy.Upstream     // the session's proxy; nil without one
+	exitIP        string              // the proxy's exit address when its check reported it
 	proxyURL      string              // masked
 	browserInfo   stealth.BrowserInfo // what was known of the browser before launch
 
@@ -138,17 +141,41 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 	if cfg.Locale != "" || cfg.Timezone != "" {
 		geo = &stealth.Geo{Locale: cfg.Locale, Timezone: cfg.Timezone, Source: stealth.GeoManual}
 	}
+	// Behind a proxy, and unless the user chose them, the time zone and language are those of
+	// the country the proxy exits in.
+	var located *stealth.Geo
+	if geo == nil && proxied {
+		located = s.proxyGeo(ctx, rt, p)
+	}
 	now := time.Now()
 	var persona *stealth.Persona
 	dir := ""
 	if p.Binding != nil {
 		dir = p.Binding.Dir()
-		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: geo, Pinned: geo != nil}
+		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil}
 		var created bool
 		if persona, created, err = stealth.LoadOrDerive(dir, host, o); err != nil {
 			return personaError(err, "the profile's persona could not be loaded")
 		}
 		changed := false
+		if located != nil {
+			moved, err := relocate(persona, located, created, now)
+			if err != nil {
+				return personaError(err, "the proxy's country could not be applied to the profile's persona")
+			}
+			changed = changed || (moved && !created)
+			switch {
+			case moved:
+				geoNotice(p, located, true)
+			case persona.Pinned:
+				p.Notice(NoticeGeo, fmt.Sprintf("the proxy exits in %s; this profile's time zone and language were chosen by the user and are kept", located.Country))
+			case persona.Geo != nil && persona.Geo.Country == located.Country:
+				geoNotice(p, located, false)
+			default:
+				p.Notice(NoticeGeo, fmt.Sprintf("the proxy exits in %s but this profile's persona is located elsewhere; it is kept (its geo policy is %s)",
+					located.Country, cmp.Or(persona.GeoPolicy, stealth.GeoPolicyWarn)))
+			}
+		}
 		if !created && geo != nil {
 			g := *geo
 			if g.Locale == "" {
@@ -179,9 +206,12 @@ func (s *Service) prepareIdentity(ctx context.Context, rt *Session, p *session.P
 		}
 	} else {
 		// A throwaway session gets a persona of its own, never stored.
-		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: geo, Pinned: geo != nil}
+		o := stealth.DeriveOptions{Engine: p.Binary.Engine, ChromeMajor: info.Major(), Geo: cmp.Or(geo, located), Pinned: geo != nil}
 		if persona, err = stealth.Derive(host, o); err != nil {
 			return personaError(err, "no persona could be made for the session")
+		}
+		if located != nil {
+			geoNotice(p, located, true)
 		}
 	}
 	id, err := stealth.NewIdentity(persona, stealth.Runtime{Host: host, Browser: info, Headless: lo.Headless})
@@ -427,6 +457,11 @@ func (s *Service) prepareProxy(ctx context.Context, rt *Session, p *session.Prep
 			probe.Timeout = 15 * time.Second
 		}
 		res := proxy.CheckHealth(ctx, up, probe)
+		if res.OK {
+			rt.x.mu.Lock()
+			rt.x.exitIP = res.ExitIP
+			rt.x.mu.Unlock()
+		}
 		switch {
 		case res.OK:
 			s.log.Debug("the session's proxy answered", "session", rt.id, "proxy", masked, "exit_ip", res.ExitIP, "latency", res.Latency)
@@ -447,7 +482,7 @@ func (s *Service) prepareProxy(ctx context.Context, rt *Session, p *session.Prep
 	*cleanups = append(*cleanups, func() { _ = fwd.Close() })
 	p.Supervisor.Launch.EngineArgs = append(p.Supervisor.Launch.EngineArgs, "--proxy-server="+fwd.ProxyURL())
 	rt.x.mu.Lock()
-	rt.x.fwd, rt.x.proxyURL = fwd, masked
+	rt.x.fwd, rt.x.proxyURL, rt.x.upstream = fwd, masked, up
 	rt.x.mu.Unlock()
 	return true, nil
 }

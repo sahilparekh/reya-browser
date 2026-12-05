@@ -58,7 +58,7 @@ func TestSameResultAsDirectDispatch(t *testing.T) {
 		{"session", `{"action":"fly"}`, 400},
 		{"click", `{"target":"@e1","extra":true}`, 400},
 		{"opn", `{}`, 404},
-		{"screenshot", `{}`, 501},
+		{"record", `{"action":"status"}`, 501},
 	} {
 		for _, mode := range []tools.Mode{tools.ModeJSON, tools.ModeText} {
 			path := "/v1/" + c2.tool

@@ -1004,6 +1004,16 @@ type OpenOptions struct {
 	// Focus, when set, says whether the tab's window is brought to the
 	// front. Unset leaves it to the browser: it focuses, unless Background
 	// or Inactive is set.
+	//
+	// Focus set to false (without Background or Inactive) asks for a tab
+	// that is shown but raises nothing. A visible browser creates a tab
+	// without focus behind the active tab of its window (hidden, with no
+	// outer size, its timers throttled), and every call that makes a tab
+	// the shown tab of its window (Target.activateTarget, Page.bringToFront,
+	// or creating it with focus) also brings the browser in front of the
+	// person's other applications (observed on macOS). Such a tab is
+	// therefore opened in a window of its own, created without focus: it is
+	// shown, and the application the person is using keeps the focus.
 	Focus *bool
 	// Inactive creates the tab behind the active one instead of activating
 	// it (Target.createTarget background). It cannot be combined with Focus
@@ -1027,6 +1037,10 @@ func (o OpenOptions) createParams() (target.CreateTargetParams, error) {
 	case o.Focus != nil:
 		f := *o.Focus
 		p.Focus = &f
+		if !f && !o.Inactive {
+			yes := true
+			p.NewWindow = &yes
+		}
 	case o.Background:
 		no := false
 		p.Focus = &no

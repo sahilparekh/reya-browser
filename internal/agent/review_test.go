@@ -39,6 +39,7 @@ func reviewService(t *testing.T, launch func(*runtime.Options)) (*runtime.Servic
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Browser.Headless = "true"
 	cfg.Secrets.Source = runtime.SourceHost
 	// These tests check the refusal of secrets on sites the agent scripted, as it was before the
@@ -172,13 +173,15 @@ func TestReviewSecretToolNeverShowsValues(t *testing.T) {
 // ---- with a browser ----
 
 type rig struct {
-	t    *testing.T
-	a    *Agent
-	svc  *runtime.Service
-	reg  *tools.Registry
-	ctx  context.Context
-	out  strings.Builder
-	logs *syncLog
+	t   *testing.T
+	a   *Agent
+	svc *runtime.Service
+	reg *tools.Registry
+	ctx context.Context
+	out strings.Builder
+	// outMu guards out: some tests call the rig from several goroutines.
+	outMu sync.Mutex
+	logs  *syncLog
 	// svcSite is the test site, for pages a single test needs.
 	svcSite *testsite.Site
 }
@@ -188,6 +191,12 @@ const reviewForm = `<!doctype html><meta charset="utf-8"><title>%s</title>
 <input id="c" aria-label="Other"></form>`
 
 func startRig(t *testing.T) *rig {
+	t.Helper()
+	return startRigWith(t, nil)
+}
+
+// startRigWith is startRig with a change to the engine's options.
+func startRigWith(t *testing.T, mod func(*runtime.Options)) *rig {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping a real-browser test in -short mode")
@@ -219,6 +228,9 @@ document.body.insertAdjacentHTML('beforeend', '<p>' + v + '</p>'); };</script>`,
 		o.Resolve = func(context.Context, string) (browser.Binary, error) {
 			return browser.Binary{Engine: browser.EngineChrome, Path: lo.Path}, nil
 		}
+		if mod != nil {
+			mod(o)
+		}
 	})
 	reg, err := a.Registry()
 	if err != nil {
@@ -246,7 +258,9 @@ func (r *rig) call(tool, args string) (string, *tools.Result) {
 	defer cancel()
 	res := r.reg.Invoke(ctx, &tools.Call{Tool: tool, Args: json.RawMessage(args), Owner: "review:" + r.t.Name()})
 	text := r.a.Render(res, tools.ModeText)
+	r.outMu.Lock()
 	r.out.WriteString(text + "\n" + r.a.Render(res, tools.ModeJSON) + "\n")
+	r.outMu.Unlock()
 	if os.Getenv("REVIEW_TRACE") != "" {
 		r.t.Logf("%s %s →\n%s", tool, args, text)
 	}
@@ -434,6 +448,7 @@ func fuzzService(f *testing.F) (*runtime.Service, *Agent) {
 		f.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Secrets.Source = runtime.SourceHost
 	svc, err := runtime.New(context.Background(), runtime.Options{Config: cfg, Dirs: dirs, NoVault: true})
 	if err != nil {

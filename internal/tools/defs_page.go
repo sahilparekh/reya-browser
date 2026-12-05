@@ -8,6 +8,7 @@ type OpenParams struct {
 	NewTab    bool   `json:"new_tab,omitempty" jsonschema:"Open in a new tab"`
 	WaitUntil string `json:"wait_until,omitempty" jsonschema:"Load state to wait for (default load)" enum:"load,domcontentloaded,networkidle,none"`
 	Headless  *bool  `json:"headless,omitempty" jsonschema:"No window; only when this call starts the session"`
+	PaceParam
 	SessionParam
 	ObserveParams
 	BudgetParams
@@ -221,21 +222,24 @@ type ScreenshotParams struct {
 	Target   string `json:"target,omitempty" jsonschema:"Capture only this element"`
 	FullPage bool   `json:"full_page,omitempty" jsonschema:"Whole page, not just the viewport"`
 	Marks    bool   `json:"marks,omitempty" jsonschema:"Draw @ref labels on elements"`
+	Format   string `json:"format,omitempty" jsonschema:"Default jpeg (png for an element)" enum:"png,jpeg,webp"`
+	Quality  int    `json:"quality,omitempty" jsonschema:"jpeg/webp quality" min:"1" max:"100"`
+	Save     bool   `json:"save,omitempty" jsonschema:"Also save to a file"`
 	PageParams
 }
 
 func screenshotTool() *ToolSpec {
 	return &ToolSpec{
 		Name:        "screenshot",
-		Planned:     true,
 		Title:       "Screenshot",
-		Description: "Capture the viewport, full page or an element as an image (secrets masked). Only when pixels matter; prefer snapshot.",
+		Description: "Image of the viewport, full page or an element. Secret text is masked, but not text in canvas, images or video. Prefer snapshot.",
 		Params:      ScreenshotParams{},
 		Annotations: Annotations{ReadOnly: true, OpenWorld: true},
 		CLI:         CLI{Positionals: []string{"target"}},
 		Examples: []Example{
 			{CLI: "screenshot", Args: `{}`},
 			{CLI: "screenshot --full-page --marks", Args: `{"full_page":true,"marks":true}`},
+			{CLI: "screenshot @e4 --format png --save", Args: `{"target":"@e4","format":"png","save":true}`},
 		},
 		Handler: NotImplemented,
 	}

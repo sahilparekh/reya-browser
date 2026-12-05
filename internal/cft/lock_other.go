@@ -8,3 +8,5 @@ import "os"
 func tryFileLock(*os.File) (bool, error) { return true, nil }
 
 func unlockFile(*os.File) {}
+
+func trySharedLock(*os.File) (bool, error) { return true, nil }

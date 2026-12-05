@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -408,6 +409,8 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	sid := ts.t.ID()
+	var doc *DocumentResponse
+	defer func() { r.reportDocument(doc) }() // runs after the unlock below
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -446,6 +449,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		prev.RespBody = &BodyRef{State: BodyEmpty}
 		r.touchLocked(prev)
 		r.publishLocked("network.response", prev.Tab, map[string]any{"id": prev.ID, "status": prev.Status, "mime": prev.Mime})
+		doc = r.documentLocked(ts, prev)
 	}
 	if fl == nil {
 		fl = &flight{id: p.RequestID, targets: map[target.SessionID]bool{}}
@@ -721,9 +725,9 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	fl := r.flights[p.RequestID]
 	if r.closed || fl == nil {
+		r.mu.Unlock()
 		return
 	}
 	fl.targets[ts.t.ID()] = true
@@ -734,6 +738,28 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 	r.applyResponseLocked(e, &p.Response, p.HasExtraInfo, fl)
 	r.touchLocked(e)
 	r.publishLocked("network.response", e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": e.Mime})
+	doc := r.documentLocked(ts, e)
+	r.mu.Unlock()
+	r.reportDocument(doc)
+}
+
+// documentLocked returns e as a main-frame document response of a tab, or nil.
+func (r *Recorder) documentLocked(ts *targetState, e *Entry) *DocumentResponse {
+	if r.cfg.OnDocument == nil || ts == nil || ts.typ != "page" || e.Type != "document" || e.Status == 0 ||
+		e.FrameID == "" || e.FrameID != string(ts.t.TargetID()) {
+		return nil
+	}
+	h := http.Header{}
+	for _, x := range e.RespHeaders {
+		h.Add(x.Name, x.Value)
+	}
+	return &DocumentResponse{Tab: e.Tab, URL: e.URL, Status: e.Status, Header: h}
+}
+
+func (r *Recorder) reportDocument(d *DocumentResponse) {
+	if d != nil {
+		r.cfg.OnDocument(*d)
+	}
 }
 
 type dataReceived struct {

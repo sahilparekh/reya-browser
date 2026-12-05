@@ -94,6 +94,7 @@ func TestReviewHandOverRefusedWhileTheSessionStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Secrets.Source = SourceHost
 	release := make(chan struct{})
 	resolve := func(ctx context.Context, _ string) (browser.Binary, error) {

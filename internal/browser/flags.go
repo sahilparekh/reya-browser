@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 
 	"github.com/reya-ai/reya-browser/internal/action"
+	"github.com/reya-ai/reya-browser/internal/testbin"
 )
 
 // DefaultWindow is the window size used when none is given.
@@ -75,6 +75,7 @@ type Flags struct {
 //
 //	--remote-debugging-pipe, --user-data-dir=<dir>, --no-first-run, --no-default-browser-check,
 //	--hide-crash-restore-bubble, --disable-blink-features=AutomationControlled[,<user features>],
+//	--disable-features=RenderDocument[,<user features>],
 //	--headless=new (headless only), --window-size=W,H, --window-position=X,Y (headful, if given),
 //	--use-mock-keychain (macOS) / --password-store=basic (Linux) unless RealKeychain,
 //	--no-sandbox (Linux as root only), --disable-dev-shm-usage (Linux with a small /dev/shm only),
@@ -99,17 +100,19 @@ func BuildFlags(o FlagOptions) (Flags, error) {
 		return Flags{}, err
 	}
 
-	// User --disable-blink-features values are merged into ours: Chrome honours only the last
-	// occurrence of a switch, so a second flag would silently re-enable automation signals.
+	// User --disable-blink-features and --disable-features values are merged into ours: Chrome
+	// honours only the last occurrence of a switch, so a second flag would silently re-enable
+	// automation signals or undo our feature choices.
 	blink := []string{"AutomationControlled"}
+	features := slices.Clone(DisabledFeatures)
 	var extra []string
 	for _, a := range o.ExtraArgs {
-		if name, val, _ := splitSwitch(a); name == "disable-blink-features" {
-			for _, f := range strings.Split(val, ",") {
-				if f = strings.TrimSpace(f); f != "" && !slices.Contains(blink, f) {
-					blink = append(blink, f)
-				}
-			}
+		switch name, val, _ := splitSwitch(a); name {
+		case "disable-blink-features":
+			blink = appendList(blink, val)
+			continue
+		case "disable-features":
+			features = appendList(features, val)
 			continue
 		}
 		extra = append(extra, a)
@@ -122,7 +125,8 @@ func BuildFlags(o FlagOptions) (Flags, error) {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--hide-crash-restore-bubble",
-		"--disable-blink-features="+strings.Join(blink, ","))
+		"--disable-blink-features="+strings.Join(blink, ","),
+		"--disable-features="+strings.Join(features, ","))
 	if o.Headless {
 		add("--headless=new")
 	}
@@ -166,6 +170,60 @@ func BuildFlags(o FlagOptions) (Flags, error) {
 	}
 	add(extra...)
 	return f, nil
+}
+
+// DisabledFeatures are the Chrome features every launch turns off.
+//
+// RenderDocument: with it, a page opened in a new tab (window.open, target=_blank, a new tab
+// from the debugger) commits in a fresh render frame before the browser has sent it the window
+// geometry, so the first inline script can read window.outerWidth and outerHeight as 0, which
+// detection scripts look for. Turning the feature off removes that race for same-site opens. A
+// cross-site popup still swaps processes on commit and can occasionally read 0.
+var DisabledFeatures = []string{"RenderDocument"}
+
+// appendList adds the comma-separated items of val to list, skipping empty items and ones
+// already present.
+func appendList(list []string, val string) []string {
+	for _, f := range strings.Split(val, ",") {
+		if f = strings.TrimSpace(f); f != "" && !slices.Contains(list, f) {
+			list = append(list, f)
+		}
+	}
+	return list
+}
+
+// mergedSwitches are the list-valued switches of which Chrome honours only the last occurrence.
+var mergedSwitches = []string{"disable-features", "enable-features", "disable-blink-features", "enable-blink-features"}
+
+// MergeListSwitches returns args with every repeated list-valued switch (--disable-features,
+// --enable-features, --disable-blink-features, --enable-blink-features) collapsed into one, at
+// the place of its first occurrence, its values merged in order without duplicates. Chrome
+// honours only the last occurrence of a switch, so a second one would silently drop the values
+// of the first.
+func MergeListSwitches(args []string) []string {
+	vals := map[string][]string{}
+	count := map[string]int{}
+	for _, a := range args {
+		if name, val, ok := splitSwitch(a); ok && slices.Contains(mergedSwitches, name) {
+			vals[name] = appendList(vals[name], val)
+			count[name]++
+		}
+	}
+	out := make([]string, 0, len(args))
+	done := map[string]bool{}
+	for _, a := range args {
+		name, _, ok := splitSwitch(a)
+		if !ok || !slices.Contains(mergedSwitches, name) || count[name] < 2 {
+			out = append(out, a)
+			continue
+		}
+		if done[name] {
+			continue
+		}
+		done[name] = true
+		out = append(out, "--"+name+"="+strings.Join(vals[name], ","))
+	}
+	return out
 }
 
 func humanBytes(n int64) string {
@@ -270,7 +328,7 @@ func ForbiddenFlags() []FlagRule {
 
 // testBuild reports whether the code runs inside a `go test` binary. Tests swap it to check the
 // release behaviour.
-var testBuild = testing.Testing
+var testBuild = testbin.Running
 
 // splitSwitch splits "--name=value" (or "-name=value") into its parts. ok is false for an
 // argument that is not a switch.

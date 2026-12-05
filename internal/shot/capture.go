@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"slices"
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -752,7 +753,7 @@ func finish(o Options, p plan, meas *Measurement, tiles []tile) (*Image, error) 
 	// Masked areas in the stitched image's pixels.
 	whole := MappingFor(p.clip, full.Bounds())
 	for _, poly := range polys {
-		if r := pixelBox(poly, whole, o.MaskPad, full.Bounds()); !r.Empty() {
+		if r := pixelBox(poly, whole, o.MaskPad, full.Bounds()); !r.Empty() && !slices.Contains(img.Masked, r) {
 			img.Masked = append(img.Masked, r)
 		}
 	}

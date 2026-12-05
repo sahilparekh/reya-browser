@@ -117,6 +117,12 @@ type Options struct {
 	// such as one it attached to; a browser launched for the session
 	// already gives it a window of its own.
 	OwnWindow bool
+	// Headless says the browser draws no windows. There, a tab created
+	// without focus stays hidden: the page reads document.visibilityState
+	// "hidden" and a zero window.outerWidth/outerHeight from its first
+	// script on, so tabs the agent opens to work in are created focused
+	// (which moves no window of a person's).
+	Headless bool
 	// SettleWindow is how long Settle waits for a popup after an action.
 	SettleWindow time.Duration
 	// PopupLoadWait bounds how long Settle waits for a popup's first page.

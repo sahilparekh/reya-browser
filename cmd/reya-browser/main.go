@@ -8,6 +8,7 @@ import (
 
 	"github.com/reya-ai/reya-browser/internal/cli"
 	"github.com/reya-ai/reya-browser/internal/config"
+	"github.com/reya-ai/reya-browser/internal/stealth/geo"
 	"github.com/reya-ai/reya-browser/internal/tools"
 )
 
@@ -44,6 +45,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStop(args[1:], stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(args[1:], defaultDoctorEnv(), stdout, stderr)
+	case "browser":
+		return runBrowser(args[1:], defaultBrowserEnv(), stdout, stderr)
+	case "licenses", "licences":
+		fmt.Fprintln(stdout, geo.Notice)
+		return 0
 	case "paths":
 		d, err := config.ResolveDirs()
 		if err != nil {
@@ -54,6 +62,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			d.Data, d.ConfigFile(), d.Cache, d.Run, d.Logs)
 		return 0
 	default:
+		if isCookiesCommand(args) {
+			return runCookies(args[2:], cookiesEnv{dirs: config.ResolveDirs}, stdout, stderr)
+		}
 		if isUnmarkCommand(args) {
 			return runUnmark(args[2:], config.ResolveDirs, stdout, stderr)
 		}
@@ -88,9 +99,15 @@ Commands:
   daemon    run the background service in the foreground
   version   print version information
   paths     print data, config, cache, run and log directories
+  doctor    check the browser, caches, configuration, vault, profiles and service (--json)
+  licenses  print the notices of the data the program uses
+  browser install [CHANNEL|VERSION]  download Chrome for Testing into the cache (default stable)
+  browser list | prune [--keep N]    list or remove cached Chrome for Testing builds
   secret add NAME --domains SITE   store a secret in the vault (prompts for the value)
   secret remove NAME               delete a secret from the vault
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
+  profile cookies PROFILE [--site HOST] [--name NAME] [--format json|netscape] [--values]
+                                   export a kept profile's cookies (values only with --values)
   help      show this help
 
 Tools (reya-browser <tool> --help for flags):

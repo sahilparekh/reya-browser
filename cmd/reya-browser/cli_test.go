@@ -149,6 +149,7 @@ func TestToolCommandBatch(t *testing.T) {
 
 	dirs := testDirs(t)
 	cfg := config.Default(dirs)
+	cfg.Pace.Mode, cfg.Geo.Mode = "off", "off" // tests opt in to pacing and geolocation
 	cfg.Browser.Headless = "true"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

@@ -45,8 +45,7 @@ func New(svc *runtime.Service) *Agent {
 		"tabs": a.tabs, "dialog": a.dialog, "downloads": a.downloads,
 		"network": a.network, "console": a.console, "events": a.events,
 		"session": a.session, "profile": a.profile, "secret": a.secret,
-		"screenshot": tools.NotImplementedWith(
-			"use snapshot for the page's structure and text, or read for its content"),
+		"screenshot": a.screenshot,
 		"human": tools.NotImplementedWith(
 			"ask the user directly; when they are done, continue with snapshot"),
 		"record": tools.NotImplementedWith(
@@ -252,7 +251,7 @@ func observeMode(o string, def string) (mode string, note *tools.Notice) {
 	case "snapshot":
 		return "full", nil
 	case "screenshot":
-		return def, &tools.Notice{Type: "observe", Text: "screenshots are not available in this build; returned a text snapshot"}
+		return def, &tools.Notice{Type: "observe", Text: "actions observe the page as text; call screenshot when you need its pixels"}
 	}
 	return o, nil
 }

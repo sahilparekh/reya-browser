@@ -546,6 +546,13 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, res *tools.
 		mode, ctype = tools.ModeText, "text/plain; charset=utf-8"
 	}
 	body := s.o.Render(res, mode)
+	if res.Image != nil && !res.IsError() {
+		if mode == tools.ModeJSON {
+			body = tools.AppendImageJSON(body, res.Image)
+		} else {
+			body += fmt.Sprintf("\nimage %s, %d bytes: ask for application/json to receive it", res.Image.MIME, len(res.Image.Data))
+		}
+	}
 	h := w.Header()
 	h.Set("Content-Type", ctype)
 	if res.Error != nil {

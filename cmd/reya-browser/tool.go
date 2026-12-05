@@ -141,6 +141,12 @@ func callTool(ctx context.Context, s mcpSetup, spec *tools.ToolSpec, args []byte
 	out := ag.Render(r, tools.ModeText)
 	if jsonOut {
 		out = ag.Render(r, tools.ModeJSON)
+		if !r.IsError() {
+			// Added after the masking pass, like the HTTP API: base64 is not text to mask.
+			out = tools.AppendImageJSON(out, r.Image)
+		}
+	} else if r.Image != nil && !r.IsError() && len(r.Artifacts) == 0 {
+		out += fmt.Sprintf("\nimage %s, %d bytes: pass --save to write it to a file, or --json for base64", r.Image.MIME, len(r.Image.Data))
 	}
 	fmt.Fprintln(stdout, out)
 	if errors.Is(ctx.Err(), context.Canceled) {

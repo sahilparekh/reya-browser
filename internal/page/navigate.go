@@ -149,6 +149,16 @@ func (p *Page) Reload(ctx context.Context, c Common) *action.Result {
 	})
 }
 
+// NormalizeURL returns the address navigation loads for raw (https:// added when it has no
+// scheme), or raw itself when navigation would refuse it. Pacing and wall checks use it so they
+// see the site the browser is sent to.
+func NormalizeURL(raw string) string {
+	if u, err := normalizeURLOpt(raw, true); err == nil {
+		return u
+	}
+	return raw
+}
+
 // normalizeURL adds https:// to a URL without a scheme and refuses schemes
 // an agent should not load: only http, https, about:blank and data: URLs
 // pass. file: URLs need Options.AllowFileURLs (normalizeURLOpt).

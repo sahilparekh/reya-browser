@@ -109,7 +109,12 @@ func TestReviewBaseFlagsNeverForbidden(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, a := range f.Args {
-				n, _, _ := splitSwitch(a)
+				n, v, _ := splitSwitch(a)
+				// The only feature turned off is the one that makes new tabs read a zero outer
+				// window size; it changes nothing a page can see otherwise.
+				if n == "disable-features" && v == strings.Join(DisabledFeatures, ",") {
+					continue
+				}
 				if slices.Contains(stealthForbidden, n) {
 					t.Errorf("%s headless=%v: base flag %s is forbidden", goos, headless, a)
 				}

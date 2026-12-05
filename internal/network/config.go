@@ -2,6 +2,7 @@ package network
 
 import (
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/reya-ai/reya-browser/internal/events"
@@ -176,4 +177,17 @@ type Config struct {
 	// Logger receives diagnostics. Header and body values are never logged.
 	// Nil discards.
 	Logger *slog.Logger
+	// OnDocument, if set, is called with every response to a tab's main-frame
+	// document request (redirect hops included), after the recorder stored it
+	// and outside its lock. It must not block.
+	OnDocument func(DocumentResponse)
+}
+
+// DocumentResponse is a server's answer to a tab's main-frame document
+// request, as recorded (the URL and header values already redacted).
+type DocumentResponse struct {
+	Tab    string
+	URL    string
+	Status int
+	Header http.Header
 }

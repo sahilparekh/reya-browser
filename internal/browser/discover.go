@@ -107,7 +107,7 @@ type DiscoverOpts struct {
 	// BrowserVersion selects the Chrome for Testing build. Empty means "pinned".
 	BrowserVersion string
 	// AutoDownload allows downloading Chrome for Testing when nothing usable is installed
-	// (config browser.auto_download).
+	// (config browser.auto_install).
 	AutoDownload bool
 	// CfT is the Chrome for Testing source. nil disables the fallback.
 	CfT CfTSource
@@ -448,7 +448,7 @@ func pick(ctx context.Context, cands []Candidate, o DiscoverOpts) (Binary, error
 		return Binary{}, unusableError(*tooOld, o.minMajor())
 	}
 	return Binary{}, action.New(CodeNotFound, notFoundMessage(ch),
-		"Install Google Chrome, set browser_path, or run `reya-browser engines install` to download Chrome for Testing.")
+		"Install Google Chrome, set browser_path, or run `reya-browser browser install` to download Chrome for Testing.")
 }
 
 func notFoundMessage(ch Channel) string {
