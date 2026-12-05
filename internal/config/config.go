@@ -515,6 +515,11 @@ type Record struct {
 	// (also text bodies, within the network layer's limits). It is masked and redacted like a
 	// HAR export.
 	KeepNetwork string `toml:"keep_network"`
+	// ReplayTimeoutMS is how long a replay step waits for its element to be found and for the
+	// address it expects afterwards (500..120000).
+	ReplayTimeoutMS int `toml:"replay_timeout_ms"`
+	// ReplayMaxSteps is the most steps a replay script may have (1..1000).
+	ReplayMaxSteps int `toml:"replay_max_steps"`
 }
 
 // MaxNetworkEntries is the largest network.max_entries.
@@ -575,7 +580,7 @@ func Default(d Dirs) Config {
 		Dashboard: Dashboard{Enabled: true},
 		Live:      Live{FPS: 10, Quality: 60, MaxWidth: 1280, MaxHeight: 800, MaxViewers: 5, PrivateTakeover: true},
 		Record: Record{Enabled: true, Thumbs: "off", Locators: true, RetentionDays: 7, MaxSessionMB: 256, ExportMaxMB: 1024,
-			KeepNetwork: "meta"},
+			KeepNetwork: "meta", ReplayTimeoutMS: 10000, ReplayMaxSteps: 200},
 	}
 }
 
@@ -798,6 +803,12 @@ func (c *Config) Validate() error {
 	}
 	if v := c.Record.ExportMaxMB; v < 1 || v > 65536 {
 		bad("record.export_max_mb", "%d must be between 1 and 65536", v)
+	}
+	if v := c.Record.ReplayTimeoutMS; v < 500 || v > 120000 {
+		bad("record.replay_timeout_ms", "%d must be between 500 and 120000", v)
+	}
+	if v := c.Record.ReplayMaxSteps; v < 1 || v > 1000 {
+		bad("record.replay_max_steps", "%d must be between 1 and 1000", v)
 	}
 	return errors.Join(errs...)
 }

@@ -14,10 +14,13 @@ type RecordParams struct {
 }
 
 // RecordServedParams are the parameters of the part of `record` that is built: the session's
-// action log and its trace export.
+// action log, its trace export, and replay scripts saved from the log (save) and run without a
+// model (run).
 type RecordServedParams struct {
-	Action string `json:"action,omitempty" jsonschema:"Default log" enum:"log,export"`
-	Last   int    `json:"last,omitempty" jsonschema:"log: entries (default 10)"`
+	Action string            `json:"action,omitempty" jsonschema:"Default log" enum:"log,export,save,run"`
+	Last   int               `json:"last,omitempty" jsonschema:"Last N"`
+	Name   string            `json:"name,omitempty" jsonschema:"Script name"`
+	Params map[string]string `json:"params,omitempty" jsonschema:"Values"`
 	SessionParam
 }
 
@@ -26,7 +29,7 @@ func recordTool() *ToolSpec {
 		Name:               "record",
 		Planned:            true,
 		Served:             RecordServedParams{},
-		ServedDescription:  "The session's action log, or a trace zip of its actions, network and screenshots.",
+		ServedDescription:  "Action log, trace zip, replay scripts.",
 		Title:              "Record and replay",
 		Description:        "Record the session (DOM, video, actions), export a trace, or save the run as a replay script and run it without a model.",
 		Params:             RecordParams{},

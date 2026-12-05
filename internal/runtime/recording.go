@@ -12,10 +12,18 @@ import (
 	"github.com/reya-ai/reya-browser/internal/events"
 	"github.com/reya-ai/reya-browser/internal/network"
 	"github.com/reya-ai/reya-browser/internal/record"
+	"github.com/reya-ai/reya-browser/internal/record/replay"
 )
 
 // RecordingsDir is where the action logs live.
 func RecordingsDir(d config.Dirs) string { return filepath.Join(d.Data, "recordings") }
+
+// ReplaysDir is the operator's library of replay scripts.
+func ReplaysDir(d config.Dirs) string { return filepath.Join(d.Data, "replays") }
+
+// Replays returns the operator's library of replay scripts. Agents may run the scripts in it;
+// only the operator (CLI, operator API) writes to it.
+func (s *Service) Replays() replay.Library { return replay.Library{Root: ReplaysDir(s.o.Dirs)} }
 
 // recMasker is the agent channel's masker, as the recording uses it: every stored string goes
 // through MaskClipped (whole values, then starts and ends of typed secrets, then starts cut by an

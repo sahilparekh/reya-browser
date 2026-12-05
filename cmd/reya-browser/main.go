@@ -53,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runWebhook(args[1:], stdout, stderr)
 	case "trace":
 		return runTrace(args[1:], stdout, stderr)
+	case "replay", "replays":
+		return runReplay(args[1:], stdout, stderr)
 	case "browser":
 		return runBrowser(args[1:], defaultBrowserEnv(), stdout, stderr)
 	case "licenses", "licences":
@@ -134,6 +136,9 @@ Commands:
   trace list | log SESSION [--last N] | export SESSION [--out FILE]
                                    the action log of what agents did: list recordings, show
                                    one, or write a trace archive (actions, network, screenshots)
+  replay list | show NAME | save SESSION NAME | import FILE | delete NAME | run NAME
+                                   replay scripts: a recorded task kept as steps that run
+                                   again without a model (reya-browser replay help)
   help      show this help
 
 Tools (reya-browser <tool> --help for flags):

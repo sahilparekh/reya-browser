@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +32,12 @@ type Agent struct {
 	svc       *runtime.Service
 	maxTokens int
 	handlers  map[string]tools.Handler
+
+	// served is the registry a replay run falls back on when no transport dispatcher is in the
+	// context (a run called in-process).
+	servedOnce sync.Once
+	served     *tools.Registry
+	servedErr  error
 }
 
 // New returns the tool adapters for svc.

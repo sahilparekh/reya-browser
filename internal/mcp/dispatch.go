@@ -62,5 +62,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 	if d.withCaller != nil {
 		ctx = d.withCaller(ctx, caller)
 	}
+	// A tool that runs other tools (a replay script) runs each through this dispatcher, as the
+	// same caller: the filter and every rule apply as if the caller had sent the calls itself.
+	ctx = tools.WithDispatch(ctx, func(ctx context.Context, tool string, args json.RawMessage) *tools.Result {
+		return d.Dispatch(ctx, caller, tool, args, nil)
+	})
 	return d.reg.Invoke(ctx, call)
 }

@@ -636,6 +636,7 @@ func (s *Store) clipped(v string, n int) string {
 func (s *Store) sanitize(e *Entry) {
 	e.Source = s.clipped(e.Source, 32)
 	e.Caller = s.clipped(e.Caller, 200)
+	e.Replay = s.clipped(e.Replay, 64)
 	e.Tool, e.Action = s.clipped(e.Tool, 64), s.clipped(e.Action, 64)
 	e.Tab = s.clipped(e.Tab, 64)
 	e.URLBefore, e.URLAfter = s.clipped(e.URLBefore, 2000), s.clipped(e.URLAfter, 2000)

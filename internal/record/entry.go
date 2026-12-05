@@ -46,6 +46,8 @@ const (
 	SourceDashboard = "dashboard"
 	SourceDaemon    = "daemon"
 	SourceOther     = "other"
+	// SourceReplay marks a command a replay script ran (Caller is still who ran the script).
+	SourceReplay = "replay"
 )
 
 // Entry is one logged command. Batch steps are entries of their own that name their batch in
@@ -64,6 +66,8 @@ type Entry struct {
 	// Parent and Step place a batch step: the batch's entry id and the step's number, from 1.
 	Parent string `json:"parent,omitempty"`
 	Step   *int   `json:"step,omitempty"`
+	// Replay names the replay run and script step that sent the command ("r_1a2b3c4d:s3").
+	Replay string `json:"replay,omitempty"`
 	// Args are the arguments as the agent sent them, masked. A secret placeholder stays as it was
 	// written (it names the secret, never its value).
 	Args json.RawMessage `json:"args,omitempty"`

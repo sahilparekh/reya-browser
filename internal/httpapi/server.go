@@ -128,6 +128,9 @@ type Options struct {
 	// Recordings serves the operator's action log and trace export routes. Nil answers them
 	// with NOT_IMPLEMENTED.
 	Recordings Recordings
+	// Replays serves the operator's replay script library. Nil answers its routes with
+	// NOT_IMPLEMENTED.
+	Replays Replays
 	// Dashboard is the web dashboard served under /ui on TCP listeners, nil for none. Its
 	// routes take no bearer token; a browser signs in with a code from POST /v1/dashboard/login.
 	Dashboard Dashboard
@@ -277,6 +280,7 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 	}
 	o.Events = svc.Bus()
 	o.Recordings = svc
+	o.Replays = svc
 	o.HITL = serviceHITL{svc}
 	o.Telemetry = svc
 	if o.Registry, err = instrumentTools(o.Registry, svc); err != nil {

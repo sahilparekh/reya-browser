@@ -12,7 +12,9 @@ import (
 )
 
 // Secret placeholders are expanded only in text that is typed into a field: fill values and
-// fields, act type text, and a prompt() answer; and in the login part of a new session's proxy. Anywhere else (a URL, an expression, a selector, a
+// fields, act type text, and a prompt() answer; and in the login part of a new session's proxy.
+// A replay script's parameters may hold one too: the run hands it to the step it belongs in,
+// whose own rules decide. Anywhere else (a URL, an expression, a selector, a
 // file path, a mock body, a wait pattern) a placeholder would be sent as literal text, so it is
 // refused instead.
 
@@ -30,6 +32,11 @@ func placeholderText(tool string, args map[string]any, path []string) bool {
 		// A proxy's login: expanded by the engine for the proxy alone, never typed or echoed.
 		action, _ := args["action"].(string)
 		return action == "create" && len(path) == 1 && path[0] == "proxy"
+	case "record":
+		// A replay script's parameter: a reference the script passes on to the step that types
+		// it, where the step's own rules apply (save turns it into a secret parameter).
+		action, _ := args["action"].(string)
+		return (action == "run" || action == "save") && len(path) == 2 && path[0] == "params"
 	}
 	return false
 }

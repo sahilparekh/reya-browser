@@ -291,6 +291,112 @@ streams carry it only when it is asked for by name (`types: ["action.done"]`). E
 
 What a person does in the live view during a takeover is not logged.
 
+### Replay scripts
+
+A task an agent did once can be kept as a replay script and run again without a model. A script is a small JSON
+file made from a session's action log: the commands that changed the page (open, click, fill, act, wait, tabs,
+dialog) that succeeded, in order. Reads, failed commands, commands made under a private pause, `eval` and the
+other tools are left out. Each step holds the tool, its arguments, how to find its element again, and the address
+the page reached:
+
+```json
+{
+  "format": "reya-replay",
+  "version": 1,
+  "name": "app.test/invoices",
+  "params": [{ "name": "email", "example": "ops@app.test" }],
+  "secrets": ["APP_PASSWORD"],
+  "steps": [
+    { "id": "s1", "tool": "open", "args": { "url": "https://app.test/login" },
+      "expect": { "url": "https://app.test/login" } },
+    { "id": "s2", "tool": "fill", "args": { "value": "{{email}}" },
+      "target": { "role": "textbox", "name": "Email",
+        "locators": { "tag": "input", "testid": { "attr": "data-testid", "value": "email" },
+                      "label": "Email", "css": "#email", "unique": { "css": true } } } },
+    { "id": "s3", "tool": "fill", "args": { "value": "<secret>APP_PASSWORD</secret>" },
+      "target": { "role": "textbox", "name": "Password", "locators": { "tag": "input", "css": "#pw" } } },
+    { "id": "s4", "tool": "click", "target": { "role": "button", "name": "Sign in" },
+      "expect": { "url": "https://app.test/home" } }
+  ]
+}
+```
+
+**Parameters.** When saving, `params` maps a name to a value as it was typed; every use of that value becomes
+`{{name}}`, and a run must give a value for it. A value that is a secret placeholder (`<secret>NAME</secret>`)
+makes a secret parameter, which a run must fill with a secret reference too, never a value.
+
+**Secrets.** A script names secrets and never holds their values: a secret typed as `<secret>NAME</secret>` is
+kept as that placeholder, and a save is refused if any value in the range was hidden by the masker (a secret typed
+as text), if a parameter value is a secret, or if the finished file holds anything the masker would hide. At run
+time a secret is expanded only where the step itself allows it, under the secret's site rules, as if the caller
+had sent the step. A value given for an ordinary parameter that the masker recognises is refused, and a step whose
+arguments (after parameters are filled in) hold a value the masker recognises stops the run: a placeholder is the
+only way a script types a secret. Files are checked both as written and as decoded, so no escape gets a secret's
+value past the check, and a key given twice in any object is refused.
+
+**Finding elements again.** Each step's element is looked for, read-only, in the page's isolated world, with
+several strategies in this order: test id, accessibility role and name, label, placeholder, `name` attribute, the
+selector the agent used, CSS path, visible text, XPath. A strategy counts only when it finds exactly one visible
+element (not transparent, off the page or clipped away); strategies vote with weights (test id and role 3; label,
+placeholder, name, selector 2; the CSS path and text 2 when they were unique when recorded, else 1; XPath 1).
+Strategies built from the same recorded fact (a test id or id, and the CSS path and XPath made from it; the text
+and a `text=` selector) count once. The element with the most weight wins if it has enough (3, or all that was
+available) and a clear lead (1.5 times the next). It is `exact` when the first strategy the step had agrees,
+`fallback` (healed) when only others do. Only elements of the recorded document count: the top document, or for
+an element recorded in a frame, a frame of the same origin. The winner must still fit what was recorded about it:
+its role and accessible name (or its text, when no role was recorded); an element whose test id now sits on a
+different control is offered as a candidate, not acted on. When nothing fits the step waits and looks again until
+`record.replay_timeout_ms`; nothing is clicked or typed until the element is found, and no step that acts is ever
+repeated. Selectors from a script file must have the shape the recorder writes, and recorded text is compared as
+text, never built into a selector.
+
+**Running.** Each step is sent through the same tool dispatch as the agent's own calls, as the same caller: the
+tool filter, the session lease, pacing, pauses, secret rules and wall detection all apply, and every step is
+written to the action log (marked as a replay). A run stops at the first step that cannot go on and says which
+step and why: the element was not found or more than one matched (with the candidates seen), the page is not on
+the address the recording reached, a wall, a pause, a secret it may not use, a dialog, or the step's own error.
+The result says whether the failed step acted (`acted`; `may_have_acted` when it was sent and failed on the way,
+such as a navigation that timed out after the request went out) and lists the steps not run, never one that ran or
+may have, so the agent can look at the page and carry on by hand. Events of a run are filed under its session only
+once the caller holds that session.
+
+Agents use two more actions of the `record` tool: `action: "save"` with `name` (and `last`, `params`) writes a
+script into the export folder (`<export>/replays/<name>.json`) of a session the agent drives, and `action: "run"`
+with `name` and `params` runs one. A run takes the library's script of that name; a script in the session's own
+folder is used when the library has none, or when the name asks for it with `./` (`./app.test/invoices`), and only
+for the agent that holds the session. The result's `source` says which. The operator's library is
+`<data>/replays/`:
+
+```bash
+reya-browser replay save work app.test/invoices --param email=ops@app.test --last 6
+reya-browser replay list
+reya-browser replay show app.test/invoices
+reya-browser replay import ./invoices.json --name app.test/invoices   # check a file and add it
+reya-browser replay run app.test/invoices --param email=ops@app.test
+reya-browser replay delete app.test/invoices
+```
+
+Names are lowercase with at most one `/` (such as `site/task`); nothing is overwritten without `--force`. Files
+are `0600` in `0700` folders, and no name, folder or file on the way may lead outside the library. The operator
+API has `GET /v1/replays`, `GET|PUT|DELETE /v1/replays/{name}` (`PUT ?force=true` replaces) and
+`POST /v1/sessions/{id}/replay` (`{"name", "description", "from", "to", "last", "params", "force"}`), all with the
+operator token. Running a script is a tool call, made with the agent token like any other.
+
+A script file is checked strictly whenever it is read: format and version, known fields only, at most
+`record.replay_max_steps` steps and 1 MiB, known step tools, each step's arguments checked by the tool's own
+rules, parameters declared and used.
+
+```toml
+[record]
+replay_timeout_ms = 10000   # how long a step looks for its element or its address
+replay_max_steps = 200      # longest script that is saved or run (at most 1000)
+```
+
+Events: `replay.started`, `replay.step`, `replay.healed`, `replay.failed`, `replay.done`. Error codes:
+`REPLAY_NOT_FOUND`, `REPLAY_EXISTS`, `REPLAY_SCRIPT_INVALID`, `REPLAY_PARAM_MISSING`, `REPLAY_PARAM_INVALID`,
+`REPLAY_LOCATOR_NOT_FOUND`, `REPLAY_LOCATOR_AMBIGUOUS`, `REPLAY_UNEXPECTED_PAGE`, `REPLAY_SECRET_DENIED`,
+`REPLAY_PAUSED`, `REPLAY_WALL`, `REPLAY_STEP_FAILED`.
+
 ## Responsible use
 
 Reya Browser is for automating your own accounts and workflows, testing, research and accessibility. Read the

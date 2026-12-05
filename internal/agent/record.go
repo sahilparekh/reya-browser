@@ -309,6 +309,9 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 	owner := CallerOf(ctx, c).Owner
 	e := &record.Entry{TS: rc.start, Source: record.SourceOf(owner), Caller: owner, Tool: rc.tool,
 		Args: argsJSON(c), MS: time.Since(rc.start).Milliseconds(), OK: !r.IsError(), Notes: rc.notes}
+	if m := replayOf(ctx); m != nil {
+		e.Source, e.Replay = record.SourceReplay, m.run+":"+m.step
+	}
 	e.Action = actionOf(c)
 	e.Error = errorOf(r)
 	if private {
@@ -529,6 +532,10 @@ func (a *Agent) record(ctx context.Context, c *tools.Call) (*tools.Result, error
 	if bad != nil {
 		return bad, nil
 	}
+	if p.Action == "run" {
+		// Running a script does not need the action log (its steps are logged when it is on).
+		return a.replayRun(ctx, c, p)
+	}
 	st := a.svc.Recordings()
 	if st == nil || !a.svc.Recording() {
 		return a.fail(ctx, c, action.New(record.CodeUnavailable, "the action log is turned off in this server",
@@ -536,8 +543,13 @@ func (a *Agent) record(ctx context.Context, c *tools.Call) (*tools.Result, error
 	}
 	switch p.Action {
 	case "", "log", "export":
+	case "save":
+		return a.replaySave(ctx, c, p)
 	default:
-		return a.fail(ctx, c, invalid(fmt.Sprintf("record %s is not available in this build", p.Action), "use log or export"))
+		return a.fail(ctx, c, invalid(fmt.Sprintf("record %s is not available in this build", p.Action), "use log, export, save or run"))
+	}
+	if p.Name != "" || len(p.Params) > 0 {
+		return a.fail(ctx, c, invalid("name and params are for save and run", "remove them, or set action"))
 	}
 	return a.run(ctx, c, p.Session, session.Read, func(ctx context.Context, b *runtime.Browser) (*tools.Result, error) {
 		id := b.Session().ID()
