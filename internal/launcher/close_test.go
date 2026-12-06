@@ -121,8 +121,11 @@ func TestWaitGroup(t *testing.T) {
 	gone := groupProcess{PID: 7, NotFound: true}
 	// script returns a look that reports each state for its duration in turn, then the last.
 	script := func(steps ...any) func() ([]groupProcess, error) {
-		start := time.Now()
+		var start time.Time // set by the first look: the cases run later than this table is built
 		return func() ([]groupProcess, error) {
+			if start.IsZero() {
+				start = time.Now()
+			}
 			at := time.Since(start)
 			for i := 0; i+1 < len(steps); i += 2 {
 				d := steps[i+1].(time.Duration)
