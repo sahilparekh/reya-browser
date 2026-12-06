@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -17,8 +19,10 @@ import (
 func TestReviewPoolStatusFileRemovedByAnotherPool(t *testing.T) {
 	daemon := newPoolHarness(t, 1, nil)
 	daemon.waitPool(t, "one ready", readyN(1))
-	if _, ok := ReadPoolStatus(daemon.o.RunDir); !ok {
-		t.Fatal("no status file for the running pool")
+	// The file is written just after the pool's state changes: give the writer a moment.
+	if !waitPoolFile(daemon.o.RunDir, 5*time.Second) {
+		_, err := os.ReadFile(filepath.Join(daemon.o.RunDir, PoolStatusFile))
+		t.Fatalf("no status file for the running pool: %v", err)
 	}
 	// Another engine on the same directories (an `mcp` process, a `tool` call) comes and goes.
 	other := newPoolHarness(t, 1, func(o *Options) { o.RunDir = daemon.o.RunDir })
@@ -155,4 +159,18 @@ func mutate(v reflect.Value) bool {
 		return false
 	}
 	return true
+}
+
+// waitPoolFile waits up to d for a readable pool status file in runDir.
+func waitPoolFile(runDir string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if _, ok := ReadPoolStatus(runDir); ok {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

@@ -26,3 +26,5 @@ func (p *process) killGroup(syscall.Signal) error { return errors.ErrUnsupported
 func exitSignal(*os.ProcessState) (string, bool) { return "", false }
 
 func waitExited(int) error { return errors.ErrUnsupported }
+
+func (p *process) startDiagnosis() string { return "" }

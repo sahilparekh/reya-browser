@@ -327,6 +327,9 @@ func (b *Browser) handshake(ctx context.Context) error {
 		if tail != "" {
 			msg += "; its last output: " + tail
 		}
+		if d := b.p.startDiagnosis(); d != "" {
+			msg += "; " + d
+		}
 		return action.Wrap(errors.Join(r.err, b.stderrErr()), browser.CodeLaunchTimeout, msg,
 			"The browser may be hung, or the path is not a Chromium-family browser that supports --remote-debugging-pipe. Retry, or set REYA_BROWSER_CHROME_PATH to Google Chrome.")
 	}

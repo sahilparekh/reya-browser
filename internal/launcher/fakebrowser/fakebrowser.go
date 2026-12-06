@@ -114,6 +114,12 @@ func RunIfRequested() {
 		fmt.Fprintln(os.Stderr, "fakebrowser: bad config:", err)
 		os.Exit(2)
 	}
+	if runtime.GOOS == "windows" && cfg.Role == "" {
+		// Diagnostic for start-up timeouts on Windows: a launch that times out with this as the
+		// browser's last output had a running fake. It comes before any configured output, so
+		// tests of that output still see theirs last.
+		fmt.Fprintln(os.Stderr, "fakebrowser: started")
+	}
 	os.Exit(run(cfg))
 }
 
@@ -163,11 +169,6 @@ func run(cfg Config) int {
 	if in == nil || out == nil {
 		fmt.Fprintln(os.Stderr, "fakebrowser: no debugging pipe")
 		return 3
-	}
-	if runtime.GOOS == "windows" {
-		// Diagnostic for start-up timeouts on Windows: a launch that times out with this line as
-		// the browser's last output had a running fake, so the delay was not in starting it.
-		fmt.Fprintln(os.Stderr, "fakebrowser: serving the debugging pipe")
 	}
 	children := startChildren(cfg)
 	defer func() {

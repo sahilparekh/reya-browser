@@ -18,6 +18,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/supervisor"
 )
 
@@ -948,7 +949,8 @@ func (m *Manager) writePoolStatus() {
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
-	if werr != nil || os.Rename(f.Name(), path) != nil {
+	// Replace retries while a reader on Windows has the file open (a rename over it fails then).
+	if werr != nil || osperm.Replace(f.Name(), path) != nil {
 		_ = os.Remove(f.Name())
 		return
 	}

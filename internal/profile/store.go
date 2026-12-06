@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -583,6 +584,12 @@ func (s *Store) Rename(name, to string) (Info, error) {
 		// Checked first as well: on Windows a refused directory move may report access denied
 		// rather than that the target exists.
 		return Info{}, exists(toName)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows refuses to move a folder while a file inside it is open, and the binding's
+		// lock file is inside: let go of it first. The refusal then guards the move instead:
+		// whoever takes the profile in between holds its lock file open, and the move fails.
+		b.Release()
 	}
 	if err := renameNoReplace(dir, toDir); err != nil {
 		if errors.Is(err, fs.ErrExist) {

@@ -120,3 +120,20 @@ func exitSignal(*os.ProcessState) (string, bool) { return "", false }
 // waitExited is not needed on Windows: the pid cannot be reused while exec holds the process
 // handle, and the job, not the pid, is what killGroup ends.
 func waitExited(int) error { return errors.ErrUnsupported }
+
+// startDiagnosis says, for a start-up timeout, how much processor time the browser's main
+// process has used: none means it never ran (still suspended, or not scheduled), some means it
+// ran and the delay was in what it did.
+func (p *process) startDiagnosis() string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(p.pid))
+	if err != nil {
+		return "process state unknown: " + err.Error()
+	}
+	defer windows.CloseHandle(h)
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return "process times unknown: " + err.Error()
+	}
+	cpu := func(t windows.Filetime) int64 { return (int64(t.HighDateTime)<<32 | int64(t.LowDateTime)) / 10000 }
+	return fmt.Sprintf("the browser process used %d ms of processor time (%d ms kernel)", cpu(kernel)+cpu(user), cpu(kernel))
+}

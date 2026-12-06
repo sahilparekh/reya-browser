@@ -40,3 +40,6 @@ func killGroup(pgid int, sig syscall.Signal) error {
 	}
 	return syscall.Kill(-pgid, sig)
 }
+
+// startDiagnosis adds nothing on Unix: the browser's last output says enough.
+func (p *process) startDiagnosis() string { return "" }
