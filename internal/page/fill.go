@@ -195,6 +195,16 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	if !secret {
 		pin = nil
 	}
+	// The boxes a secret was typed across hold one value: one box is not
+	// replaced on its own, and a secret goes in again only from the first.
+	if g := p.codeGroup(h.key); g != nil {
+		if !secret {
+			return fieldLocked("the field is one of a row of code boxes a secret was typed across, and filling one box would change part of the code")
+		}
+		if g[0] != h.key {
+			return fieldLocked("the field is one of a row of code boxes a secret was typed across; a code goes into the row again only from its first box")
+		}
+	}
 	if secret {
 		if !chainOK {
 			return action.SecretRefused("the frame the field is in could not be traced to the page")
@@ -254,10 +264,11 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	// focused inside a wrapper. It is locked along with the field when a
 	// secret goes in, and every character is checked to go there or to an
 	// unlocked field.
-	own := h.key
-	if live, entries := p.lockState(); live || entries {
+	own, ownSess, ownObj := h.key, h.sess, h.obj
+	live, entries := p.lockState()
+	if live || entries {
 		if fn, err := p.focusedField(ctx); err == nil && fn != nil {
-			own = fn.key
+			own, ownSess, ownObj = fn.key, fn.sess, fn.obj
 		}
 	}
 	if o.Append {
@@ -275,11 +286,20 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		p.secrets[own] = true
 		p.mu.Unlock()
 	}
-	guard := p.lockGuard(own)
-	// A whole replacement with plain text leaves no secret in the field.
-	unlock := func() {
-		if !secret && !o.Append {
-			p.unlockField(h.key, own)
+	guard := p.lockGuard(own, ownSess, ownObj)
+	// Plain text the fill verified is the tool's own: a whole replacement
+	// leaves no secret in the field.
+	settle := func(v string) {
+		if secret {
+			return
+		}
+		if o.Append {
+			p.noteTextIs(own, v)
+		} else {
+			p.unlockField(v, h.key, own)
+		}
+		if guard.own != own {
+			guard.done(ctx)
 		}
 	}
 
@@ -306,7 +326,8 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	// prose.
 	sensitiveField := f.Type == "password" || f.OTP
 	mode := p.inputMode(ctx)
-	typos := mode == input.ModeCareful && !perKey && f.freeText()
+	// No typos while a field may hold a secret: their Backspace is an edit.
+	typos := mode == input.ModeCareful && !perKey && f.freeText() && !live && !entries
 	nl := "space"
 	switch f.Kind {
 	case "textarea":
@@ -333,7 +354,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if err := pin.check(ctx, p); err != nil {
 				return err
 			}
-			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard)
+			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard.check)
 			dropped += n
 			if err != nil {
 				return err
@@ -348,7 +369,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if err := pin.check(ctx, p); err != nil {
 				return err
 			}
-			if err := guard(ctx); err != nil {
+			if err := guard.check(ctx); err != nil {
 				return err
 			}
 			if i > 0 {
@@ -372,7 +393,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			}
 			switch {
 			case perKey || mode != input.ModeOff:
-				err = p.typeChecked(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), part, guard)
+				err = p.typeChecked(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), part, guard.check)
 			default:
 				err = p.drv.InsertText(ctx, p.s, part)
 			}
@@ -393,6 +414,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		if !ok {
 			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
 		}
+		p.noteCodeGroup(pin)
 		r.AddNotice("value_split", fmt.Sprintf("the secret was typed across %d code boxes starting at %s", len(pin.boxes)+1, h.desc()), nil)
 		r.Set("value", snapshot.MaskedValue)
 		if o.Submit {
@@ -408,7 +430,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		if !ok {
 			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
 		}
-		unlock()
+		settle(expect)
 		r.Set("value", snapshot.MaskedValue)
 		if o.Submit {
 			return p.pressKey(ctx, "Enter")
@@ -436,7 +458,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	default:
 		return action.TypeVerifyFailed(h.desc(), shown, 0)
 	}
-	unlock()
+	settle(got)
 	r.Set("value", shown)
 	if o.Submit {
 		return p.pressKey(ctx, "Enter")

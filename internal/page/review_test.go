@@ -258,7 +258,7 @@ func TestScrubTreeMasksBeforeTheRendererCuts(t *testing.T) {
 	pad := strings.Repeat("x", 80-len(reviewSecret)/2) + " "
 	tree := &snapshot.Tree{Title: pad + reviewSecret + " tail", URL: "https://a.test/",
 		Root: &snapshot.Node{Role: "RootWebArea", Children: []*snapshot.Node{{Role: "button", Name: pad + reviewSecret + " tail"}}}}
-	p.scrubTree(tree)
+	p.scrubTree(tree, false)
 	if strings.Contains(tree.Title, reviewSecret[:4]) || strings.Contains(tree.Root.Children[0].Name, reviewSecret[:4]) {
 		t.Fatalf("the tree still holds the value: title %q, name %q", tree.Title, tree.Root.Children[0].Name)
 	}

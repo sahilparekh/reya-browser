@@ -233,9 +233,12 @@ together with the rest of that word. The labels never follow a value further tha
 text the agent controls tells it only whether that text holds the whole value, or a word that starts with the value's
 first four characters or ends with its last four; it does not change with any other character of a guess, so masked
 output cannot be used to test guesses of a secret one character at a time. Text is masked whole before anything
-shortens it, so a cut never leaves the start of a value showing. Masking recognises a value only in these forms, so
-the field a secret was typed into cannot be edited (see [A field that holds a secret](#a-field-that-holds-a-secret)):
-a value with a character put inside it, or an end cut off, would be recognised by neither rule.
+shortens it, so a cut never leaves the start of a value showing. The labels cover one word: a secret with white
+space in it (a passphrase) that a page shows cut short (a field's `maxlength`, a preview) is hidden only in the word
+around its first four characters, so the words after the first can show. Masking recognises a value only in these
+forms, so the fields of a tab that holds a typed secret cannot be edited (see
+[A field that holds a secret](#a-field-that-holds-a-secret)): a value with a character put inside it, or an end cut
+off, would be recognised by neither rule.
 
 A page can show a value split over several text nodes, as the usual one-time-code widget does (one digit per box).
 Snapshots join runs of short text nodes (up to four characters each, with and without their white space) and mask
@@ -254,40 +257,53 @@ Typed text that holds a stored value in clear, on a site the secret does not all
 
 ### A field that holds a secret
 
-A field a secret was typed into (by `fill`, `act type`, or a one-time code across code boxes) holds exactly what was
-typed until a `fill` replaces its whole value. Nothing else may change part of it, since a value with one character
-put inside it, or with an end cut off, is recognised by no masking rule, and whatever the page then does with the
-field (a form sent with GET, a title, an echo, a request) would show it. Refused with `SECRET_FIELD_EDIT_REFUSED`:
+A value with one character put inside it, or with an end cut off, is recognised by no masking rule, and whatever the
+page then does with a field holding it (a form sent with GET, a title, an echo, a request) would show it. And the
+value does not stay in the element it was typed into: a page re-renders a field (a "show password" toggle that puts
+a new input in place of the old one, holding the same value), copies it into another field, or reformats it (card
+numbers in groups, upper case, trimmed); a reload or history back or forward puts it back into a new page's fields
+(see [Once a secret is typed](#once-a-secret-is-typed)). So the rule is about the tab, not the element.
 
-- Every key in `act press` (and in `batch` steps and replays) that goes to such a field, except Escape, and
+While a tab holds a typed secret (a page or frame of it received one by `fill`, `act type` or a one-time code, or
+the tab shows the history entry one was typed in), every text field of its pages and frames that holds text is
+locked, except a field whose text the tool knows: one a `fill` replaced with plain text, or one the tool typed
+into (from empty, or after such a fill), as long as it still holds exactly the text the tool's input left there.
+That comparison is with plain text the tool itself typed, never with a secret. A field a secret was typed into is
+always locked. An empty field takes typing, and is known from then on. A locked field changes only by a `fill` that
+replaces its whole value: with another secret it stays locked, with plain text it is known and takes keys again.
+Refused with `SECRET_FIELD_EDIT_REFUSED`:
+
+- Every key in `act press` (and in `batch` steps and replays) that goes to a locked field, except Escape, and
   Enter, Tab and Shift+Tab in a single-line field (they submit or leave, and change nothing). The keys allowed are a
   short list; every other key and chord is refused, whatever it would do: letters, Space, Backspace, Delete, arrows,
   Home and End, select-all, word and line deletion, Insert.
-- `act type` into such a field (text is added to what a field holds), and a `fill` with `append`.
+- `act type` into a locked field (text is added to what a field holds), and a `fill` with `append`.
+- For a one-time code typed across a row of code boxes, the row is one value: a plain `fill` of any one box is
+  refused (even an empty one), and a code goes into the row again only as a secret, from its first box.
 - Undo and redo chords on any field of a tab that holds a typed secret, since they could bring a replaced value back.
 - A drag that could carry text or a link (it starts on selected text, a form field, an editable element, a link, an
   image, a frame or a draggable element), and a raw `act mouse` press on such a thing, in a tab that holds a typed
   secret: a drop lands inside a field's text where the pointer is.
-- A wheel turn while such a field has the focus and is a number field (the wheel steps its value).
+- A wheel turn while a locked number field has the focus (the wheel steps its value).
+
+Snapshots and screenshots follow the same rule: in a tab that holds a typed secret, a text field holding text the
+tool does not know is shown like a password (`••••`), and screenshots cover every input and text area that holds
+text, since the page may have put the secret there in any form.
 
 Each key is checked against the element that has the focus when it goes out, whether the action names a target or
 not, and however the focus got there (a target, a click, a Tab, the page itself): the focus is followed into frames
-and open shadow roots. The characters `fill` and `act type` send to other fields are checked one by one the same
-way, so focus that moves part-way (a page that moves it on by itself) cannot carry the rest into a locked field.
+and open shadow roots. The characters `fill` and `act type` send (and the keys a select or a date field is filled
+with) are checked one by one the same way, so focus that moves part-way cannot carry the rest into a locked field.
 When the element that has the focus cannot be told in a tab that holds a typed secret (a lookup failed, a frame went
-away, the focus is in a closed shadow root beside such a field), the key is refused. The check looks only at whether
-the field was marked when the secret was typed into it (and whether a field is empty, below), never at what it holds
-or how that compares with a secret.
+away, the tab's history could not be read, the focus is in a closed shadow root), the key is refused.
 
-A `fill` that replaces the whole value is how such a field changes: with another secret it stays locked, with plain
-text it is unlocked and takes keys again. A one-time code typed into code boxes locks each box. When a reload or
-history back or forward loads a page again into an entry a secret was typed in, the browser may put the value back
-into a text field of the new page (see [Once a secret is typed](#once-a-secret-is-typed)), which the service never
-typed into: while the tab shows that entry, every field of that page that holds text is treated the same way until a
-`fill` replaces its value (an empty field, and one the tool typed into from empty, takes keys as usual).
+The cost: while a tab holds a typed secret, a field the page filled in by itself (a remembered user name, a default
+value) takes only a whole-value `fill`, and a field the page re-renders or rewrites after the tool typed into it is
+locked again until it is filled. A new page that never received a typed secret (a search page after signing in) is
+not affected, unless it is a page loaded again into an entry a secret was typed in.
 
-This holds with either `secrets.eval_guard` setting: it is about the field, not about script. The check and the key
-are two messages: a page script that moves the focus between them decides where the key goes.
+This holds with either `secrets.eval_guard` setting: it is about the fields, not about script. The check and the key
+are two messages: a page script that moves the focus, or writes the field, between them decides what the key does.
 
 ### Once a secret is typed
 

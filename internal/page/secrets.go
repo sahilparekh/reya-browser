@@ -128,11 +128,15 @@ func (p *Page) secretField(k snapshot.NodeKey) bool {
 // on every text here, while it is still whole: the renderer shortens long
 // names, values and titles afterwards, and a value cut in two there could no
 // longer be recognised.
-func (p *Page) scrubTree(t *snapshot.Tree) {
+//
+// locked says the tab holds a typed secret (fieldlock.go): then every text field holding text the
+// tool did not leave there is shown like a password too, since the page may have put the secret
+// in it, as it was or re-rendered, copied, reformatted or restored.
+func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	mask := p.o.Mask
-	if mask == nil && len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
+	if mask == nil && !locked && len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
 		return
 	}
 	contains := func(s string) bool {
@@ -150,7 +154,12 @@ func (p *Page) scrubTree(t *snapshot.Tree) {
 	}
 	t.Title, t.URL = clean(t.Title), clean(t.URL)
 	t.Walk(func(n *snapshot.Node) {
-		if !n.Password && (p.secrets[n.Key] || contains(n.Value)) {
+		unknown := false
+		if locked && n.Value != "" && textField(n) {
+			v, ok := p.sd.clean[n.Key]
+			unknown = !ok || v != n.Value
+		}
+		if !n.Password && (p.secrets[n.Key] || unknown || contains(n.Value)) {
 			n.Password = true
 			n.ValueLen = len(n.Value)
 			if n.ValueLen == 0 && p.secrets[n.Key] {
@@ -167,6 +176,28 @@ func (p *Page) scrubTree(t *snapshot.Tree) {
 		}
 	})
 	hideSplitText(t, clean)
+}
+
+// textField reports a node that holds text a person types: a text input, a text area, or an
+// editable element.
+func textField(n *snapshot.Node) bool {
+	switch n.Tag {
+	case "TEXTAREA":
+		return true
+	case "INPUT":
+		switch strings.ToLower(n.InputType) {
+		case "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color", "hidden":
+			return false
+		}
+		return true
+	case "SELECT":
+		return false
+	}
+	switch n.Role {
+	case "textbox", "searchbox", "combobox", "spinbutton":
+		return true
+	}
+	return false
 }
 
 // splitPiece is the longest text node (in runes) hideSplitText joins with its neighbours.

@@ -35,7 +35,7 @@ const (
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
 	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
-	// CodeFieldEditRefused: keys, text, undo or a drop that could change part of a field holding a typed secret; only a fill that replaces the whole value changes it.
+	// CodeFieldEditRefused: keys, text, undo, a drop or a one-box fill that could change part of a field that may hold a typed secret; only a fill that replaces the whole value changes it.
 	CodeFieldEditRefused action.Code = "SECRET_FIELD_EDIT_REFUSED"
 	// CodeRequestDeclined: the human declined the request.
 	CodeRequestDeclined action.Code = "SECRET_REQUEST_DECLINED"

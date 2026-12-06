@@ -119,10 +119,13 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 		}
 		return idx[0] == want, idx[0], nil
 	}
+	// Every key is checked to go to the select (fieldlock.go): the page may
+	// move the focus.
+	guard := p.lockGuard(h.key, h.sess, h.obj)
 	// A leading space would open the popup instead.
 	label = strings.TrimSpace(label)
 	if label != "" {
-		if err := p.drv.TypeText(ctx, p.s, label); err != nil {
+		if err := p.typeChecked(ctx, label, guard.check); err != nil {
 			return false, err
 		}
 		if ok, _, err := is(); ok || err != nil {
@@ -139,7 +142,7 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 			}
 			seen := map[int]bool{start: true}
 			for time.Now().Before(deadline) {
-				if err := p.drv.TypeText(ctx, p.s, string(first)); err != nil {
+				if err := p.typeChecked(ctx, string(first), guard.check); err != nil {
 					return false, err
 				}
 				ok, now, err := is()
@@ -164,6 +167,9 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 		key := "ArrowDown"
 		if cur > want {
 			key = "ArrowUp"
+		}
+		if err := guard.check(ctx); err != nil {
+			return false, err
 		}
 		if err := p.pressKey(ctx, key); err != nil {
 			return false, err
@@ -409,6 +415,8 @@ func (p *Page) typeDate(ctx context.Context, h *handle, parts map[string]string,
 	for _, fl := range fields {
 		twelve = twelve || fl.kind == "ampm"
 	}
+	// Every key is checked to go to the input (fieldlock.go).
+	guard := p.lockGuard(h.key, h.sess, h.obj)
 	for _, fl := range fields {
 		v, ok := parts[fl.kind]
 		if want != "" && !ok {
@@ -442,12 +450,15 @@ func (p *Page) typeDate(ctx context.Context, h *handle, parts map[string]string,
 			return false, nil
 		}
 		if want == "" {
+			if err := guard.check(ctx); err != nil {
+				return false, err
+			}
 			if err := p.pressKey(ctx, "Backspace"); err != nil {
 				return false, err
 			}
 			continue
 		}
-		if err := p.drv.TypeText(p.atMostFast(ctx), p.s, v); err != nil {
+		if err := p.typeChecked(p.atMostFast(ctx), v, guard.check); err != nil {
 			return false, err
 		}
 	}

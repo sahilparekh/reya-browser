@@ -517,7 +517,8 @@ func (p *Page) capture(ctx context.Context) (*snapshot.Tree, error) {
 	}
 	t := snapshot.Build(raw)
 	p.reg.Observe(t.Docs)
-	p.scrubTree(t)
+	locked, err := p.lockOn(ctx)
+	p.scrubTree(t, locked || err != nil)
 	return t, nil
 }
 

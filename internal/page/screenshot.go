@@ -88,9 +88,19 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		return fail(action.Wrap(err, shot.CodeMaskFailed, "the fields that may show a secret could not be located, so no image was taken",
 			"Retry; if it keeps failing, use snapshot instead."))
 	}
+	// In a tab that holds a typed secret every field that holds text is covered: the page may
+	// have put the secret in any of them (fieldlock.go).
+	locked, lerr := p.lockOn(ctx)
+	locked = locked || lerr != nil
 	so.Sensitive = shot.Sensitive{Fields: fields, Children: p.childFrames, Worlds: p.o.Worlds,
 		Match: func(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int {
-			return renderedMatches(d, strs, p.Mask)
+			out := renderedMatches(d, strs, p.Mask)
+			if locked {
+				out = append(out, filledFields(d, strs)...)
+				slices.Sort(out)
+				out = slices.Compact(out)
+			}
+			return out
 		}}
 	if o.Marks {
 		marks, err := p.marks(ctx)
@@ -121,6 +131,28 @@ func (p *Page) Mask(s string) string {
 		out = p.o.Mask(out)
 	}
 	return p.fragLocked(out)
+}
+
+// filledFields returns the indexes of the inputs and text areas of a snapshot document that hold
+// text.
+func filledFields(d *domsnapshot.DocumentSnapshot, strs []string) []int {
+	if d == nil || d.Nodes == nil {
+		return nil
+	}
+	var out []int
+	for _, rare := range []*domsnapshot.RareStringData{d.Nodes.InputValue, d.Nodes.TextValue} {
+		if rare == nil {
+			continue
+		}
+		for j, idx := range rare.Index {
+			if j < len(rare.Value) {
+				if v := rare.Value[j]; v >= 0 && int(v) < len(strs) && strs[v] != "" {
+					out = append(out, int(idx))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // renderedMatches returns the indexes of the nodes of one snapshot document that show something

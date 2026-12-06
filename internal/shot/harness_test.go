@@ -93,6 +93,13 @@ func (e *env) open(t *testing.T, url string, frames int, o targets.OpenOptions) 
 	t.Helper()
 	ctx := tctx(t)
 	tg, err := e.m.Open(ctx, "", o)
+	// A tab whose preparation did not finish in time is closed and the open fails; on a
+	// machine still busy with the last case's tab that is the outcome to try again after.
+	for try := 0; err != nil && strings.Contains(err.Error(), "TAB_CLOSED") && try < 3; try++ {
+		t.Logf("open tab: %v; trying again", err)
+		time.Sleep(slow(time.Second))
+		tg, err = e.m.Open(ctx, "", o)
+	}
 	if err != nil {
 		t.Fatalf("open tab: %v", err)
 	}

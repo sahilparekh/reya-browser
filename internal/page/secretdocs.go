@@ -42,12 +42,12 @@ type secretDocs struct {
 
 	entries []int64     // history entries a secret was typed in (see above), oldest first
 	within  []withinNav // same-document navigations of holding documents, not yet matched to entries
-	// fresh are the documents that received a secret while the tab's entry held none yet: the
-	// browser put nothing back into their fields (see fieldlock.go).
-	fresh map[snapshot.DocKey]bool
-	// clean are fields known to hold no value the browser put back: a fill replaced their
-	// whole value with plain text, or the tool typed into them when they were found unlocked.
-	clean map[snapshot.NodeKey]bool
+	// clean are the fields whose text the tool knows, with that text: the plain text a fill
+	// replaced their whole value with, or what the tool's own typing left in them (see
+	// fieldlock.go). A field holding anything else in a tab that holds a secret is locked.
+	clean map[snapshot.NodeKey]string
+	// groups are the rows of code boxes a secret was typed across, by box, first box first.
+	groups map[snapshot.NodeKey][]snapshot.NodeKey
 }
 
 // withinNav is a same-document navigation of a document that holds a secret.
@@ -71,8 +71,8 @@ type secretDoc struct {
 
 func newSecretDocs() secretDocs {
 	return secretDocs{live: map[snapshot.DocKey]*cdp.Session{}, parked: map[string][]secretDoc{},
-		hooked: map[*cdp.Session]bool{}, sig: make(chan struct{}), fresh: map[snapshot.DocKey]bool{},
-		clean: map[snapshot.NodeKey]bool{}}
+		hooked: map[*cdp.Session]bool{}, sig: make(chan struct{}), clean: map[snapshot.NodeKey]string{},
+		groups: map[snapshot.NodeKey][]snapshot.NodeKey{}}
 }
 
 // HoldsSecret reports whether a field of the page may hold a secret typed
@@ -180,23 +180,15 @@ func (p *Page) resolveWithinLocked(h []*page.NavigationEntry) {
 // is typed in. An error means it could not be read, and the secret is not
 // to be typed: the guard could not follow the value through a reload.
 func (p *Page) noteSecretEntry(ctx context.Context) error {
-	_, err := p.noteSecretEntryKnown(ctx)
-	return err
-}
-
-// noteSecretEntryKnown is noteSecretEntry, and reports whether the entry was
-// remembered already.
-func (p *Page) noteSecretEntryKnown(ctx context.Context) (bool, error) {
 	cur, h, err := p.tabHistory(ctx)
 	if err != nil {
-		return false, action.SecretRefused("the tab's history could not be read")
+		return action.SecretRefused("the tab's history could not be read")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.resolveWithinLocked(h)
-	known := slices.Contains(p.sd.entries, cur)
 	p.rememberEntryLocked(cur)
-	return known, nil
+	p.resolveWithinLocked(h)
+	return nil
 }
 
 // NoteSecretEntry records that the document the tab shows now received a
@@ -246,8 +238,7 @@ func (p *Page) secretChangedLocked() {
 // document k, reached through s, and the history entry the tab shows. An
 // error means the secret is not to be typed.
 func (p *Page) markSecretDoc(ctx context.Context, s *cdp.Session, k snapshot.NodeKey) error {
-	entryKnown, err := p.noteSecretEntryKnown(ctx)
-	if err != nil {
+	if err := p.noteSecretEntry(ctx); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -275,9 +266,6 @@ func (p *Page) markSecretDoc(ctx context.Context, s *cdp.Session, k snapshot.Nod
 		return nil
 	}
 	p.sd.live[d] = s
-	if !entryKnown {
-		p.sd.fresh[d] = true
-	}
 	p.secretChangedLocked()
 	return nil
 }
