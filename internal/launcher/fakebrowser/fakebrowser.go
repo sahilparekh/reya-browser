@@ -79,6 +79,10 @@ type Config struct {
 	// IgnoreEOF keeps the fake running after its debugging pipe closes (a
 	// wedged browser), until a signal or Lifetime ends it.
 	IgnoreEOF bool `json:"ignore_eof,omitempty"`
+	// ShutdownDelay makes the fake, on Browser.close, answer, close its end of
+	// the debugging pipe and only exit after this long, as a browser writing
+	// out its profile does.
+	ShutdownDelay time.Duration `json:"shutdown_delay,omitempty"`
 	// Lifetime bounds how long the fake lives. 0 means DefaultLifetime.
 	Lifetime time.Duration `json:"lifetime,omitempty"`
 
@@ -262,6 +266,12 @@ func (f *fake) handle(m message) (code int, exit bool) {
 		})
 	case "Browser.close":
 		f.reply(m, map[string]any{})
+		if f.cfg.ShutdownDelay > 0 && !f.cfg.IgnoreClose {
+			f.mu.Lock()
+			_ = f.out.Close()
+			f.mu.Unlock()
+			time.Sleep(f.cfg.ShutdownDelay)
+		}
 		if !f.cfg.IgnoreClose {
 			return 0, true
 		}

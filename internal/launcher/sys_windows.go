@@ -233,24 +233,22 @@ func (p *process) endJobLocked() error {
 	return lerr
 }
 
-// groupDrainTimeout bounds how long drainGroup waits for the browser's processes to exit.
-// Ending a process is asynchronous, and it cannot exit until its pending I/O has completed or
-// been cancelled: one flushing files to a slow disk, or inside a driver call (the GPU process,
-// typically), exits, and lets go of its files, only when that returns.
-const groupDrainTimeout = 15 * time.Second
-
-// drainGroup ends every process left in the browser's job and waits, up to groupDrainTimeout,
-// until each has terminated (its handle is signalled or its exit code is set) and the main
-// process is reaped. It returns the pids not seen to terminate: none means every process the
-// browser started is gone, because the browser started suspended inside the job and the job
-// allows no breakaway.
+// drainGroup ends every process left in the browser's job and waits, up to timeout, until each
+// has terminated (its handle is signalled) and the main process is reaped. It returns the pids
+// not seen to terminate: none means every process the browser started is gone, because the
+// browser started suspended inside the job and the job allows no breakaway.
 //
 // The job's list alone does not say a process still runs: a process stays associated with its
 // job until it has terminated and every reference to it is released, and the handles held in
 // members (or anyone else's) are such references. So each listed process is looked at, and one
 // that has terminated counts as gone.
-func (p *process) drainGroup() ([]int, error) {
-	deadline := time.Now().Add(groupDrainTimeout)
+//
+// A process whose exit code is set but whose handle is not signalled has not terminated: its
+// termination has begun (TerminateJobObject sets the code at once) but a thread of it is still
+// inside the kernel, typically waiting for I/O a driver has not completed, and until it returns
+// the process keeps its open files. It is reported as not seen to exit.
+func (p *process) drainGroup(timeout time.Duration) ([]int, error) {
+	deadline := time.Now().Add(timeout)
 	p.mu.Lock()
 	job := p.sys.job
 	var err error
@@ -312,8 +310,9 @@ func openAndLookAt(job windows.Handle, pid int) groupProcess {
 }
 
 // lookAt reads, through h (opened with SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION),
-// whether the process has terminated and whether it is still in job. When IsProcessInJob fails
-// the process is taken to be in the job.
+// whether the process has terminated (its handle is signalled), whether its exit code is set,
+// and whether it is still in job. When IsProcessInJob fails the process is taken to be in the
+// job.
 func lookAt(job, h windows.Handle, pid int) groupProcess {
 	g := groupProcess{PID: pid, Opened: true, InJob: true}
 	var in int32
@@ -330,11 +329,31 @@ func lookAt(job, h windows.Handle, pid int) groupProcess {
 	return g
 }
 
+// terminationNote says, for a process not seen to exit, whether its termination has begun but
+// not finished (its exit code is set, its handle is not signalled): one of its threads is still
+// inside the kernel, and the process keeps its open files until that thread returns.
+func terminationNote(pid int) string {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if windows.GetExitCodeProcess(h, &code) != nil || code == stillActive {
+		return ""
+	}
+	if ev, _ := windows.WaitForSingleObject(h, 0); ev == windows.WAIT_OBJECT_0 {
+		return ""
+	}
+	return fmt.Sprintf("exit code %d set, termination not finished", code)
+}
+
 // stillActive is the exit code GetExitCodeProcess reports for a process that has not terminated.
 const stillActive = 259
 
 // releaseGroup closes the job handle and the handles of its processes. Any process still in the
-// job is ended by the OS (KILL_ON_JOB_CLOSE).
+// job is ended by the OS (KILL_ON_JOB_CLOSE). Close calls it only once the job is confirmed
+// empty of running processes, so that a later Close can look at the same processes again.
 func (p *process) releaseGroup() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -439,6 +458,8 @@ func processState(pid int, modules bool) string {
 		default:
 			parts = append(parts, fmt.Sprintf("the process has exit code %d", code))
 		}
+		// An exit code with an unsignalled handle is a termination that has begun and not
+		// finished: a thread is still inside the kernel and the process keeps its files.
 		if ev, _ := windows.WaitForSingleObject(h, 0); ev == windows.WAIT_OBJECT_0 {
 			parts = append(parts, "its handle is signalled")
 		} else {

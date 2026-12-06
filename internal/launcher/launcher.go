@@ -39,6 +39,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
 // Defaults for Options and CloseOptions.
@@ -190,6 +191,10 @@ type Browser struct {
 	closeReport *CloseReport
 	closeErr    error
 	closing     atomic.Bool
+	// endedBy is how stop ended the main process, kept for a later Close that confirms what the
+	// first could not. trace is what the first Close saw, for its error message.
+	endedBy proc.EndedBy
+	trace   closeTrace
 }
 
 // Launch starts the browser and returns once it has answered

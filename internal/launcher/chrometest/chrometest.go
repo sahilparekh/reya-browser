@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/testsite"
@@ -81,8 +82,20 @@ func Options(t testing.TB, site *testsite.Site) launcher.Options {
 	return o
 }
 
+// settleTimeout bounds how long Launch's cleanup waits, after a close that
+// could not confirm the browser gone, for it to be confirmed gone.
+const settleTimeout = 60 * time.Second
+
 // Launch starts Chrome with o (forced headless) and closes it when the test
-// ends.
+// ends, the way a session closes its browser (Close with default options).
+//
+// A close that cannot confirm the browser gone fails the test with the
+// launcher's own error. The profile lies in the test's temp directory, and a
+// process still finishing its termination keeps files of it open, so the
+// cleanup then closes again, for up to settleTimeout, until the launcher
+// confirms the browser gone, and logs when it did: the directory's removal
+// does not fail the test a second time over the same fault, and the log tells
+// a slow termination from a process that never went.
 func Launch(t testing.TB, o launcher.Options) *launcher.Browser {
 	t.Helper()
 	o.Headless = true
@@ -93,8 +106,31 @@ func Launch(t testing.TB, o launcher.Options) *launcher.Browser {
 		t.Fatalf("launch Chrome: %v", err)
 	}
 	t.Cleanup(func() {
-		if _, err := b.Close(context.Background(), launcher.CloseOptions{}); err != nil {
-			t.Errorf("close Chrome: %v", err)
+		start := time.Now()
+		_, err := b.Close(context.Background(), launcher.CloseOptions{})
+		if err == nil {
+			return
+		}
+		t.Errorf("close Chrome: %v", err)
+		if action.CodeOf(err) != launcher.CodeCloseIncomplete {
+			return
+		}
+		failed := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
+		defer cancel()
+		for {
+			if _, err = b.Close(ctx, launcher.CloseOptions{}); err == nil {
+				t.Logf("close Chrome: confirmed gone %s after the close began (%s after it was reported incomplete)",
+					time.Since(start).Round(time.Millisecond), time.Since(failed).Round(time.Millisecond))
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Errorf("close Chrome: still not confirmed gone %s after it was reported incomplete: %v",
+					time.Since(failed).Round(time.Millisecond), err)
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
 	})
 	return b

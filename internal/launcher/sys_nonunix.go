@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const lockThreadForChild = false
@@ -21,9 +22,12 @@ func (p *process) afterStart() error { return nil }
 
 func (p *process) afterReap() {}
 
-func (p *process) drainGroup() ([]int, error) { return nil, nil }
+func (p *process) drainGroup(time.Duration) ([]int, error) { return nil, nil }
 
 func (p *process) releaseGroup() {}
+
+// terminationNote: only Windows has processes that are part-way through terminating.
+func terminationNote(int) string { return "" }
 
 func (p *process) killGroup(syscall.Signal) error { return errors.ErrUnsupported }
 

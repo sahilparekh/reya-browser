@@ -46,7 +46,7 @@ func processInfo(pid int) (Process, error) {
 	if pid <= 0 {
 		return Process{}, fmt.Errorf("pid %d: %w", pid, errNotFound)
 	}
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	h, err := openForInfo(pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 		return Process{}, fmt.Errorf("pid %d: %w", pid, errNotFound)
 	}
@@ -65,7 +65,7 @@ func processInfo(pid int) (Process, error) {
 
 // fillProcess adds what opening the process tells to a snapshot entry.
 func fillProcess(p *Process) {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(p.PID))
+	h, err := openForInfo(p.PID)
 	if err != nil {
 		return
 	}
@@ -73,12 +73,35 @@ func fillProcess(p *Process) {
 	readProcess(h, p)
 }
 
+// openForInfo opens a process to read it: with SYNCHRONIZE as well when that is granted, so
+// readProcess can tell a process that has terminated from one still terminating.
+func openForInfo(pid int) (windows.Handle, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		h, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	}
+	return h, err
+}
+
+// terminated reports whether a process whose exit code is set has finished terminating. The
+// exit code is set as soon as termination begins; the process has let go of its files only once
+// its handle is signalled, which a thread still inside the kernel (waiting for I/O a driver has
+// not completed) can delay for a long time. A handle without SYNCHRONIZE cannot be waited on, and
+// then the exit code is taken as the answer.
+func terminated(h windows.Handle) bool {
+	ev, err := windows.WaitForSingleObject(h, 0)
+	if err != nil {
+		return true
+	}
+	return ev == windows.WAIT_OBJECT_0
+}
+
 func readProcess(h windows.Handle, p *Process) {
 	if start, err := creationTime(h); err == nil {
 		p.Start = start
 	}
 	var code uint32
-	if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive {
+	if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive && terminated(h) {
 		p.Zombie = true // exited; the process object lives on while handles to it are open
 	}
 	if p.Zombie {

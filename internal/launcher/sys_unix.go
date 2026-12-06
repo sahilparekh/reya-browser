@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // procSys has no per-OS state on Unix: the process group id is the pid.
@@ -24,9 +25,12 @@ func (p *process) afterReap() {}
 
 // drainGroup has nothing to confirm on Unix: the process group was signalled while the main
 // process was unreaped, and the user-data-dir sweep finds what is left.
-func (p *process) drainGroup() ([]int, error) { return nil, nil }
+func (p *process) drainGroup(time.Duration) ([]int, error) { return nil, nil }
 
 func (p *process) releaseGroup() {}
+
+// terminationNote: only Windows has processes that are part-way through terminating.
+func terminationNote(int) string { return "" }
 
 // killGroup sends sig to the browser's process group.
 func (p *process) killGroup(sig syscall.Signal) error { return killGroup(p.pid, sig) }

@@ -38,7 +38,10 @@ func sendSignal(pid int, start uint64, _ syscall.Signal) error {
 	if err := windows.TerminateProcess(h, 1); err != nil {
 		var code uint32
 		if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive {
-			return fmt.Errorf("pid %d: %w", pid, errNotFound)
+			if terminated(h) {
+				return fmt.Errorf("pid %d: %w", pid, errNotFound)
+			}
+			return fmt.Errorf("pid %d has exit code %d but has not finished terminating: %w", pid, code, err)
 		}
 		return err
 	}
