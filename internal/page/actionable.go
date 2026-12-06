@@ -634,14 +634,14 @@ func (p *Page) coveredErr(ctx context.Context, h *handle, b *hitBlocker) error {
 	}
 	loader, _, _, _ := frameDoc(ctx, b.sess, frame)
 	mint := func(n *accessibility.Node) (string, string) {
-		role, name := axStr(n.Role), snapshot.CleanName(axStr(n.Name))
+		role, name := axStr(n.Role), p.seenName(axStr(n.Name))
 		ref := p.reg.AssignKey(snapshot.NodeKey{FrameID: frame, LoaderID: loader, Backend: int64(n.BackendDOMNodeID)},
 			string(b.sess.ID()), role, name)
 		return action.Describe(refLabelOf(ref), role, name), refLabelOf(ref)
 	}
 	containerDesc := ""
 	if container != nil {
-		containerDesc = strings.TrimSpace(axStr(container.Role) + " " + quoteIf(snapshot.CleanName(axStr(container.Name))))
+		containerDesc = strings.TrimSpace(axStr(container.Role) + " " + quoteIf(p.seenName(axStr(container.Name))))
 	}
 	if named != nil && isControlRole(axStr(named.Role)) {
 		d, ref := mint(named)
@@ -659,7 +659,7 @@ func (p *Page) coveredErr(ctx context.Context, h *handle, b *hitBlocker) error {
 				if btn := dismissButton(n); btn != nil {
 					ref := p.reg.Assign(btn, 0)
 					return action.Covered(h.desc(), h.label(),
-						action.Describe(refLabelOf(ref), snapshot.DisplayRole(btn), snapshot.CleanName(btn.Name)), refLabelOf(ref), containerDesc)
+						action.Describe(refLabelOf(ref), snapshot.DisplayRole(btn), p.seenName(btn.Name)), refLabelOf(ref), containerDesc)
 				}
 			}
 		}

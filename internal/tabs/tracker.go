@@ -1117,13 +1117,13 @@ func (t *Tracker) openedNoticeLocked(rec *tabRec) Notice {
 				if o.openURL != "" {
 					bu = o.openURL
 				}
-				bt = append(bt, burstTab{o.id, bu})
+				bt = append(bt, burstTab{o.id, t.o.Mask(bu)}) // masked whole before a notice shortens it
 			}
 		}
 		data["burst"] = slices.Clone(rec.burst)
 		return Notice{Type: EventTabOpened, Tab: rec.id, Text: textBurst(rec.opener, bt), Data: data}
 	}
-	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, u, rec.followed), Data: data}
+	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, t.o.Mask(u), rec.followed), Data: data}
 }
 
 func (t *Tracker) reasonOf(rec *tabRec) string {
@@ -1213,7 +1213,7 @@ func (t *Tracker) closeLocked(rec *tabRec, by string) []Notice {
 		data["returned_to"] = ret
 		data["opener_url"] = u
 		data["reason"] = reason
-		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, u), Data: data})
+		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, t.o.Mask(u)), Data: data})
 	})
 	if started {
 		t.returning++
@@ -1310,7 +1310,7 @@ func (t *Tracker) TakeNotices() []Notice {
 			t.taken = batch[len(batch)-1].Seq
 		}
 	})
-	return compact(batch)
+	return compactMasked(batch, t.o.Mask)
 }
 
 // NoticesSince returns the retained notices after seq, uncompacted.
@@ -1328,6 +1328,12 @@ func (t *Tracker) NoticesSince(seq uint64) []Notice {
 
 // compact merges notices about the same short-lived tab.
 func compact(batch []Notice) []Notice {
+	return compactMasked(batch, func(s string) string { return s })
+}
+
+// compactMasked is compact with the masker the URLs of merged notices go through before a
+// notice shortens them.
+func compactMasked(batch []Notice, mask func(string) string) []Notice {
 	if len(batch) < 2 {
 		return batch
 	}
@@ -1375,9 +1381,9 @@ func compact(batch []Notice) []Notice {
 			if d, ok := c.Data["downloads"].([]string); ok {
 				dls = d
 			}
-			text := textTabOpenedClosed(n.Tab, opener, u, ret, ou, dls)
+			text := textTabOpenedClosed(n.Tab, opener, mask(u), ret, mask(ou), dls)
 			if by, _ := c.Data["by"].(string); by != "page" {
-				text = textTabClosed(n.Tab, by, ret, ou)
+				text = textTabClosed(n.Tab, by, ret, mask(ou))
 			}
 			batch[j] = Notice{Seq: c.Seq, Type: EventTabClosed, Tab: c.Tab, Text: text, Data: data}
 			drop[i] = true

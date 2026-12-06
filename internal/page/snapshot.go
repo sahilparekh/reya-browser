@@ -45,7 +45,7 @@ func (p *Page) Snapshot(ctx context.Context, o SnapshotOptions) *action.Result {
 		return p.finish(r, start)
 	}
 	if open, msg := p.dialogOpen(); open {
-		r.Error = action.DialogOpen(msg)
+		r.Error = action.DialogOpen(p.Mask(msg))
 		return p.finish(r, start)
 	}
 	if err := p.snapshot(ctx, r, o); err != nil {

@@ -131,8 +131,9 @@ reya-browser fill --args '{"fields":{"#email":"<secret>APP_USER</secret>","#pass
 ```
 
 A `basic_auth` secret holds a user name and password: type its parts as `<secret>NAME.username</secret>` and
-`<secret>NAME.password</secret>`. The service also answers a site's HTTP authentication challenge with a
-`basic_auth` secret allowed for that site.
+`<secret>NAME.password</secret>`, or name it as a [proxy's credentials](#proxy-credentials). A site's HTTP
+authentication challenge (the browser's own sign-in prompt) is not answered with it: such a prompt is left to the
+browser.
 
 **One-time codes (TOTP).** A `totp_seed` secret holds an `otpauth://totp/` URL, the one an authenticator app
 reads from a QR code (most sites also show it as text, or show the base32 secret you can put in such a URL).
@@ -191,10 +192,14 @@ reya-browser secret provide work APP_PASSWORD       # answer one (asks for the v
 
 or in the [dashboard](human-in-the-loop.md#dashboard), or with the operator routes `GET /v1/secrets/requests` and
 `POST /v1/secrets/requests/{id}`. The value goes to the session's host secrets or to the vault and is never shown
-again. It is usable only on the sites you confirm: a requested site that is the page's own site is taken; any other
-is shown with a warning and asked about (without a terminal it is left out unless `--domains` names it).
-`--domains` replaces the requested sites. The agent learns only that the secret was provided
-(`secret.provided`).
+again. It is usable only on the sites you confirm. A requested site counts as the page's own only when it names
+exactly the origin of the https page the session shows: the same host, with no wildcard (`*.`) or leading dot, no
+`http://`, and no port or the page's own (a pattern without a port allows every port, so it counts only for a page
+on the default one). Such a site is taken; every other one (a sibling subdomain, a wildcard or dot pattern, plain
+http, another port, another site, or any site when the page is not https) is shown with a warning and asked about
+(without a terminal it is left out unless `--domains` names it). An answer that names no sites (the operator route,
+the dashboard) stores only the page's own origin, and is refused when no requested site is that. `--domains`
+replaces the requested sites. The agent learns only that the secret was provided (`secret.provided`).
 
 The purpose and sites of a request were written by the agent. Check them against the page the session shows before
 you answer.
@@ -211,8 +216,16 @@ standalone tokens, because shorter strings would hide ordinary text; do not stor
 Only whole values are recognised. A part of a stored value that a page shows (a value cut short, "ends in 4821")
 is not masked, with one exception: for a secret typed in a session that is still open, the word that starts with
 the value's first four characters, or ends with its last four, is hidden too (`[secret:NAME…]`, `[secret:…NAME]`),
-together with the rest of that word. The labels never follow a value further than that, so that masked output
-cannot be used to test guesses of a secret one character at a time.
+together with the rest of that word. The labels never follow a value further than that: the masking of text the
+agent can influence does not change with each further character of a guess, so masked output itself cannot be used
+to test guesses of a secret one character at a time. Text is masked whole before anything shortens it, so a cut
+never leaves the start of a value showing.
+
+A page can show a value split over several text nodes, as the usual one-time-code widget does (one digit per box).
+Snapshots join runs of short text nodes and mask the join, so a typed code drawn that way is hidden like any other
+text; DOM recordings join the text of each element the same way. Response and request bodies in UTF-16 (by byte
+order mark or declared charset) are decoded before they are masked; a text body that cannot be decoded, or that
+holds NUL bytes, is shown as binary (described, not printed).
 
 Screenshots are masked by covering text that holds a secret. Text a page draws into a canvas, an image or a video
 cannot be recognised and is not masked. When the service cannot compute the mask reliably it refuses the
@@ -221,6 +234,39 @@ screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.
 Typed text that holds a stored value in clear, on a site the secret does not allow, is refused with
 `SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself. Page script
 evaluation while a field holds a filled secret is refused with `SECRET_EVALUATE_BLOCKED`.
+
+### Questions about the page
+
+A selector or a text condition is a question about the page, and its answer (found or not found, how many) is not
+masked. Many pages copy what is typed into an input's `value` attribute (React does for every controlled input), so
+`css=#pw[value^="a"]` would ask whether a typed password starts with "a". The service therefore answers such
+questions only as far as a snapshot would:
+
+- While a tab can reach a page that holds a typed secret (the same rule as for `eval` above), a target or wait that
+  tests what elements hold is refused with `SECRET_EVALUATE_BLOCKED`, in every tool that takes a selector (`click`,
+  `fill`, `act`, `wait`, `screenshot`, `snapshot` scope, and the steps of a `batch`): any XPath; any CSS
+  attribute selector that tests part of a value (`~=`, `|=`, `^=`, `$=`, `*=`) or takes a flag (`i`, `s`); `=` on
+  any attribute but `id`, `name`, `type`, `data-testid`, `data-test`, `data-qa` and `data-cy` (so `[value=…]`,
+  `[aria-label=…]`, `[placeholder=…]`, `[class=…]` and other data attributes are refused); any pseudo-class that
+  depends on a field's value (`:placeholder-shown`, `:valid`, `:invalid`, `:in-range`, `:out-of-range`,
+  `:autofill`, `:blank`) or on attribute values (`:lang()`, `:dir()`); and anything else the check does not
+  recognise. Name the element by its ref from a snapshot, by `role=…[name="…"]` or `text=`, or with CSS of tag
+  names, `#id`, `.class`, attribute names without a value (`[data-testid]`), whole values of the attributes above
+  (`button[type=submit]`, `input[name="email"]`), combinators and structural pseudo-classes. Those attributes name
+  a form's parts and are not where frameworks mirror what is typed; and `#id`, `.class` and `=` compare a whole
+  value, so even a page that copied a typed secret into one of them would let a selector test guesses of the whole
+  value, never part of it. A replay step looks for its element without its recorded label, aria-label,
+  placeholder, text and XPath meanwhile, and without a CSS path of the kind above: by test id, name attribute,
+  role and name, or a CSS path that passes the check.
+- `text=` and `role=…[name=…]` targets, and `wait` for text, title or URL, always compare with the text as the
+  agent is shown it, masked: a value the snapshot hides cannot be matched, whole or in part.
+
+What is not covered: while no field holds a typed secret, CSS attribute selectors and XPath are not refused, so on
+a page that displays a stored value (an API key on a settings page, say) a selector such as
+`xpath=//p[starts-with(., 'ab')]` can still test guesses of it one character at a time, though snapshots and page
+text mask it. Preventing that would mean refusing ordinary selectors on every page, and refusing only the ones that
+match would itself answer the question. Keep secrets off pages an agent may read, or grant them only where that
+does not matter.
 
 ## Scripted sites
 
@@ -247,7 +293,9 @@ reya-browser profile unmark work '*'        # every site
 ## The secret-use log
 
 Every use, refusal, request and answer is written to an append-only log beside the vault, with the secret's name
-(never its value), the session, the site and the time. Rows are chained with an HMAC so edits are detected.
+(never its value), the session, the site and the time. The log is a file of JSON lines readable and writable only by
+its owner (`0600`, rotated when it grows past 1 MiB). It has no tamper detection: someone who can write the file can
+change or remove rows unnoticed, so treat it as a record kept for the owner, not as evidence.
 
 ```bash
 reya-browser secret log
@@ -273,5 +321,7 @@ the proxy, so the browser never sees the credentials. See [Stealth](stealth.md#p
 - Proxy credentials: they stay in the service's forwarder; the browser and the agent see neither.
 - The vault key, the operator token and the dashboard's sign-in link.
 
-The limits: a screenshot can show a secret drawn in a canvas, an image or a video; and a page the agent may reach
-can display a value it learned some other way. Grant each secret the narrowest sites and sessions that work.
+The limits: a screenshot can show a secret drawn in a canvas, an image or a video; a page the agent may reach
+can display a value it learned some other way; and while no field holds a typed secret, a CSS attribute selector or
+an XPath can test guesses of a value such a page displays (see [Questions about the page](#questions-about-the-page)).
+Grant each secret the narrowest sites and sessions that work.

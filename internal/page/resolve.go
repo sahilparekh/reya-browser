@@ -112,6 +112,9 @@ func (p *Page) resolve(ctx context.Context, sp spec) (*handle, error) {
 	case kindRef:
 		return p.resolveRef(ctx, sp.ref)
 	case kindCSS, kindXPath:
+		if err := p.checkQuery(ctx, sp); err != nil {
+			return nil, err
+		}
 		return p.resolveQuery(ctx, sp)
 	default:
 		return p.resolveAX(ctx, sp)
@@ -191,7 +194,7 @@ func (p *Page) resolveRef(ctx context.Context, ref int) (*handle, error) {
 	case snapshot.Expired:
 		return nil, action.StaleNavigated(label, e.NextURL)
 	}
-	h := &handle{ref: ref, key: e.Key, sess: sess, role: e.Role, name: e.Name}
+	h := &handle{ref: ref, key: e.Key, sess: sess, role: e.Role, name: p.Mask(e.Name)}
 	if e.State != snapshot.Tombstoned {
 		obj, err := p.resolveNode(ctx, sess, e.Key)
 		if err == nil {
@@ -281,7 +284,7 @@ func (p *Page) rebind(ctx context.Context, e snapshot.Entry, sess *cdp.Session) 
 	if err := p.reg.Rebind(e.Ref, n.Key, n.SessionID); err != nil {
 		return nil, err
 	}
-	return &handle{ref: e.Ref, key: n.Key, sess: sess, role: e.Role, name: e.Name, obj: obj, rebound: true}, nil
+	return &handle{ref: e.Ref, key: n.Key, sess: sess, role: e.Role, name: p.Mask(e.Name), obj: obj, rebound: true}, nil
 }
 
 // destructiveName matches names of controls whose effect cannot be undone.
@@ -354,6 +357,7 @@ func (p *Page) handleForObject(ctx context.Context, sess *cdp.Session, frame str
 	}
 	key := snapshot.NodeKey{FrameID: frame, LoaderID: loader, Backend: int64(d.Node.BackendNodeID)}
 	role, name := p.axRoleName(ctx, sess, d.Node.BackendNodeID)
+	name = p.Mask(name) // the name goes into descriptions, which are shortened
 	ref := p.reg.AssignKey(key, string(sess.ID()), role, name)
 	return &handle{ref: ref, key: key, sess: sess, role: role, name: name, obj: obj}, nil
 }
@@ -393,30 +397,32 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 		return nil, err
 	}
 	want := strings.ToLower(snapshot.CleanName(sp.name))
+	// Names are compared as the agent is shown them (masked): whether text= or a role's name
+	// matches must not tell whether a name holds a secret the snapshot hides.
+	equal := func(got, want string) bool { return got == want }
 	var exact, partial []*snapshot.Node
 	t.Walk(func(n *snapshot.Node) {
 		if n.Key.IsZero() || !(n.Visible || n.Role == "file-input") {
 			return
 		}
-		name := strings.ToLower(snapshot.CleanName(n.Name))
 		switch sp.kind {
 		case kindRole:
 			r := strings.ToLower(snapshot.DisplayRole(n))
 			if r != sp.role && strings.ToLower(n.Role) != sp.role {
 				return
 			}
-			if want == "" || name == want {
+			if want == "" || p.nameMatch(n.Name, want, equal) {
 				exact = append(exact, n)
-			} else if strings.Contains(name, want) {
+			} else if p.nameMatch(n.Name, want, strings.Contains) {
 				partial = append(partial, n)
 			}
 		case kindText:
 			if !n.Interactive && n.Role != "StaticText" && n.Role != "heading" {
 				return
 			}
-			if name == want {
+			if p.nameMatch(n.Name, want, equal) {
 				exact = append(exact, n)
-			} else if strings.Contains(name, want) && n.Interactive {
+			} else if n.Interactive && p.nameMatch(n.Name, want, strings.Contains) {
 				partial = append(partial, n)
 			}
 		}
@@ -444,7 +450,7 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 		var refs []string
 		for _, n := range list[:min(len(list), 5)] {
 			ref := p.reg.Assign(n, 0)
-			refs = append(refs, action.Describe(snapshot.RefLabel(ref), snapshot.DisplayRole(n), snapshot.CleanName(n.Name)))
+			refs = append(refs, action.Describe(snapshot.RefLabel(ref), snapshot.DisplayRole(n), p.seenName(n.Name)))
 		}
 		return nil, action.AmbiguousTarget(sp.raw, len(list), refs)
 	}
@@ -461,7 +467,7 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 		return nil, err
 	}
 	ref := p.reg.Assign(n, 0)
-	return &handle{ref: ref, key: n.Key, sess: sess, role: snapshot.DisplayRole(n), name: snapshot.CleanName(n.Name), obj: obj}, nil
+	return &handle{ref: ref, key: n.Key, sess: sess, role: snapshot.DisplayRole(n), name: p.seenName(n.Name), obj: obj}, nil
 }
 
 // liftToInteractive replaces text and heading matches by their nearest

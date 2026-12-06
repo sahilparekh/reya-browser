@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,7 +26,6 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/agent"
 	"github.com/sahilparekh/reya-browser/internal/config"
-	"github.com/sahilparekh/reya-browser/internal/cookiestore"
 	"github.com/sahilparekh/reya-browser/internal/hitl"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
@@ -555,7 +555,7 @@ func runSecretProvide(args []string, stdin *os.File, stdout, stderr io.Writer) i
 			safeText(pos[1], 80), safeText(pos[0], 80))
 		return hitlExitFailed
 	}
-	own, extra := splitBySite(req.Sites, req.PageSite)
+	own, extra := splitBySite(req.Sites, req.OwnSites)
 	printRequest(stderr, *req, own)
 	interactive := !*fromStdin && isTerminal(stdin)
 	var sites []string
@@ -566,8 +566,8 @@ func runSecretProvide(args []string, stdin *os.File, stdout, stderr io.Writer) i
 	} else {
 		sites = own
 		for _, d := range extra {
-			fmt.Fprintf(stderr, "  WARNING: %s is not the site of the page the session shows (%s).\n",
-				safeQuote(d, 200), safeText(cmp.Or(req.PageSite, "no web page"), 120))
+			fmt.Fprintf(stderr, "  WARNING: %s is not exactly the https origin of the page the session shows (%s).\n",
+				safeQuote(d, 200), safeText(cmp.Or(req.PageOrigin, req.PageSite, "no web page"), 120))
 			if !interactive {
 				fmt.Fprintf(stderr, "  %s is left out; name it with --domains to allow it.\n", safeQuote(d, 200))
 				continue
@@ -621,33 +621,29 @@ func printRequest(w io.Writer, q runtime.SecretRequest, sites []string) {
 	fmt.Fprintln(w, "  Written by the agent, unverified:")
 	fmt.Fprintf(w, "    purpose: %s\n", safeQuote(q.Purpose, 300))
 	fmt.Fprintf(w, "    sites:   %s\n", safeText(strings.Join(q.Sites, ", "), 300))
-	page := q.PageSite
+	page := cmp.Or(q.PageOrigin, q.PageSite)
 	if page == "" {
 		page = "(no web page)"
 	}
 	fmt.Fprintf(w, "  The session's page is on: %s\n", safeText(page, 120))
 	if !q.SitesMatchPage {
-		fmt.Fprintln(w, "  WARNING: the agent named sites other than the page's own. A page can ask an agent to fetch")
-		fmt.Fprintln(w, "  a secret for it; allow a site only if you expect this sign-in there.")
+		fmt.Fprintln(w, "  WARNING: the agent named sites other than the page's own https origin (another host, a wildcard,")
+		fmt.Fprintln(w, "  plain http or another port). A page can ask an agent to fetch a secret: allow only sites you expect.")
 	}
-	fmt.Fprintf(w, "  The page's own site among them: %s\n", safeText(cmp.Or(strings.Join(sites, ", "), "none"), 300))
+	fmt.Fprintf(w, "  The page's own origin among them: %s\n", safeText(cmp.Or(strings.Join(sites, ", "), "none"), 300))
 }
 
-// splitBySite parts the requested sites into the page's own site and the others. With no web
-// page every site is another.
-func splitBySite(sites []string, page string) (own, extra []string) {
+// splitBySite parts the requested sites into those the service found to be exactly the page's
+// own https origin (own, from the request) and the others, which need the person's confirmation.
+func splitBySite(sites, own []string) (mine, extra []string) {
 	for _, d := range sites {
-		h := strings.TrimPrefix(d, "*.")
-		if u, err := url.Parse(d); err == nil && u.Host != "" {
-			h = u.Hostname()
-		}
-		if page != "" && cookiestore.Registrable(h) == page {
-			own = append(own, d)
+		if slices.Contains(own, d) {
+			mine = append(mine, d)
 		} else {
 			extra = append(extra, d)
 		}
 	}
-	return own, extra
+	return mine, extra
 }
 
 // provideBody builds {"value": …, "domains": […]} without a string copy of the value, so the

@@ -143,12 +143,12 @@ func (p *Page) Wait(ctx context.Context, o WaitOptions) *action.Result {
 
 func (p *Page) waitTimeout(ctx context.Context, cond string, timeout time.Duration) error {
 	if open, msg := p.dialogOpen(); open {
-		return action.WaitTimeoutDialog(cond, timeout.Milliseconds(), msg)
+		return action.WaitTimeoutDialog(cond, timeout.Milliseconds(), p.Mask(msg))
 	}
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	ns := p.navState(nctx)
-	return action.WaitTimeout(cond, timeout.Milliseconds(), ns.url, ns.title)
+	return action.WaitTimeout(cond, timeout.Milliseconds(), p.Mask(ns.url), p.Mask(ns.title))
 }
 
 // waitCondition returns a description and a check for a polled condition.
@@ -159,13 +159,15 @@ func (p *Page) waitCondition(o WaitOptions) (string, func(context.Context) (bool
 		if err != nil {
 			return "", nil, err
 		}
-		return "url " + o.URL, func(ctx context.Context) (bool, error) { return m(p.navState(ctx).url), nil }, nil
+		// Matched as the agent is shown it (masked), so that the answer tells nothing about a
+		// secret the address may hold that a result does not.
+		return "url " + o.URL, func(ctx context.Context) (bool, error) { return m(p.Mask(p.navState(ctx).url)), nil }, nil
 	case o.Title != "":
 		m, err := textMatcher("title", o.Title)
 		if err != nil {
 			return "", nil, err
 		}
-		return "title " + o.Title, func(ctx context.Context) (bool, error) { return m(p.navState(ctx).title), nil }, nil
+		return "title " + o.Title, func(ctx context.Context) (bool, error) { return m(p.Mask(p.navState(ctx).title)), nil }, nil
 	case o.Text != "":
 		return fmt.Sprintf("text %q", o.Text), func(ctx context.Context) (bool, error) { return p.textPresent(ctx, o.Text) }, nil
 	case o.Gone != "":
@@ -264,8 +266,13 @@ func (p *Page) elementState(ctx context.Context, sp spec, state string) (bool, e
 	return false, nil
 }
 
-// textPresent looks for visible text in the page and its frames.
+// textPresent looks for visible text in the page and its frames. The text is compared as the
+// agent is shown it, masked: a page that shows a stored secret (masked in every snapshot) must
+// not answer whether it shows a guessed part of it. The page looks first; only text it finds is
+// read back and checked masked (masking only hides text, so what the page does not find cannot
+// be there masked).
 func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
+	want := foldText(needle)
 	for _, s := range p.sessions() {
 		var ok bool
 		err := p.o.Worlds.CallValue(ctx, s, "", jsTextPresent, []any{needle}, &ok)
@@ -275,8 +282,23 @@ func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
 			}
 			continue
 		}
-		if ok {
+		if !ok {
+			continue
+		}
+		if want == "" {
 			return true, nil
+		}
+		var segs []string
+		if err := p.o.Worlds.CallValue(ctx, s, "", jsTextSegments, nil, &segs); err != nil {
+			if s == p.s {
+				return false, nil
+			}
+			continue
+		}
+		for _, t := range segs {
+			if strings.Contains(foldText(p.Mask(t)), want) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

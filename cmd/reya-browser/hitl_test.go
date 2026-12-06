@@ -186,12 +186,14 @@ func TestSecretLogCommand(t *testing.T) {
 }
 
 func TestSplitBySite(t *testing.T) {
-	own, extra := splitBySite([]string{"app.test", "login.app.test", "*.app.test", "evil.test"}, "app.test")
-	if strings.Join(own, ",") != "app.test,login.app.test,*.app.test" || strings.Join(extra, ",") != "evil.test" {
+	// The service marks which requested sites are exactly the page's https origin; every other
+	// one (a sibling host, a wildcard, plain http, another site) needs confirming.
+	own, extra := splitBySite([]string{"app.test", "login.app.test", "*.app.test", "http://app.test", "evil.test"}, []string{"app.test"})
+	if strings.Join(own, ",") != "app.test" || strings.Join(extra, ",") != "login.app.test,*.app.test,http://app.test,evil.test" {
 		t.Errorf("own %v extra %v", own, extra)
 	}
 	// A session with no web page: every site needs confirming.
-	if own, extra := splitBySite([]string{"app.test"}, ""); len(own) != 0 || len(extra) != 1 {
+	if own, extra := splitBySite([]string{"app.test"}, nil); len(own) != 0 || len(extra) != 1 {
 		t.Errorf("no page: own %v extra %v", own, extra)
 	}
 }

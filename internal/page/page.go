@@ -104,6 +104,12 @@ type Options struct {
 	// the first character of it is sent, so that a DOM recording can leave the field out whole.
 	// An error stops the action and nothing is typed.
 	SecretField func(ctx context.Context, s *cdp.Session, obj runtime.RemoteObjectID) error
+	// ScriptGuard, if set, says whether caller-supplied script is refused on this tab because
+	// a page it can reach holds a secret (the evaluate guard): it returns that refusal, or nil.
+	// While it refuses, a selector that could test what an element holds (an attribute value,
+	// or any XPath) is refused too, since its answer, found or not found, could spell out the
+	// secret one guess at a time (see selguard.go).
+	ScriptGuard func(ctx context.Context) error
 	// Mask, if set, is applied to every text returned to the agent.
 	Mask func(string) string
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).
@@ -404,7 +410,7 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 		return p.finish(r, start)
 	}
 	if open, msg := p.dialogOpen(); open && tool != "wait" && tool != "observe" {
-		r.Error = action.DialogOpen(msg)
+		r.Error = action.DialogOpen(p.Mask(msg))
 		return p.finish(r, start)
 	}
 	before := p.navState(ctx)

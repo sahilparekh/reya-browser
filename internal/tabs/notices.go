@@ -51,7 +51,8 @@ func clip(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// shortURL clips a URL for a notice; empty and about:blank read as such.
+// shortURL clips a URL for a notice; empty and about:blank read as such. Callers pass the URL
+// masked (Options.Mask), since the mask knows whole values only.
 func shortURL(u string) string {
 	if u == "" {
 		return "about:blank"

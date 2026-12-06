@@ -103,7 +103,7 @@ func (p *Page) dialogSignal() <-chan struct{} {
 // run sends one input call through fn.
 func (d frontDriver) run(ctx context.Context, fn func(context.Context) error) error {
 	if open, msg := d.p.dialogOpen(); open {
-		return action.DialogOpen(msg)
+		return action.DialogOpen(d.p.Mask(msg))
 	}
 	if err := d.p.front(ctx); err != nil {
 		return err

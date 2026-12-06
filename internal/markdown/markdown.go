@@ -210,10 +210,11 @@ func Links(src string, o Options) ([]Link, error) {
 			text = href
 		}
 		seen[href] = true
-		l := Link{Text: clip(text, 200), URL: href}
+		l := Link{Text: text, URL: href}
 		if o.Mask != nil {
 			l.Text, l.URL = o.Mask(l.Text), o.Mask(l.URL)
 		}
+		l.Text = clip(l.Text, 200) // after masking, which knows whole values only
 		out = append(out, l)
 		return false
 	})
@@ -256,9 +257,12 @@ func normalize(o Options) (Options, *url.URL, error) {
 // run renders a parsed tree.
 func run(root *html.Node, o Options, base *url.URL, plain bool, res *Result) *Result {
 	d := prepare(root, base)
+	// Masked whole, then cut: the mask knows whole values only, and a value cut in two would
+	// show its start.
 	if o.Mask != nil {
 		d.title = o.Mask(d.title)
 	}
+	d.title = clip(d.title, maxTitle)
 	res.Title = d.title
 	var blocks []block
 	var links *linkTable
@@ -345,7 +349,11 @@ func cutBytes(s string, n int) string {
 	return s[:n]
 }
 
-// clip shortens s to n runes, ending with "…" when cut.
+// maxTitle is the longest title kept, in runes.
+const maxTitle = 300
+
+// clip shortens s to n runes, ending with "…" when cut. Text that may hold a secret is masked
+// before it is cut (Options.Mask knows whole values only).
 func clip(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s

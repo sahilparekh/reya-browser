@@ -201,15 +201,17 @@
   // ---- secret requests ----
   function requestCard(q, after) {
     const value = secretField('secret value');
-    const own = (q.sites || []).filter(s => q.page_site && s.replace(/^\*\./, '') === q.page_site);
-    const sites = el('input', { type: 'text', value: (own.length ? own : (q.sites || [])).join(', '), spellcheck: 'false' });
+    // Only the sites the service found to be exactly the page's https origin are filled in; any
+    // other site the agent named must be typed by the person.
+    const own = q.own_sites || [];
+    const sites = el('input', { type: 'text', value: own.join(', '), placeholder: 'app.example.com', spellcheck: 'false' });
     const submit = el('button', { type: 'submit', class: 'primary' }, 'Provide');
     const form = el('form', { class: 'card', autocomplete: 'off' },
       el('div', {}, el('strong', { text: q.name }), ' ', el('span', { class: 'muted', text: 'for session ' + q.session })),
       el('div', { class: 'small' }, el('span', { class: 'muted', text: 'Written by the agent, unverified: ' }), q.purpose || ''),
       el('div', { class: 'small' }, el('span', { class: 'muted', text: 'Sites asked for: ' }), (q.sites || []).join(', ') || 'none'),
-      el('div', { class: 'small' }, el('span', { class: 'muted', text: 'The page is on: ' }), q.page_site || 'unknown'),
-      q.sites_match_page ? null : el('div', { class: 'small banner', text: 'The agent named sites other than the page\'s own. A page can ask an agent to fetch a secret for another site: only allow sites you expect.' }),
+      el('div', { class: 'small' }, el('span', { class: 'muted', text: 'The page is on: ' }), q.page_origin || q.page_site || 'unknown'),
+      q.sites_match_page ? null : el('div', { class: 'small banner', text: 'The agent named sites other than the page\'s own https origin (another host, a wildcard, plain http or another port). A page can ask an agent to fetch a secret for another site: only allow sites you expect.' }),
       el('label', {}, el('span', { text: 'Value (sent once to the service; never shown again)' }), value),
       el('label', {}, el('span', { text: 'Sites it may be typed on (comma-separated)' }), sites),
       el('div', { class: 'row' }, submit, el('span', { class: 'muted small', text: 'expires ' + new Date(q.expires_at).toLocaleTimeString() })));

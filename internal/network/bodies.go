@@ -73,7 +73,8 @@ func (r *Recorder) requestBodyLocked(ts *targetState, e *Entry, req *cdpRequest)
 		}
 	}
 	if ok && len(buf) > 0 && int64(len(buf)) < r.lim.MaxPostData {
-		ref, n := r.storeBody(buf, e.reqCT, e.URL, false)
+		buf, binary := textBody(buf, e.reqCT, true, false)
+		ref, n := r.storeBody(buf, e.reqCT, e.URL, binary)
 		ref.Note = note
 		e.ReqBody = &ref
 		e.Redactions += n
@@ -107,9 +108,10 @@ func (r *Recorder) fetchPostData(ts *targetState, id, cdpID, note string) {
 		}
 	default:
 		data := []byte(res.PostData)
+		raw := false
 		if res.Base64Encoded {
 			if d, derr := base64.StdEncoding.DecodeString(res.PostData); derr == nil {
-				data = d
+				data, raw = d, true
 			}
 		}
 		r.mu.Lock()
@@ -118,7 +120,8 @@ func (r *Recorder) fetchPostData(ts *targetState, id, cdpID, note string) {
 			ct, u = e.reqCT, e.URL
 		}
 		r.mu.Unlock()
-		ref, n = r.storeBody(data, ct, u, false)
+		data, binary := textBody(data, ct, raw, false)
+		ref, n = r.storeBody(data, ct, u, binary)
 	}
 	if note != "" {
 		ref.Note = strings.TrimPrefix(ref.Note+"; "+note, "; ")
@@ -218,7 +221,7 @@ func (r *Recorder) decideBodyLocked(ts *targetState, e *Entry) {
 	}
 	r.queued++
 	e.RespBody = &BodyRef{State: BodyPendingS, Size: size, Mime: e.Mime, Note: "fetching"}
-	id, cdpID, mimeType, u := e.ID, e.CDPRequestID, e.Mime, e.URL
+	id, cdpID, mimeType, u := e.ID, e.CDPRequestID, bodyContentType(e), e.URL
 	r.spawnLocked(func() {
 		ref, n := r.fetchResponse(ts, cdpID, mimeType, u)
 		r.mu.Lock()
@@ -241,7 +244,8 @@ func (r *Recorder) fetchResponse(ts *targetState, cdpID, mimeType, u string) (Bo
 	if err != nil {
 		return r.fetchErrorRef(err, mimeType), 0
 	}
-	return r.storeBody(data, mimeType, u, b64 && !(isTextMime(mimeType) && utf8.Valid(data)))
+	data, binary := textBody(data, mimeType, b64, b64 && !(isTextMime(mimeType) && utf8.Valid(data)))
+	return r.storeBody(data, mimeType, u, binary)
 }
 
 func (r *Recorder) fetchErrorRef(err error, mimeType string) BodyRef {
@@ -300,7 +304,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 		ref = e.ReqBody
 	}
 	ts := r.targets[e.bodyTarget]
-	cdpID, mimeType, u := e.CDPRequestID, e.Mime, e.URL
+	cdpID, mimeType, u := e.CDPRequestID, bodyContentType(e), e.URL
 	r.mu.Unlock()
 
 	if ref == nil {
@@ -333,7 +337,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 			return BodyData{}, unavailable(id, part, "is gone: "+nref.Note,
 				"Set network.body_policy=all for this session and repeat the step.")
 		}
-		binary := b64 && !(isTextMime(mimeType) && utf8.Valid(data))
+		data, binary := textBody(data, mimeType, b64, b64 && !(isTextMime(mimeType) && utf8.Valid(data)))
 		if large && int64(len(data)) > r.lim.BodyMax {
 			red, _ := r.red.Body(mimeType, u, data)
 			return BodyData{Ref: BodyRef{State: BodyLazy, Size: int64(len(red)), SHA256: shaHex(red), Mime: mediaType(mimeType), Binary: binary},

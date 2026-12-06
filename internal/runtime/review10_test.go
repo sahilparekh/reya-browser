@@ -72,7 +72,8 @@ func openTestRequest(s *Service, id, name string, sites []string, expires time.T
 		s.hitl.reqs = map[string]*openRequest{}
 	}
 	s.hitl.reqs[id] = &openRequest{SecretRequest: SecretRequest{ID: id, Name: name, Session: "work", SessionID: "s_work",
-		Sites: sites, PageSite: "app.test", SitesMatchPage: true, Agent: "agent:a",
+		Sites: sites, PageSite: "app.test", PageOrigin: "https://app.test", OwnSites: ownSites(sites, "https://app.test"),
+		SitesMatchPage: matchesPage(sites, "https://app.test"), Agent: "agent:a",
 		OpenedAt: expires.Add(-SecretRequestTTL), ExpiresAt: expires}, done: make(chan struct{})}
 }
 

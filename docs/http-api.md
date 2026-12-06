@@ -163,7 +163,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "X-Reya-Client: $CLIENT" \
 ## Events
 
 `GET /v1/events?session=NAME` and `GET /v1/sessions/{id}/events` stream one session's events as
-Server-Sent Events. Both take the agent token or an API key and need a client id.
+Server-Sent Events. Both take the agent token or an API key and need a client id. They carry what
+the `events` tool reads, so the tool must be served (`mcp.tools`) and, for an API key with a tool
+list, be in it (`reya-browser key create --tools …,events`); otherwise they answer `TOOL_DISABLED`.
 
 | parameter | meaning |
 |---|---|

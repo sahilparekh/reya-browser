@@ -56,7 +56,13 @@ type SecretRequest struct {
 	Sites   []string `json:"sites"`
 	// PageSite is the site the session showed when the request was made (registrable domain).
 	PageSite string `json:"page_site,omitempty"`
-	// SitesMatchPage is false when the requested sites do not cover the page's site.
+	// PageOrigin is the origin (scheme://host[:port]) of the page the session showed.
+	PageOrigin string `json:"page_origin,omitempty"`
+	// OwnSites are the requested sites that stand for exactly the page's origin over https (see
+	// ownSite): only these are taken when the person names no sites.
+	OwnSites []string `json:"own_sites"`
+	// SitesMatchPage is false when a requested site is anything other than the page's own
+	// origin over https: another host, a wildcard or dot pattern, plain http, another port.
 	SitesMatchPage bool      `json:"sites_match_page"`
 	Agent          string    `json:"agent"`
 	OpenedAt       time.Time `json:"opened_at"`
@@ -123,6 +129,98 @@ func (s *Service) currentPageSite(id string) string {
 	return ""
 }
 
+// currentPageOrigin is currentPageSite's origin (see pageOrigin).
+func (s *Service) currentPageOrigin(id string) string {
+	if rt := s.runtimeOf(id); rt != nil {
+		if b := rt.current(); b != nil {
+			ls := b.Tabs.List()
+			for _, t := range ls.Tabs {
+				if t.Active {
+					return pageOrigin(t.URL)
+				}
+			}
+		}
+	}
+	if ss := s.findSession(id); ss != nil {
+		return pageOrigin(ss.Info().URL)
+	}
+	return ""
+}
+
+// pageOrigin is scheme://host[:port] of a web address, the port left out when it is the
+// scheme's default, or "" for anything but http and https.
+func pageOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	h, err := cookiestore.NormalizeHost(u.Hostname())
+	if err != nil || h == "" {
+		return ""
+	}
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	if p := u.Port(); p != "" && !(u.Scheme == "https" && p == "443") && !(u.Scheme == "http" && p == "80") {
+		h += ":" + p
+	}
+	return u.Scheme + "://" + h
+}
+
+// ownSite reports whether a requested site pattern stands for exactly the page's origin, and
+// only when that origin is https: the same host, no wildcard or leading dot (which reach other
+// hosts), no http:// (which opts the secret into plain http), and no port or the page's own
+// (a pattern without a port allows every port, so it counts only for a page on the default
+// one). Anything broader is a site the person must be warned about and confirm.
+func ownSite(d, origin string) bool {
+	o, err := url.Parse(origin)
+	if err != nil || o.Scheme != "https" || o.Hostname() == "" {
+		return false
+	}
+	d = strings.ToLower(strings.TrimSpace(d))
+	if d == "" || strings.HasPrefix(d, "*") || strings.HasPrefix(d, ".") {
+		return false
+	}
+	if i := strings.Index(d, "://"); i >= 0 {
+		if d[:i] != "https" {
+			return false
+		}
+		d = d[i+3:]
+	}
+	if strings.ContainsAny(d, "/?#@*") {
+		return false
+	}
+	u, err := url.Parse("https://" + d)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	h, err := cookiestore.NormalizeHost(u.Hostname())
+	ph, perr := cookiestore.NormalizeHost(o.Hostname())
+	if err != nil || perr != nil || h != ph {
+		return false
+	}
+	pagePort := o.Port()
+	if pagePort == "443" {
+		pagePort = ""
+	}
+	port := u.Port()
+	if port == "443" && pagePort == "" {
+		port = ""
+	}
+	return port == pagePort
+}
+
+// ownSites returns the sites that are the page's own origin (see ownSite).
+func ownSites(sites []string, origin string) []string {
+	out := []string{}
+	for _, d := range sites {
+		if ownSite(d, origin) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // pageSite is the registrable domain of an address or origin, or "" when it has none.
 func pageSite(raw string) string {
 	u, err := url.Parse(raw)
@@ -180,27 +278,27 @@ func requestSites(sites []string) ([]string, error) {
 	return out, nil
 }
 
-// requestedSite is the registrable domain a requested site stands for.
-func requestedSite(d string) string {
-	d = strings.TrimPrefix(d, "*.")
-	if u, err := url.Parse(d); err == nil && u.Host != "" {
-		d = u.Hostname()
-	}
-	return cookiestore.Registrable(d)
-}
-
-// matchesPage reports whether every site is the page's own site. A session with no web page
-// matches nothing.
-func matchesPage(sites []string, page string) bool {
-	if page == "" || len(sites) == 0 {
+// matchesPage reports whether every site is exactly the page's origin over https (see
+// ownSite). A session with no web page, or one on plain http, matches nothing.
+func matchesPage(sites []string, origin string) bool {
+	if origin == "" || len(sites) == 0 {
 		return false
 	}
 	for _, d := range sites {
-		if requestedSite(d) != page {
+		if !ownSite(d, origin) {
 			return false
 		}
 	}
 	return true
+}
+
+// originSite is the site pattern that names exactly an origin: its host (and port when not the
+// default) for https, the same with http:// for plain http.
+func originSite(origin string) string {
+	if h, ok := strings.CutPrefix(origin, "https://"); ok {
+		return h
+	}
+	return origin
 }
 
 // secretExists reports whether name is a secret already, in the vault or among the host's.
@@ -238,12 +336,13 @@ func (s *Service) RequestSecret(c session.Caller, ref, name, purpose string, sit
 	}
 	info := ss.Info()
 	page := s.currentPageSite(info.ID)
+	origin := s.currentPageOrigin(info.ID)
 	if len(list) == 0 {
-		if page == "" {
+		if page == "" || origin == "" {
 			return SecretRequest{}, false, action.New(vault.CodeScopeInvalid, "no site was named, and the session shows no web page",
 				"Name the sites the secret is for (domains), or open the sign-in page first.")
 		}
-		list = []string{page}
+		list = []string{originSite(origin)}
 	}
 	now := time.Now()
 	s.hitl.mu.Lock()
@@ -260,12 +359,13 @@ func (s *Service) RequestSecret(c session.Caller, ref, name, purpose string, sit
 	var b [5]byte
 	_, _ = rand.Read(b[:])
 	req := SecretRequest{ID: "sr_" + hex.EncodeToString(b[:]), Name: n, Session: info.Name, SessionID: info.ID,
-		Purpose: s.Mask(cleanText(purpose, maxPurpose)), PageSite: page, Agent: c.Owner,
+		Purpose: s.Mask(cleanText(purpose, maxPurpose)), PageSite: page, PageOrigin: origin, Agent: c.Owner,
 		OpenedAt: now.UTC(), ExpiresAt: now.Add(SecretRequestTTL).UTC(), Sites: []string{}}
 	for _, d := range list {
 		req.Sites = append(req.Sites, s.Mask(d))
 	}
-	req.SitesMatchPage = matchesPage(req.Sites, page)
+	req.OwnSites = ownSites(req.Sites, origin)
+	req.SitesMatchPage = matchesPage(req.Sites, origin)
 	s.hitl.reqs[req.ID] = &openRequest{SecretRequest: req, done: make(chan struct{})}
 	s.hitl.mu.Unlock()
 	s.publish(info.ID, EventSecretRequested, map[string]any{"request_id": req.ID, "name": n, "purpose": req.Purpose,
@@ -413,7 +513,10 @@ func (s *Service) SecretRequests() []SecretRequest {
 		// The page may have moved on since the request.
 		if s.findSession(out[i].SessionID) != nil {
 			out[i].PageSite = s.currentPageSite(out[i].SessionID)
-			out[i].SitesMatchPage = matchesPage(out[i].Sites, out[i].PageSite)
+			origin := s.currentPageOrigin(out[i].SessionID)
+			out[i].PageOrigin = origin
+			out[i].OwnSites = ownSites(out[i].Sites, origin)
+			out[i].SitesMatchPage = matchesPage(out[i].Sites, origin)
 		}
 	}
 	return out
@@ -470,20 +573,18 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 			"Change it with `reya-browser secret add` (vault) or the host's secrets hand-over, then let the agent carry on.")
 	}
 	if len(domains) == 0 {
-		page := s.currentPageSite(r.SessionID)
-		if page == "" {
-			page = r.PageSite
+		// Only the page's own origin over https is taken without being named: a broader
+		// pattern, another host or plain http needs the person to name it.
+		origin := s.currentPageOrigin(r.SessionID)
+		if origin == "" {
+			origin = r.PageOrigin
 		}
-		for _, d := range r.Sites {
-			if page != "" && requestedSite(d) == page {
-				domains = append(domains, d)
-			}
-		}
+		domains = ownSites(r.Sites, origin)
 	}
 	list, err := requestSites(domains)
 	if err == nil && len(list) == 0 {
 		err = action.New(vault.CodeScopeInvalid, "no confirmed site for "+r.Name,
-			"Name the sites the value may be typed on; none of the requested sites is the page's own.")
+			"Name the sites the value may be typed on; none of the requested sites is exactly the page's own https origin.")
 	}
 	if err != nil {
 		putBack()

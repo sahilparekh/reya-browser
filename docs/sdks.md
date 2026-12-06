@@ -87,7 +87,9 @@ try {
   `RATE_LIMITED` are retried after the service's Retry-After, within limits. See "Calls, results
   and errors" ([Python](../sdk/python/README.md#calls-results-and-errors),
   [TypeScript](../sdk/typescript/README.md#calls-results-and-errors)) and [errors.md](errors.md).
-- **Event streams.** A session's events as a live stream, with gaps reported.
+- **Event streams.** A session's events as a live stream, with gaps reported. A stream needs the
+  `events` tool: the service must serve it (`mcp.tools`), and an API key with a tool list must
+  include it, or the stream is refused with `TOOL_DISABLED`.
 - **Secrets.** They never accept, send or log a secret value: a secret argument is a placeholder
   (`secret_ref("NAME")` in Python, `secretRef("NAME")` in TypeScript, both giving
   `<secret>NAME</secret>`). See [secrets.md](secrets.md).

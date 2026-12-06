@@ -178,9 +178,10 @@ func (a *Agent) pollTab(ctx context.Context, b *runtime.Browser, tab, what, v, m
 		if err != nil {
 			return nil, err
 		}
-		got := info.URL
+		// Compared as the agent is shown them (masked), like the page engine's waits.
+		got := a.svc.Mask(info.URL)
 		if what == "title" {
-			got = info.Title
+			got = a.svc.Mask(info.Title)
 		}
 		if !m(got) {
 			r := &tools.Result{OK: true, Tab: tab, URL: info.URL, Title: info.Title, Data: map[string]any{"condition": what + " " + match + " " + v}}
@@ -190,7 +191,7 @@ func (a *Agent) pollTab(ctx context.Context, b *runtime.Browser, tab, what, v, m
 			return r, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, action.WaitTimeout(what+" "+match+" "+v, timeout.Milliseconds(), info.URL, info.Title)
+			return nil, action.WaitTimeout(what+" "+match+" "+v, timeout.Milliseconds(), a.svc.Mask(info.URL), a.svc.Mask(info.Title))
 		}
 		select {
 		case <-ctx.Done():

@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/snapshot"
@@ -165,6 +166,64 @@ func (p *Page) scrubTree(t *snapshot.Tree) {
 			n.Frame.URL = clean(n.Frame.URL)
 		}
 	})
+	hideSplitText(t, clean)
+}
+
+// splitPiece is the longest text node (in runes) hideSplitText joins with its neighbours.
+const splitPiece = 4
+
+// hideSplitText hides a value a page shows split across text nodes of a few characters each: a
+// one-time code drawn one digit per slot (the usual code-input widget lays a transparent input
+// over a row of boxes), a card or key number previewed in groups. No text node holds the value,
+// so masking them one by one shows it. Runs of consecutive short text nodes, in document order,
+// are joined (as they are and with white space left out) and masked whole: when the join hides
+// more than its pieces do, the first node shows the masked join and the others nothing. This is
+// the masker's ordinary rule applied to the joined text (whole values, and the starts and ends
+// of typed ones), so it tells nothing the masker does not tell about any other text.
+func hideSplitText(t *snapshot.Tree, clean func(string) string) {
+	var run []*snapshot.Node
+	flush := func() {
+		if len(run) >= 2 {
+			hideRun(run, clean)
+		}
+		run = run[:0]
+	}
+	t.Walk(func(n *snapshot.Node) {
+		if n.Role != "StaticText" {
+			return
+		}
+		s := strings.TrimSpace(n.Name)
+		if s == "" || utf8.RuneCountInString(s) > splitPiece || strings.Contains(s, "[secret") {
+			flush()
+			return
+		}
+		if len(run) < 256 {
+			run = append(run, n)
+		}
+	})
+	flush()
+}
+
+// hideRun masks one run of short text nodes whole when that hides more than masking each did.
+func hideRun(run []*snapshot.Node, clean func(string) string) {
+	var raw, bare, each strings.Builder
+	for _, n := range run {
+		raw.WriteString(n.Name)
+		bare.WriteString(strings.Join(strings.Fields(n.Name), ""))
+		each.WriteString(clean(n.Name))
+	}
+	labels := strings.Count(each.String(), "[secret")
+	for _, joined := range []string{raw.String(), bare.String()} {
+		m := clean(joined)
+		if m == joined || strings.Count(m, "[secret") <= labels {
+			continue
+		}
+		run[0].Name = m
+		for _, n := range run[1:] {
+			n.Name = ""
+		}
+		return
+	}
 }
 
 // cleanResult applies the secret scrub and Options.Mask to every string in

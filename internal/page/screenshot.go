@@ -64,7 +64,7 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		return fail(err)
 	}
 	if open, msg := p.dialogOpen(); open {
-		r.Error = action.DialogOpen(msg)
+		r.Error = action.DialogOpen(p.Mask(msg))
 		return nil, p.finish(r, start)
 	}
 	so := shot.Options{Scope: o.Scope, Format: o.Format, Quality: o.Quality, MaxDim: o.MaxDim, MaxBytes: o.MaxBytes,

@@ -195,7 +195,9 @@ func (a *Agent) classify(ctx context.Context, b *runtime.Browser, tab string, se
 	if err != nil && f.URL == "" {
 		return pace.Verdict{}, "", false
 	}
-	return pace.Classify(observation(d, f, requested)), f.URL, true
+	o := observation(d, f, requested)
+	o.Mask = func(s string) string { return a.svc.Mask(pg.Mask(s)) }
+	return pace.Classify(o), f.URL, true
 }
 
 // observation builds what the wall classifier looks at.

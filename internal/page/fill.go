@@ -378,6 +378,8 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	shown := got
 	if p.hasSecret(got) {
 		shown = snapshot.MaskedValue
+	} else {
+		shown = p.Mask(got) // masked whole before a message shortens it
 	}
 	switch {
 	case got == expect || (f.Kind != "text" && foldSpace(got) == foldSpace(expect)):

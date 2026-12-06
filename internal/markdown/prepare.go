@@ -300,9 +300,10 @@ func findTitle(root *html.Node) string {
 		}
 		return true
 	})
+	// Not shortened here: run masks the title whole, then cuts it (see maxTitle).
 	for _, t := range []string{title, og, h1} {
 		if t != "" {
-			return clip(cleanRunes(t), 300)
+			return cleanRunes(t)
 		}
 	}
 	return ""

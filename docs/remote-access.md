@@ -73,6 +73,14 @@ Restrictions, all optional, set with `reya-browser key create`:
 | `--max-streams` | event streams at once | a quarter of the service's |
 | `--front` | a key for a front service (see [multi-node.md](multi-node.md)) | off |
 
+The event streams (`GET /v1/events` and `GET /v1/sessions/{id}/events`) carry what the `events`
+tool reads, so a key needs `events` in its `--tools` list (when it has one), and the service must
+serve the tool (`mcp.tools`), or a stream is refused with `TOOL_DISABLED`.
+
+`--secrets` limits the secrets a key's calls name. Secrets the operator's configuration uses on
+its own are not limited by it: a persistent profile's stored proxy secret, and
+`proxy.default_secret`, still apply to the sessions such a key opens.
+
 All keys together leave a quarter of the sessions, clients and event streams (at least one) to
 callers on the service's own machine. A key's limits are read from the key file on each request.
 

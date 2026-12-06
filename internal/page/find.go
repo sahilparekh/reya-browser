@@ -49,7 +49,21 @@ func (p *Page) Find(ctx context.Context, q FindQuery) (*FindResult, error) {
 	if open, _ := p.dialogOpen(); open {
 		return nil, action.New(action.CodeDialogOpen, "a JavaScript dialog is open", "Answer it with the dialog tool first.")
 	}
-	f := &finder{p: p, q: q, res: &FindResult{Primary: q.primary()}}
+	text := q.Text
+	if q.domQuery() && p.o.ScriptGuard != nil && p.o.ScriptGuard(ctx) != nil {
+		// The evaluate guard is up: labels, aria-labels, placeholders and text are compared
+		// with what the script holds (text may be cut short to its start), and an XPath can
+		// test anything, so whether they match could spell out a secret the page holds (see
+		// selguard.go). They are left out. The test id and the name attribute stay: they are
+		// compared whole, and are among the attributes selguard.go lets a selector compare
+		// whole; so do the role (compared masked), a CSS path that passes the selector check
+		// and the selector (checked by resolve).
+		q.Label, q.AriaLabel, q.Placeholder, q.Text, q.XPath = "", "", "", "", ""
+		if cssUnsafe(q.CSS) != "" {
+			q.CSS = ""
+		}
+	}
+	f := &finder{p: p, q: q, text: text, res: &FindResult{Primary: q.primary()}}
 	if err := f.run(ctx); err != nil {
 		return nil, err
 	}
@@ -201,6 +215,12 @@ func (q FindQuery) has(s string) bool {
 		return dom && q.XPath != "" && len(q.Shadow) == 0
 	}
 	return false
+}
+
+// domQuery reports whether the query has anything for the DOM strategies.
+func (q FindQuery) domQuery() bool {
+	return q.TestValue != "" || q.Label != "" || q.AriaLabel != "" || q.Placeholder != "" || q.NameAttr != "" ||
+		q.Text != "" || q.CSS != "" || q.XPath != ""
 }
 
 func (q FindQuery) primary() string {
@@ -398,6 +418,9 @@ type finder struct {
 	p   *Page
 	q   FindQuery
 	res *FindResult
+	// text is the recorded text, kept for checking the element found when the evaluate guard
+	// left the text strategy out of q.
+	text string
 
 	tree  *snapshot.Tree
 	cands []*findCand
@@ -470,7 +493,7 @@ func (f *finder) run(ctx context.Context) error {
 			if !strings.EqualFold(snapshot.DisplayRole(n), q.Role) && !strings.EqualFold(n.Role, q.Role) {
 				return
 			}
-			if !strings.EqualFold(snapshot.CleanName(n.Name), snapshot.CleanName(q.Name)) {
+			if !p.nameMatch(n.Name, snapshot.CleanName(q.Name), func(got, want string) bool { return got == want }) {
 				return
 			}
 			v.Matches++
@@ -507,7 +530,7 @@ func (f *finder) run(ctx context.Context) error {
 					return ctx.Err()
 				}
 				v.Matches = -1
-				v.Note = clip(action.AsError(err).Message, 120)
+				v.Note = p.clip(action.AsError(err).Message, 120)
 			}
 		}
 	}
@@ -605,7 +628,7 @@ func (f *finder) contradicts(h *handle) string {
 		if n := f.tree.Find(func(n *snapshot.Node) bool {
 			return n.Key.Backend == h.key.Backend && n.Key.FrameID == h.key.FrameID
 		}); n != nil {
-			role, name = snapshot.DisplayRole(n), snapshot.CleanName(n.Name)
+			role, name = snapshot.DisplayRole(n), f.p.seenName(n.Name)
 			if q.Role != "" && strings.EqualFold(n.Role, q.Role) {
 				role = q.Role
 			}
@@ -616,8 +639,9 @@ func (f *finder) contradicts(h *handle) string {
 	}
 	want, what := q.Name, "name"
 	if want == "" && q.Role == "" {
-		want, what = q.Text, "text"
+		want, what = f.text, "text"
 	}
+	// name is masked (as the agent is shown it), and so is what was recorded.
 	if want != "" && !sameName(name, want) {
 		return fmt.Sprintf("the element found is named %q, not the recorded %s %q", clip(name, 60), what, clip(want, 60))
 	}
@@ -663,7 +687,7 @@ func (f *finder) handleOf(ctx context.Context, c *findCand) (*handle, error) {
 		}
 		ref := p.reg.Assign(c.node, 0)
 		return &handle{ref: ref, key: c.node.Key, sess: sess, role: snapshot.DisplayRole(c.node),
-			name: snapshot.CleanName(c.node.Name), obj: obj}, nil
+			name: p.seenName(c.node.Name), obj: obj}, nil
 	case c.js >= 0:
 		obj, err := f.pick(ctx, c.js)
 		if err != nil {
@@ -702,14 +726,14 @@ func (f *finder) candidates(ctx context.Context, ranked []string) []string {
 		if !strings.EqualFold(snapshot.DisplayRole(n), f.q.Role) && !strings.EqualFold(n.Role, f.q.Role) {
 			return
 		}
-		if s := similarity(want, strings.ToLower(snapshot.CleanName(n.Name))); s > 0.2 {
+		if s := similarity(want, strings.ToLower(f.p.seenName(n.Name))); s > 0.2 {
 			all = append(all, scored{s, n})
 		}
 	})
 	sort.SliceStable(all, func(i, j int) bool { return all[i].s > all[j].s })
 	for _, c := range all[:min(len(all), 3)] {
 		ref := f.p.reg.Assign(c.n, 0)
-		out = append(out, action.Describe(snapshot.RefLabel(ref), snapshot.DisplayRole(c.n), snapshot.CleanName(c.n.Name)))
+		out = append(out, action.Describe(snapshot.RefLabel(ref), snapshot.DisplayRole(c.n), f.p.seenName(c.n.Name)))
 	}
 	return out
 }

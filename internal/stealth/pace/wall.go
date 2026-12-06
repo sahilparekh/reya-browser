@@ -78,6 +78,17 @@ type Observation struct {
 	PasswordField bool `json:"password_field,omitempty"`
 	// Now is used to resolve a date-form Retry-After (zero: time.Now).
 	Now time.Time `json:"-"`
+	// Mask, if set, hides secrets in what evidence quotes from the page. It runs on the whole
+	// text before it is shortened, since it recognises whole values only.
+	Mask func(string) string `json:"-"`
+}
+
+// quote returns page text for evidence: masked whole, then cut to n runes.
+func (o Observation) quote(s string, n int) string {
+	if o.Mask != nil {
+		s = o.Mask(s)
+	}
+	return clip(s, n)
 }
 
 // Verdict is the classification of one observation.
@@ -246,26 +257,26 @@ func matchSignature(s Signature, o Observation, text string) (string, bool) {
 		}
 	case FieldURL:
 		if o.URL != "" && one(o.URL) {
-			return "url " + clip(stripQuery(o.URL), 100), true
+			return "url " + o.quote(stripQuery(o.URL), 100), true
 		}
 	case FieldHeader:
 		vals := o.Header.Values(s.Header)
 		for _, v := range vals {
 			if one(v) {
-				return fmt.Sprintf("header %s: %s", strings.ToLower(s.Header), clip(v, 60)), true
+				return fmt.Sprintf("header %s: %s", strings.ToLower(s.Header), o.quote(v, 60)), true
 			}
 		}
 	case FieldTitle:
 		t := strings.TrimSpace(o.Title)
 		if t != "" && one(t) {
-			return fmt.Sprintf("title %q", clip(t, 80)), true
+			return fmt.Sprintf("title %q", o.quote(t, 80)), true
 		}
 	case FieldText:
 		if text == "" || s.Match == nil {
 			return "", false
 		}
 		if loc := s.Match.FindStringIndex(text); loc != nil {
-			return fmt.Sprintf("text %q", clip(text[loc[0]:loc[1]], 80)), true
+			return fmt.Sprintf("text %q", o.quote(text[loc[0]:loc[1]], 80)), true
 		}
 	case FieldFrame, FieldScript:
 		list := o.FrameURLs
@@ -274,7 +285,7 @@ func matchSignature(s Signature, o Observation, text string) (string, bool) {
 		}
 		for _, u := range list {
 			if one(u) {
-				return string(s.Field) + " " + clip(stripQuery(u), 100), true
+				return string(s.Field) + " " + o.quote(stripQuery(u), 100), true
 			}
 		}
 	}
@@ -299,7 +310,7 @@ func addLoginEvidence(o Observation, text string, textScale float64, get func(Wa
 	g := func() *group { return get(WallLogin, "") }
 	moved := !samePage(req, fin)
 	if moved && isLoginURL(fin) {
-		g().add(Signature{ID: "login-redirect", Field: FieldURL}, 0.6, "redirected to sign-in page "+clip(stripQuery(o.URL), 100))
+		g().add(Signature{ID: "login-redirect", Field: FieldURL}, 0.6, "redirected to sign-in page "+o.quote(stripQuery(o.URL), 100))
 	}
 	if o.PasswordField {
 		// On the page that was asked for, a password box on a long, readable
@@ -311,7 +322,7 @@ func addLoginEvidence(o Observation, text string, textScale float64, get func(Wa
 		g().add(Signature{ID: "login-password-field", Field: FieldFrame}, w, "password field on a page that was not asked for as a sign-in page")
 	}
 	if loc := loginTextRE.FindStringIndex(text); loc != nil {
-		g().add(Signature{ID: "login-text", Field: FieldText}, 0.4*textScale, fmt.Sprintf("text %q", clip(text[loc[0]:loc[1]], 80)))
+		g().add(Signature{ID: "login-text", Field: FieldText}, 0.4*textScale, fmt.Sprintf("text %q", o.quote(text[loc[0]:loc[1]], 80)))
 	}
 }
 

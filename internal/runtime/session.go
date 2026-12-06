@@ -412,6 +412,7 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		TextTransform: b.rt.transform(tab),
 		SecretArmed:   b.rt.armed(tab),
 		SecretField:   b.rt.markSecretField,
+		ScriptGuard:   func(ctx context.Context) error { return b.EvaluateGuard(ctx, tab) },
 		Mask:          b.rt.svc.Mask,
 		Tab:           tab,
 		Activation:    activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
