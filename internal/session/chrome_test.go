@@ -35,6 +35,49 @@ func gone(pid int) bool {
 	return proc.IsNotFound(err) || (err == nil && p.Zombie)
 }
 
+// closeReport returns the report of s's browser close (took, when known, is how long the close
+// call took) and logs it. A close that left a process of the browser possibly still running
+// fails the test: only a close confirmed gone, or one whose browser has stopped with its cleanup
+// deferred, is right.
+func closeReport(t *testing.T, s *Session, took time.Duration) launcher.CloseReport {
+	t.Helper()
+	s.mu.Lock()
+	rep := s.closeRep
+	s.mu.Unlock()
+	if rep == nil {
+		t.Fatalf("no close report for %s", s.ID())
+	}
+	t.Logf("close of %s took %s (ended by %q, exit %s, confirmed gone %v, cleanup deferred %v, finishing %v)",
+		s.ID(), took, rep.EndedBy, rep.Exit.String(), rep.ConfirmedGone, rep.CleanupDeferred, rep.Finishing)
+	if !rep.ConfirmedGone && !rep.CleanupDeferred {
+		t.Fatalf("the browser could not be confirmed gone and may still run: %+v", *rep)
+	}
+	return *rep
+}
+
+// waitFreed checks that freed() holds: at once after a close confirmed gone; after a close with
+// its cleanup deferred (on Windows, processes still finishing their termination), once the
+// manager's looks again have found the browser gone, within a bound.
+func waitFreed(t *testing.T, h *harness, rep launcher.CloseReport, freed func() bool, msg string) {
+	t.Helper()
+	if freed() {
+		return
+	}
+	if !rep.CleanupDeferred {
+		t.Fatalf("%s (%+v)", msg, rep)
+	}
+	start := time.Now()
+	for time.Since(start) < 90*time.Second {
+		time.Sleep(time.Second)
+		h.lookAgainNow(t)
+		if freed() {
+			t.Logf("freed %s after the close, once its processes had finished their termination", time.Since(start).Round(time.Millisecond))
+			return
+		}
+	}
+	t.Fatalf("%s %s after a close with its cleanup deferred (%+v)", msg, time.Since(start).Round(time.Second), rep)
+}
+
 func pageCount(t *testing.T, inst *supervisor.Instance) int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -73,21 +116,16 @@ func TestChromeSessionsOnProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	took := time.Since(start)
-	e.mu.Lock()
-	rep := e.closeRep
-	e.mu.Unlock()
-	if rep != nil {
-		t.Logf("close took %s (ended by %q, exit %s)", took, rep.EndedBy, rep.Exit.String())
-	} else {
-		t.Logf("close took %s", took)
-	}
-	// Only a hang fails: a loaded runner can take seconds to stop Chrome.
+	rep := closeReport(t, e, took)
+	// Only a hang fails: a loaded runner can take seconds to stop Chrome. The close's own waits
+	// are bounded well below this (two grace periods, the kill, and once nothing of the browser
+	// runs any more a short grace for its processes to finish their termination).
 	if took > 30*time.Second {
-		t.Errorf("close took %s", took)
+		t.Errorf("close took %s (%+v)", took, rep)
 	}
-	if !gone(ei.PID) || present(filepath.Join(h.o.EphemeralRoot, e.ID())) {
-		t.Fatal("the closed session left its browser or profile behind")
-	}
+	waitFreed(t, h, rep, func() bool {
+		return gone(ei.PID) && !present(filepath.Join(h.o.EphemeralRoot, e.ID()))
+	}, "the closed session left its browser or profile behind")
 	if _, err := w.Do(ctxT(t), a, Read, nil); err != nil || w.State() != StateReady {
 		t.Fatalf("the other session: %v, %s", err, w.State())
 	}
@@ -110,9 +148,8 @@ func TestChromeSessionsOnProfiles(t *testing.T) {
 	h.event(t, EventCrashed, w.ID())
 	_, err = h.drive(t, a, "w")
 	wantCode(t, err, CodeCrashed)
-	if by := h.store.InUseBy("work"); by != "" {
-		t.Fatalf("profile still held by %q", by)
-	}
+	waitFreed(t, h, closeReport(t, w, 0), func() bool { return h.store.InUseBy("work") == "" },
+		"the crashed session's profile is still held")
 	if _, _, err := h.m.Close(ctxT(t), a, "w", false); err != nil {
 		t.Fatal(err)
 	}

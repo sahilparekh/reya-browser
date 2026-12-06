@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
@@ -64,14 +66,37 @@ type CloseReport struct {
 	ConfirmedGone bool `json:"confirmed_gone"`
 	// RemovedUserDataDir is true when the profile directory was removed.
 	RemovedUserDataDir bool `json:"removed_user_data_dir,omitempty"`
+	// CleanupDeferred is true when the browser has stopped but is not confirmed gone only because
+	// some of its processes were still finishing their termination when Close stopped waiting
+	// (on Windows: exit code set, handle not yet signalled; this never happens elsewhere). None of
+	// them runs any more, so the close succeeded (Close returns no error), but they may still
+	// hold files of the profile: the profile directory is kept, and a later Close that finds them
+	// gone confirms the browser gone and removes it (when it is due). ConfirmedGone stays false
+	// meanwhile, so nothing treats the profile as free.
+	CleanupDeferred bool `json:"cleanup_deferred,omitempty"`
+	// Finishing lists the processes that were still finishing their termination (with
+	// CleanupDeferred).
+	Finishing []int `json:"finishing,omitempty"`
 }
 
-// groupDrainTimeout bounds how long Close waits for the browser's process group to be confirmed
-// gone after it was ended (on Windows, every process of its job; elsewhere a no-op). Ending a
-// process is asynchronous, and on Windows it cannot exit until its pending I/O has completed or
-// been cancelled: one flushing files to a slow disk, or inside a driver call, exits, and lets go
-// of its files, only when that returns.
-const groupDrainTimeout = 15 * time.Second
+// How long Close waits for the browser's processes once they have been ended. These are the only
+// constants of that wait.
+const (
+	// groupDrainTimeout bounds how long Close waits for the browser's process group to be
+	// confirmed gone after it was ended (on Windows, every process of its job; elsewhere a no-op)
+	// while some process of it still runs. Ending a process is asynchronous, and on Windows it
+	// cannot exit until its pending I/O has completed or been cancelled.
+	groupDrainTimeout = 15 * time.Second
+	// finishingGrace is how long Close waits, once no process of the browser runs any more, for
+	// the last ones to finish their termination (on Windows: exit code set, handle not yet
+	// signalled). A process in that state runs no code; what is left is the kernel's teardown
+	// (its handles, file locks and memory), which can take many seconds on a loaded machine with
+	// an on-access scanner. After this grace Close stops waiting and reports the close complete,
+	// with the profile's cleanup deferred (CloseReport.CleanupDeferred).
+	finishingGrace = 2500 * time.Millisecond
+	// groupPoll is how often the group is looked at while Close waits for it.
+	groupPoll = 50 * time.Millisecond
+)
 
 // Close ends the browser and cleans up after it: Browser.close (unless Force
 // or Kill), then SIGTERM and SIGKILL to its process group while the main
@@ -86,7 +111,10 @@ const groupDrainTimeout = 15 * time.Second
 // groupDrainTimeout, or until ctx ends): a process that was still finishing
 // its termination may have finished since, and then the profile is cleaned up
 // and the report says the browser is gone. The error is non-nil only when the
-// browser could not be confirmed gone.
+// browser could not be confirmed gone and some process of it may still run: a
+// browser whose every remaining process has stopped and is only finishing its
+// termination is reported with CleanupDeferred and no error (see
+// finishingGrace), and its profile is cleaned up by a later Close.
 func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error) {
 	b.closeMu.Lock()
 	defer b.closeMu.Unlock()
@@ -130,12 +158,18 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 // confirmed gone, so a later close can look at the same processes again.
 func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, budget time.Duration, again bool) (CloseReport, error) {
 	start := time.Now()
+	rep.CleanupDeferred, rep.Finishing = false, nil
 	// On Windows, every process the browser started is in its job: end what is left and wait
 	// for the job to empty (a no-op elsewhere). This runs before the main process's state is
 	// read, since ending the job may be what lets it exit.
-	leftover, groupErr := b.p.drainGroup(budget)
-	if again && len(leftover) == 0 && groupErr == nil {
+	running, finishing, groupErr := b.p.drain(budget)
+	left := len(running) + len(finishing)
+	switch {
+	case again && left == 0 && groupErr == nil:
 		b.p.waitDone(budget - time.Since(start))
+	case len(running) == 0 && groupErr == nil && !slices.Contains(finishing, b.p.pid):
+		// The main process has terminated: let its reap land.
+		b.p.waitDone(2 * time.Second)
 	}
 	exit, reaped := b.p.exitInfo()
 	if reaped {
@@ -151,7 +185,7 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 	} else {
 		rep.EndedBy = ""
 	}
-	if reaped && len(leftover) == 0 && groupErr == nil {
+	if reaped && left == 0 && groupErr == nil {
 		b.p.releaseGroup()
 	}
 
@@ -160,7 +194,15 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	sweepOK := b.sweep(sctx, &rep)
-	rep.ConfirmedGone = reaped && sweepOK && len(leftover) == 0 && groupErr == nil
+	rep.ConfirmedGone = reaped && sweepOK && left == 0 && groupErr == nil
+	if !rep.ConfirmedGone {
+		rep.Finishing = deferredCleanup(b.p.pid, reaped, running, finishing, groupErr, sweepOK, rep.Sweep)
+		rep.CleanupDeferred = len(rep.Finishing) > 0
+		if rep.CleanupDeferred && !reaped {
+			// The main process has stopped; it was ended by the first step that ended the group.
+			rep.EndedBy = cmp.Or(b.endedBy, b.trace.endedAs)
+		}
+	}
 	if rep.ConfirmedGone && b.removeUDD && !o.KeepUserDataDir {
 		if err := b.removeProfile(); err != nil {
 			b.log.Warn("could not remove the ephemeral profile", "dir", b.udd, "err", err)
@@ -170,10 +212,20 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 	}
 
 	var err error
-	if !rep.ConfirmedGone {
+	switch {
+	case rep.CleanupDeferred:
+		if !again {
+			ds := make([]string, 0, len(rep.Finishing))
+			for _, pid := range rep.Finishing {
+				ds = append(ds, describePID(pid))
+			}
+			b.log.Warn("the browser has stopped, but some of its processes are still finishing their termination: removing its profile is deferred until they are gone",
+				"pid", b.p.pid, "finishing", strings.Join(ds, ", "), "dir", b.udd, "close", b.trace.String())
+		}
+	case !rep.ConfirmedGone:
 		msg := fmt.Sprintf("the browser (pid %d) could not be confirmed gone", b.p.pid)
 		if runtime.GOOS == "windows" {
-			msg += closeDetail(reaped, b.p.reapDiagnosis(), rep, leftover, groupErr)
+			msg += closeDetail(reaped, b.p.reapDiagnosis(), rep, append(slices.Clone(running), finishing...), groupErr)
 			if t := b.trace.String(); t != "" {
 				msg += " [" + t + "]"
 			}
@@ -182,7 +234,8 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 			"Some browser processes may still run. Close the session again with force, or end the processes that use "+b.udd+".")
 	}
 	b.log.Info("browser closed", "pid", b.p.pid, "ended_by", rep.EndedBy, "exit", rep.Exit.String(),
-		"confirmed_gone", rep.ConfirmedGone, "removed_profile", rep.RemovedUserDataDir, "looked_again", again)
+		"confirmed_gone", rep.ConfirmedGone, "cleanup_deferred", rep.CleanupDeferred,
+		"removed_profile", rep.RemovedUserDataDir, "looked_again", again)
 	b.closeReport, b.closeErr = &rep, err
 	return rep, err
 }
@@ -256,20 +309,82 @@ type groupProcess struct {
 	Exited bool
 }
 
-// stillRunning returns the pids of the processes that are not confirmed gone: each one opened,
-// still the browser's and not terminated (its exit code may be set), or one that could not be
-// looked at at all.
-func stillRunning(ps []groupProcess) []int {
-	var out []int
+// groupState sorts the processes that are not confirmed gone. finishing are those opened, still
+// the browser's, not terminated, with their exit code set: they run nothing any more and only
+// their termination is unfinished. running are the rest: each one opened, still the browser's
+// and without an exit code, or one that could not be looked at at all. A process seen in both
+// states in one look counts as running.
+func groupState(ps []groupProcess) (running, finishing []int) {
 	for _, p := range ps {
 		switch {
 		case p.NotFound:
 		case p.Opened && (p.Signalled || !p.InJob):
+		case p.Opened && p.Exited:
+			if !slices.Contains(finishing, p.PID) {
+				finishing = append(finishing, p.PID)
+			}
 		default:
-			if !slices.Contains(out, p.PID) {
-				out = append(out, p.PID)
+			if !slices.Contains(running, p.PID) {
+				running = append(running, p.PID)
 			}
 		}
+	}
+	finishing = slices.DeleteFunc(finishing, func(pid int) bool { return slices.Contains(running, pid) })
+	if len(finishing) == 0 {
+		finishing = nil
+	}
+	return running, finishing
+}
+
+// waitGroup looks at the browser's group (look) until every process of it is gone, the deadline
+// passes, or no process of it has run for finishingGrace: once each one left has its exit code
+// set, it waits that long for their termination to finish and then stops. It returns what the
+// last look found; an error from look ends the wait at once.
+func waitGroup(look func() ([]groupProcess, error), deadline time.Time) (running, finishing []int, err error) {
+	var stopped time.Time // when the last look with a running process was followed by one without
+	for {
+		seen, err := look()
+		running, finishing = groupState(seen)
+		if err != nil || len(running)+len(finishing) == 0 {
+			return running, finishing, err
+		}
+		now := time.Now()
+		switch {
+		case len(running) > 0:
+			stopped = time.Time{}
+		case stopped.IsZero():
+			stopped = now
+		}
+		if !now.Before(deadline) || (!stopped.IsZero() && now.Sub(stopped) >= finishingGrace) {
+			return running, finishing, nil
+		}
+		time.Sleep(min(groupPoll, max(time.Until(deadline), time.Millisecond)))
+	}
+}
+
+// deferredCleanup decides whether a close that could not confirm the browser gone is complete
+// all the same, with the profile's cleanup deferred: nothing of the browser runs any more, and
+// what keeps it from being confirmed gone is only processes still finishing their termination
+// (in its group, or found by the sweep). It returns those processes, or nil when the close is
+// incomplete: some process may still run, the group could not be looked at, the main process is
+// neither reaped nor finishing, or the sweep did not run or found a process still alive.
+func deferredCleanup(mainPID int, reaped bool, running, finishing []int, groupErr error, sweepOK bool, sweep *proc.Report) []int {
+	if groupErr != nil || len(running) > 0 || (!reaped && !slices.Contains(finishing, mainPID)) {
+		return nil
+	}
+	out := slices.Clone(finishing)
+	switch {
+	case sweep != nil && sweep.OnlyExiting():
+		for _, kp := range sweep.PIDs {
+			if !kp.Gone && !slices.Contains(out, kp.PID) {
+				out = append(out, kp.PID)
+			}
+		}
+	case !sweepOK:
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -283,7 +398,7 @@ func describePID(pid int) string {
 	case err != nil:
 		return d + " (" + err.Error() + ")"
 	case p.Zombie:
-		return d + " (exit code set, termination not finished)"
+		return d + " (exited)"
 	case p.Exe == "":
 		return d + " (image unknown)"
 	}
@@ -323,7 +438,7 @@ func (b *Browser) stop(ctx context.Context, o CloseOptions) proc.EndedBy {
 		tr.answered, tr.answerErr = time.Since(t0), err
 		ok := b.waitShutdown(cctx)
 		cancel()
-		if !ok && tr.connEnded > 0 && errors.Is(b.conn.Err(), io.EOF) && ctx.Err() == nil {
+		if !ok && tr.connEnded > 0 && browserHungUp(b.conn.Err()) && ctx.Err() == nil {
 			tr.extended = grace
 			ectx, cancel := context.WithTimeout(ctx, grace)
 			ok = b.waitShutdown(ectx)
@@ -351,10 +466,18 @@ func (b *Browser) stop(ctx context.Context, o CloseOptions) proc.EndedBy {
 		return proc.EndedByBrowser
 	}
 	ended(proc.EndedBySIGKILL)
-	if b.p.waitDone(cmpDuration(o.KillTimeout, DefaultKillGrace)) {
+	if b.p.waitReap(cmpDuration(o.KillTimeout, DefaultKillGrace)) {
 		return proc.EndedBySIGKILL
 	}
 	return ""
+}
+
+// browserHungUp reports whether the connection ended because the browser closed its end of the
+// pipe: reading reached end-of-file, or a write failed because the browser no longer reads (which
+// of the two is seen first is a race when the browser closes both ends). Close does not close the
+// connection itself before the browser has been ended, so a disconnection then is the browser's.
+func browserHungUp(err error) bool {
+	return errors.Is(err, io.EOF) || (errors.Is(err, cdp.ErrDisconnected) && action.CodeOf(err) == cdp.CodeDisconnected)
 }
 
 // waitShutdown waits for the main process to be reaped or ctx to end, noting in b.trace when the

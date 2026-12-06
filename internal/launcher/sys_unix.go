@@ -25,7 +25,16 @@ func (p *process) afterReap() {}
 
 // drainGroup has nothing to confirm on Unix: the process group was signalled while the main
 // process was unreaped, and the user-data-dir sweep finds what is left.
-func (p *process) drainGroup(time.Duration) ([]int, error) { return nil, nil }
+func (p *process) drainGroup(time.Duration) (running, finishing []int, err error) {
+	return nil, nil, nil
+}
+
+// mainExiting: a Unix process has no state between running and exited.
+func (p *process) mainExiting() bool { return false }
+
+// noInherit has nothing to do on Unix: os.Pipe makes close-on-exec descriptors, and a child gets
+// only the ones passed to it.
+func noInherit(...*os.File) error { return nil }
 
 func (p *process) releaseGroup() {}
 

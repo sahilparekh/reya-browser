@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,5 +190,116 @@ func TestLeftoverLookedAtOnShutdown(t *testing.T) {
 	}
 	if h.leftoverOf(s.ID()) != nil {
 		t.Error("still on the list after Shutdown")
+	}
+}
+
+// deferredClose makes every session close of h report the browser stopped with its cleanup
+// deferred (no error), as a close does on Windows when some of its processes are still finishing
+// their termination after the grace. The browser is really closed. The looks again that follow
+// say "still finishing" until the returned func is called, and then what the supervisor's own
+// look says (the browser confirmed gone).
+func deferredClose(h *harness) (signalled func()) {
+	var done atomic.Bool
+	h.m.closeSup = func(sup *supervisor.Supervisor, ctx context.Context, force bool) (launcher.CloseReport, error) {
+		rep, err := sup.Close(ctx, force)
+		if err != nil {
+			return rep, err
+		}
+		rep.ConfirmedGone, rep.RemovedUserDataDir = false, false
+		rep.CleanupDeferred, rep.Finishing = true, []int{rep.PID}
+		return rep, nil
+	}
+	h.m.recheckHook = func(rep launcher.CloseReport, err error) (launcher.CloseReport, error) {
+		if !done.Load() {
+			return launcher.CloseReport{PID: rep.PID, CleanupDeferred: true, Finishing: []int{rep.PID}}, nil
+		}
+		return rep, err
+	}
+	return func() { done.Store(true) }
+}
+
+// A close whose browser has stopped but is still finishing its termination succeeds; its
+// throwaway profile is kept (locked) until a look finds the browser gone, and removed then, not
+// before.
+func TestDeferredCleanupRemovesTheThrowawayProfileOnceGone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	signalled := deferredClose(h)
+	a, _ := caller("mcp:a:1:1")
+	s := h.create(t, a, Config{Name: "gh"})
+	dir := filepath.Join(h.o.EphemeralRoot, s.ID())
+	if _, _, err := h.m.Close(ctxT(t), a, "gh", false); err != nil {
+		t.Fatal(err)
+	}
+	if !present(dir) || h.leftoverOf(s.ID()) == nil {
+		t.Fatal("the throwaway profile was not kept while the browser was still finishing its termination")
+	}
+	if !profile.LockHeld(filepath.Join(dir, profile.LockFile)) {
+		t.Error("the kept throwaway profile is not locked")
+	}
+	h.lookAgainNow(t)
+	if !present(dir) || h.leftoverOf(s.ID()) == nil {
+		t.Fatal("the throwaway profile was removed while the browser was still finishing its termination")
+	}
+	signalled()
+	h.lookAgainNow(t)
+	if present(dir) || h.leftoverOf(s.ID()) != nil {
+		t.Error("the throwaway profile is still kept after the browser was confirmed gone")
+	}
+}
+
+// A named profile whose browser has stopped but is still finishing its termination stays in use:
+// a new session on it gets PROFILE_IN_USE (after a look at once) instead of a second browser on
+// files the first may still hold. Once the browser is gone, the next create takes the profile at
+// once, without waiting for a background look.
+func TestDeferredCleanupKeepsANamedProfileInUseUntilGone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	signalled := deferredClose(h)
+	a, _ := caller("mcp:a:1:1")
+	s := h.create(t, a, Config{Name: "gh", Profile: "work", CreateProfile: true})
+	if _, _, err := h.m.Close(ctxT(t), a, "gh", false); err != nil {
+		t.Fatal(err)
+	}
+	if by := h.store.InUseBy("work"); by != s.ID() {
+		t.Fatalf("profile held by %q after a close with its cleanup deferred, want %q", by, s.ID())
+	}
+	_, _, err := h.m.Create(ctxT(t), a, Config{Name: "gh2", Profile: "work"})
+	wantCode(t, err, profile.CodeInUse)
+	if !strings.Contains(err.Error(), "finishing their termination") {
+		t.Errorf("error = %v, want it to say the last browser is still finishing", err)
+	}
+	signalled()
+	s2 := h.create(t, a, Config{Name: "gh2", Profile: "work"})
+	if by := h.store.InUseBy("work"); by != s2.ID() {
+		t.Errorf("profile held by %q, want the new session %q", by, s2.ID())
+	}
+	if h.leftoverOf(s.ID()) != nil {
+		t.Error("the leftover is still on the list after the profile was taken")
+	}
+	if !present(filepath.Join(h.store.Root(), "work")) {
+		t.Error("the persistent profile is gone")
+	}
+}
+
+// Shutdown lets go of a named profile still held for a browser finishing its termination.
+func TestDeferredCleanupReleasesTheNamedProfileOnShutdown(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	deferredClose(h)
+	a, _ := caller("mcp:a:1:1")
+	h.create(t, a, Config{Name: "gh", Profile: "work", CreateProfile: true})
+	if _, _, err := h.m.Close(ctxT(t), a, "gh", false); err != nil {
+		t.Fatal(err)
+	}
+	if h.store.InUseBy("work") == "" {
+		t.Fatal("the profile was released at once")
+	}
+	h.m.Shutdown(ctxT(t))
+	if by := h.store.InUseBy("work"); by != "" {
+		t.Errorf("profile still held by %q after Shutdown", by)
+	}
+	if !present(filepath.Join(h.store.Root(), "work")) {
+		t.Error("the persistent profile is gone")
 	}
 }

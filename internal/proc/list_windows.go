@@ -101,11 +101,13 @@ func readProcess(h windows.Handle, p *Process) {
 		p.Start = start
 	}
 	var code uint32
-	if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive && terminated(h) {
-		p.Zombie = true // exited; the process object lives on while handles to it are open
-	}
-	if p.Zombie {
-		return
+	if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive {
+		if terminated(h) {
+			p.Zombie = true // exited; the process object lives on while handles to it are open
+			return
+		}
+		// Its termination has begun and not finished: it runs nothing, but may still hold files.
+		p.Exiting = true
 	}
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	n := uint32(len(buf))

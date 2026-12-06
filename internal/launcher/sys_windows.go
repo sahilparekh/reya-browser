@@ -244,57 +244,69 @@ func (p *process) endJobLocked() error {
 // that has terminated counts as gone.
 //
 // A process whose exit code is set but whose handle is not signalled has not terminated: its
-// termination has begun (TerminateJobObject sets the code at once) but a thread of it is still
-// inside the kernel, typically waiting for I/O a driver has not completed, and until it returns
-// the process keeps its open files. It is reported as not seen to exit.
-func (p *process) drainGroup(timeout time.Duration) ([]int, error) {
+// termination has begun (TerminateJobObject sets the code at once) but the kernel has not
+// finished tearing it down (a thread of it may still be inside the kernel, waiting for I/O a
+// driver has not completed, and closing its handles can wait on file system filters), and until
+// it has, the process keeps its open files. It runs no code any more, so once every process left
+// is in that state, the wait ends after finishingGrace (waitGroup) and those processes are
+// returned as finishing.
+func (p *process) drainGroup(timeout time.Duration) (running, finishing []int, err error) {
 	deadline := time.Now().Add(timeout)
 	p.mu.Lock()
 	job := p.sys.job
-	var err error
 	if job != 0 {
 		err = p.endJobLocked()
 	}
 	members := slices.Clone(p.sys.members)
 	p.mu.Unlock()
 	if job == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ending the browser's job: %w", err)
-	}
-	for _, m := range members {
-		ms := max(time.Until(deadline).Milliseconds(), 0)
-		_, _ = windows.WaitForSingleObject(m.h, uint32(ms))
+		return nil, nil, fmt.Errorf("ending the browser's job: %w", err)
 	}
 	// Whatever joined the job after it was listed was ended with it: every process the job
 	// still lists, and every one held open, must be confirmed gone.
-	for {
+	look := func() ([]groupProcess, error) {
 		seen := make([]groupProcess, 0, len(members))
 		for _, m := range members {
 			seen = append(seen, lookAt(job, m.h, m.pid))
 		}
 		pids, err := jobPIDs(job)
 		if err != nil {
-			return stillRunning(seen), fmt.Errorf("listing the browser's job: %w", err)
+			return seen, fmt.Errorf("listing the browser's job: %w", err)
 		}
 		for _, pid := range pids {
 			if !slices.ContainsFunc(members, func(m jobMember) bool { return m.pid == pid }) {
 				seen = append(seen, openAndLookAt(job, pid))
 			}
 		}
-		left := stillRunning(seen)
-		if len(left) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			return left, nil
-		}
-		time.Sleep(50 * time.Millisecond)
+		return seen, nil
 	}
-	// The main process has exited or is exiting; let its reap land before Close reads it.
+	running, finishing, err = waitGroup(look, deadline)
+	if err != nil || len(running)+len(finishing) > 0 {
+		return running, finishing, err
+	}
+	// The main process has exited; let its reap land before Close reads it.
 	p.waitDone(max(time.Until(deadline), 2*time.Second))
-	return nil, nil
+	return nil, nil, nil
+}
+
+// mainExiting reports whether the main process has stopped but not finished its termination:
+// its exit code is set and its handle is not signalled.
+func (p *process) mainExiting() bool { return terminationNote(p.pid) != "" }
+
+// noInherit makes our ends of the browser's pipes non-inheritable. os.Pipe creates both ends
+// inheritable; os/exec passes a child only the handles in its explicit list
+// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), so ours are never handed out today, but a handle that
+// cannot be inherited stays ours whoever starts a process in this one, and however.
+func noInherit(fs ...*os.File) error {
+	for _, f := range fs {
+		if err := windows.SetHandleInformation(windows.Handle(f.Fd()), windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+			return fmt.Errorf("making a pipe handle non-inheritable: %w", err)
+		}
+	}
+	return nil
 }
 
 // openAndLookAt looks at a process the job lists that is not held open. A pid that cannot be

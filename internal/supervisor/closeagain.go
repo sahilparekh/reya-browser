@@ -6,7 +6,9 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 )
 
-// CloseAgain looks again at the browser of a supervisor whose Close could not confirm it gone:
+// CloseAgain looks again at the browser of a supervisor whose Close could not confirm it gone
+// (an incomplete close, or one that succeeded with its cleanup deferred because some of the
+// browser's processes were still finishing their termination):
 // the launcher's Close, called again, ends nothing new but checks once more (for up to its drain
 // budget, or until ctx ends) whether every process has gone since, and then cleans up. When the
 // browser is confirmed gone this time, the run record is removed (and an ephemeral profile the

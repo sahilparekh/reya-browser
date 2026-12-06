@@ -72,6 +72,11 @@ type Process struct {
 	Start uint64
 	// Zombie is true when the process has exited but has not been reaped by its parent yet.
 	Zombie bool
+	// Exiting is true, on Windows only, for a process whose exit code is set but whose
+	// termination has not finished (its handle is not signalled yet): it runs no code any more,
+	// but the kernel has not finished tearing it down, and until it has, the process may still
+	// hold files open. It is never set together with Zombie, and signalling it changes nothing.
+	Exiting bool
 }
 
 // errNotFound reports that a pid does not exist (any more).

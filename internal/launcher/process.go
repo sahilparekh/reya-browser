@@ -33,6 +33,10 @@ type process struct {
 
 	sys procSys // per-OS state (the Windows job object)
 
+	// testGroup, when set (tests), replaces the per-OS look at the browser's process group in
+	// drain: it says what each process of the group is doing, as the Windows job's would.
+	testGroup func() ([]groupProcess, error)
+
 	startTook time.Duration // how long starting the process took
 	setupTook time.Duration // how long afterStart took
 
@@ -75,6 +79,11 @@ func startProcess(path string, args, env []string) (_ *process, err error) {
 	}
 	stderrR, stderrW, err := pipe()
 	if err != nil {
+		return nil, err
+	}
+	// Our ends are never handed to a child process: not to this browser, and not
+	// to one started later or meanwhile (another session's browser).
+	if err := noInherit(toBrowser, fromBrowser, stderrR); err != nil {
 		return nil, err
 	}
 
@@ -212,6 +221,40 @@ func (p *process) waitDone(d time.Duration) bool {
 		return true
 	case <-t.C:
 		return false
+	}
+}
+
+// drain ends what is left of the browser's process group and waits, up to budget, for every
+// process of it to be gone (see drainGroup and waitGroup). running are the processes that may
+// still run; finishing those that have stopped and are only finishing their termination.
+func (p *process) drain(budget time.Duration) (running, finishing []int, err error) {
+	if p.testGroup != nil {
+		return waitGroup(p.testGroup, time.Now().Add(budget))
+	}
+	return p.drainGroup(budget)
+}
+
+// waitReap waits up to d for the main process to be reaped, but no longer than finishingGrace
+// once it is seen to have stopped and to be only finishing its termination (mainExiting): its
+// reap may then be long in coming, and drain looks at it with the rest of the group.
+func (p *process) waitReap(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	var stopped time.Time
+	for {
+		if p.waitDone(min(groupPoll, time.Until(deadline))) {
+			return true
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			return false
+		}
+		if p.mainExiting() {
+			if stopped.IsZero() {
+				stopped = now
+			} else if now.Sub(stopped) >= finishingGrace {
+				return false
+			}
+		}
 	}
 }
 

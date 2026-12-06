@@ -67,7 +67,11 @@ type KilledProcess struct {
 	PID     int     `json:"pid"`
 	EndedBy EndedBy `json:"ended_by,omitempty"` // empty while the process is still alive
 	Gone    bool    `json:"gone"`
-	Note    string  `json:"note,omitempty"` // e.g. pid reused, permission denied, protected pid
+	// Exiting says a process not gone has stopped but is still finishing its termination (on
+	// Windows: its exit code is set, its handle not yet signalled). It runs nothing any more, but
+	// may still hold files of the profile until the kernel has finished tearing it down.
+	Exiting bool   `json:"exiting,omitempty"`
+	Note    string `json:"note,omitempty"` // e.g. pid reused, permission denied, protected pid
 }
 
 // Report is the result of KillByUserDataDir.
@@ -76,6 +80,23 @@ type Report struct {
 	PIDs          []KilledProcess `json:"pids"`
 	ConfirmedGone bool            `json:"confirmed_gone"`
 	LocksCleared  []string        `json:"locks_cleared"`
+}
+
+// OnlyExiting reports whether the report is not confirmed gone only because some processes were
+// still finishing their termination: at least one process is not gone, and every one that is not
+// gone is Exiting.
+func (r Report) OnlyExiting() bool {
+	n := 0
+	for _, p := range r.PIDs {
+		if p.Gone {
+			continue
+		}
+		if !p.Exiting {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 // Summary renders the report as one human-readable line.
@@ -108,15 +129,22 @@ func (r Report) Summary() string {
 	if r.ConfirmedGone {
 		b.WriteString(" — confirmed gone")
 	} else {
-		var alive []string
+		var alive, exiting []string
 		for _, p := range r.PIDs {
-			if !p.Gone {
+			switch {
+			case p.Gone:
+			case p.Exiting:
+				exiting = append(exiting, fmt.Sprint(p.PID))
+			default:
 				alive = append(alive, fmt.Sprint(p.PID))
 			}
 		}
 		b.WriteString(" — NOT confirmed gone")
 		if len(alive) > 0 {
 			b.WriteString(", still alive: " + strings.Join(alive, ", "))
+		}
+		if len(exiting) > 0 {
+			b.WriteString(", still finishing their termination: " + strings.Join(exiting, ", "))
 		}
 	}
 	if len(r.LocksCleared) > 0 {
@@ -130,7 +158,9 @@ func (r Report) Summary() string {
 // passes in a row find nothing. Each pid is re-checked against the identity recorded when it was
 // found (start time and command line) right before every signal, so a reused pid is never
 // signalled. With opts.ClearLocks, Chrome's lock files are removed only when every process is
-// confirmed gone.
+// confirmed gone. A process that has stopped but is still finishing its termination
+// (Process.Exiting, Windows only) is neither signalled nor waited for: it is reported with
+// Exiting set and keeps the report from being confirmed gone (see Report.OnlyExiting).
 //
 // The error is non-nil only when the request is refused (bad or foreign dir), the process table
 // cannot be read, or ctx ends; check Report.ConfirmedGone for the outcome of the kill itself.
@@ -142,7 +172,10 @@ type target struct {
 	snap Process
 	sent EndedBy // last signal successfully sent
 	gone bool
-	note string
+	// exiting says the process was last seen stopped but still finishing its termination
+	// (Process.Exiting): it is not signalled again and not waited for, but it is not gone.
+	exiting bool
+	note    string
 }
 
 type killer struct {
@@ -154,6 +187,9 @@ type killer struct {
 	protected map[int]bool
 	inexact   bool // some match came from a joined command line only
 }
+
+// exitingNote marks a target that has stopped but is still finishing its termination.
+const exitingNote = "exit code set, termination not finished"
 
 // inexactNote marks targets known only from a joined command line.
 const inexactNote = "listing is not exact (command line only, no argv); matched but not signalled"
@@ -187,9 +223,15 @@ func killByUserDataDir(ctx context.Context, sys system, dir string, opts KillOpt
 	confirmed := err == nil
 	for _, t := range k.targets {
 		kp := KilledProcess{PID: t.snap.PID, Gone: t.gone, Note: t.note}
-		if t.gone {
+		switch {
+		case t.gone:
 			kp.EndedBy = cmp.Or(t.sent, EndedByBrowser)
-		} else {
+		case t.exiting:
+			kp.EndedBy = cmp.Or(t.sent, EndedByBrowser)
+			kp.Exiting = true
+			kp.Note = cmp.Or(kp.Note, exitingNote)
+			confirmed = false
+		default:
 			confirmed = false
 		}
 		rep.PIDs = append(rep.PIDs, kp)
@@ -335,7 +377,9 @@ func (k *killer) track(p Process) {
 	k.current[p.PID] = t
 }
 
-// refresh updates the gone flag of every target and returns the number still alive.
+// refresh updates the gone flag of every target and returns the number still alive. A process
+// still finishing its termination is not alive: nothing more can be done to it, so it is not
+// waited for here (it is reported, and the profile is not confirmed free).
 func (k *killer) refresh() int {
 	live := 0
 	for _, t := range k.targets {
@@ -351,7 +395,10 @@ func (k *killer) refresh() int {
 			if t.note == "" {
 				t.note = "pid now belongs to another process"
 			}
+		case err == nil && cur.Exiting:
+			t.exiting = true
 		default:
+			t.exiting = false
 			live++
 		}
 	}
@@ -360,7 +407,7 @@ func (k *killer) refresh() int {
 
 func (k *killer) signalLive(sig syscall.Signal, as EndedBy) {
 	for _, t := range k.targets {
-		if !t.gone {
+		if !t.gone && !t.exiting {
 			k.send(t, sig, as)
 		}
 	}
@@ -368,7 +415,7 @@ func (k *killer) signalLive(sig syscall.Signal, as EndedBy) {
 
 func (k *killer) signalUnsignalled(sig syscall.Signal, as EndedBy) {
 	for _, t := range k.targets {
-		if !t.gone && t.sent == "" {
+		if !t.gone && !t.exiting && t.sent == "" {
 			k.send(t, sig, as)
 		}
 	}
@@ -400,6 +447,9 @@ func (k *killer) send(t *target, sig syscall.Signal, as EndedBy) {
 		// one holding the pid is not ours to signal.
 		t.gone = true
 		t.note = "pid reused by another process; not signalled"
+		return
+	case cur.Exiting:
+		t.exiting = true // already terminating: a signal changes nothing
 		return
 	}
 	switch err := k.sys.signal(pid, t.snap.Start, sig); {

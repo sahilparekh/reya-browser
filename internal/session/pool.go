@@ -864,7 +864,7 @@ func (m *Manager) endWarm(e *warmEntry, kill bool) {
 	if rep.ConfirmedGone {
 		e.eph.remove(m.log)
 	} else {
-		m.keepLeftover(e.id, e.eph, warmRecheck(e.pre.Browser()))
+		m.keepLeftover(e.id, e.eph, nil, rep, warmRecheck(e.pre.Browser()))
 	}
 	m.releasePoolID(e.id)
 }
@@ -996,7 +996,7 @@ func (m *Manager) launchWarm(ctx context.Context, s *Session, w *warmEntry) (err
 		s.launchNotices = nil
 		s.mu.Unlock()
 		if !rep.ConfirmedGone {
-			m.keepLeftover(w.id, w.eph, warmRecheck(w.pre.Browser()))
+			m.keepLeftover(w.id, w.eph, nil, rep, warmRecheck(w.pre.Browser()))
 			m.log.Warn("a warm browser that could not be handed out could not be confirmed gone; its profile is kept",
 				"session", s.id, "err", err)
 			if !errors.Is(err, errClosedWhileStarting) && ctx.Err() == nil {

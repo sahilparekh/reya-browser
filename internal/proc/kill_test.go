@@ -188,6 +188,101 @@ func (s *reuseSys) signal(pid int, start uint64, sig syscall.Signal) error {
 	return s.osSys.signal(pid, start, sig)
 }
 
+// exitingSys reports one pid as stopped but still finishing its termination (as Windows does for
+// a process whose exit code is set and whose handle is not signalled yet), and records the
+// signals sent to it instead of delivering them.
+type exitingSys struct {
+	osSys
+	pid int
+
+	mu      sync.Mutex
+	signals []syscall.Signal
+}
+
+func (s *exitingSys) mark(p Process) Process {
+	if p.PID == s.pid {
+		p.Exiting = true
+	}
+	return p
+}
+
+func (s *exitingSys) list() ([]Process, error) {
+	ps, err := s.osSys.list()
+	for i := range ps {
+		ps[i] = s.mark(ps[i])
+	}
+	return ps, err
+}
+
+func (s *exitingSys) info(pid int) (Process, error) {
+	p, err := s.osSys.info(pid)
+	return s.mark(p), err
+}
+
+func (s *exitingSys) signal(pid int, start uint64, sig syscall.Signal) error {
+	if pid == s.pid {
+		s.mu.Lock()
+		s.signals = append(s.signals, sig)
+		s.mu.Unlock()
+		return nil
+	}
+	return s.osSys.signal(pid, start, sig)
+}
+
+// A process that has stopped but is still finishing its termination is not signalled and not
+// waited for: the sweep returns promptly, reports it as exiting (not gone, so the profile is not
+// confirmed free and no lock is cleared), and OnlyExiting says that is all that is left.
+func TestKillReportsAProcessStillFinishingItsTermination(t *testing.T) {
+	root := t.TempDir()
+	dir := profileDir(t, root, "exiting")
+	fc := fakechrome.Start(t, fakechrome.Options{UserDataDir: dir})
+
+	sys := &exitingSys{pid: fc.PID}
+	start := time.Now()
+	rep, err := killByUserDataDir(context.Background(), sys, dir, KillOptions{Roots: []string{root}, ClearLocks: true})
+	took := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys.mu.Lock()
+	sent := slices.Clone(sys.signals)
+	sys.mu.Unlock()
+	if len(sent) != 0 {
+		t.Errorf("a process finishing its termination was signalled: %v", sent)
+	}
+	got := findPID(t, rep, fc.PID)
+	if got.Gone || !got.Exiting || got.Note == "" {
+		t.Errorf("report entry = %+v, want not gone, exiting, with a note", got)
+	}
+	if rep.ConfirmedGone || !rep.OnlyExiting() || len(rep.LocksCleared) != 0 {
+		t.Errorf("report = %+v, want not confirmed gone, only exiting, no lock cleared", rep)
+	}
+	// The default grace periods are 3 s and 2 s; a process finishing its termination is waited
+	// for by neither.
+	if took > 3*time.Second {
+		t.Errorf("the sweep took %s", took)
+	}
+	t.Log(rep.Summary())
+}
+
+// OnlyExiting is true only when something is left and all of it is finishing its termination.
+func TestReportOnlyExiting(t *testing.T) {
+	cases := []struct {
+		pids []KilledProcess
+		want bool
+	}{
+		{nil, false},
+		{[]KilledProcess{{PID: 1, Gone: true}}, false},
+		{[]KilledProcess{{PID: 1, Gone: true}, {PID: 2, Exiting: true}}, true},
+		{[]KilledProcess{{PID: 2, Exiting: true}, {PID: 3}}, false},
+	}
+	for _, c := range cases {
+		if got := (Report{PIDs: c.pids}).OnlyExiting(); got != c.want {
+			t.Errorf("OnlyExiting(%+v) = %v, want %v", c.pids, got, c.want)
+		}
+	}
+}
+
 // TestKillSkipsReusedPID: when a pid's identity changes between listing and
 // signalling (pid reuse), that pid is not signalled.
 func TestKillSkipsReusedPID(t *testing.T) {

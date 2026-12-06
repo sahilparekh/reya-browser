@@ -22,7 +22,13 @@ func (p *process) afterStart() error { return nil }
 
 func (p *process) afterReap() {}
 
-func (p *process) drainGroup(time.Duration) ([]int, error) { return nil, nil }
+func (p *process) drainGroup(time.Duration) (running, finishing []int, err error) {
+	return nil, nil, nil
+}
+
+func (p *process) mainExiting() bool { return false }
+
+func noInherit(...*os.File) error { return nil }
 
 func (p *process) releaseGroup() {}
 

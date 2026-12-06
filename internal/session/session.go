@@ -77,7 +77,7 @@ type Session struct {
 	done     chan struct{}
 	doneOnce sync.Once
 	// freed is closed (once) when the browser, the profile and the throwaway directory have been
-	// let go.
+	// let go (what a close could not free at once is then a leftover's: see leftovers.go).
 	freed     chan struct{}
 	freedOnce sync.Once
 	// cancelLaunch cancels the launch of a session that is still starting.

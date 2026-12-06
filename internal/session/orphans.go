@@ -180,7 +180,10 @@ func (m *Manager) KillProfile(ctx context.Context, c Caller, name string) (profi
 			}
 			s.mu.Unlock()
 		}
-		if by := m.o.Profiles.InUseBy(pname); by != "" && !m.isOurSession(by) {
+		// A profile held only because its last browser is still finishing its termination is
+		// ours: look at it once more, and force-close it if still held.
+		_ = m.settleProfile(ctx, pname, nil)
+		if by := m.o.Profiles.InUseBy(pname); by != "" && !m.isOurSession(by) && m.profileLeftover(pname) == nil {
 			return profile.ForceCloseResult{}, notices, action.New(profile.CodeInUse,
 				fmt.Sprintf("profile %q is in use by another Reya Browser process (%s)", pname, by),
 				"Close the session in that process, or ask the user to force-close the profile.")
@@ -204,6 +207,9 @@ func (m *Manager) KillProfile(ctx context.Context, c Caller, name string) (profi
 		}
 	}
 	res, err := m.o.Profiles.ForceClose(ctx, pname, profile.ForceCloseOptions{Closed: closed})
+	if res.ConfirmedGone {
+		_ = m.settleProfile(ctx, pname, nil)
+	}
 	return res, notices, err
 }
 

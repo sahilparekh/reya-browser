@@ -47,7 +47,12 @@ const (
 	DefaultEvictAfter   = 2 * time.Minute
 	DefaultLeaseTTL     = 10 * time.Minute
 	DefaultReapInterval = time.Minute
-	DefaultCloseTimeout = 5 * time.Second
+	// DefaultCloseTimeout leaves room for both polite steps of the browser's close: its grace
+	// period after Browser.close, and the one more it gets when it has closed its end of the
+	// connection and is writing out its profile (launcher.Browser.Close). With no more than one
+	// grace period, such a browser would be killed in the middle of those writes, and on Windows a
+	// process killed while a write is in flight is slow to finish its termination.
+	DefaultCloseTimeout = 2 * launcher.DefaultCloseGrace
 	// DefaultCmdWait bounds how long Close waits for a running command before closing anyway.
 	DefaultCmdWait = 10 * time.Second
 )
@@ -175,6 +180,9 @@ type Manager struct {
 	leftoverRun sync.Mutex
 	// closeSup closes a session's supervisor (tests); nil means Supervisor.Close.
 	closeSup func(sup *supervisor.Supervisor, ctx context.Context, force bool) (launcher.CloseReport, error)
+	// recheckHook rewrites what a look again at a session's browser found (tests); nil changes
+	// nothing.
+	recheckHook func(rep launcher.CloseReport, err error) (launcher.CloseReport, error)
 
 	bg         sync.WaitGroup
 	stopReaper chan struct{}
@@ -966,7 +974,7 @@ func (m *Manager) bindProfile(ctx context.Context, s *Session, cfg Config) (*pro
 			return nil, err
 		}
 	}
-	b, err := m.o.Profiles.Acquire(s.profile, s.id)
+	b, err := m.acquireProfile(ctx, s)
 	if action.CodeOf(err) != profile.CodeInUse {
 		return b, err
 	}
@@ -994,6 +1002,20 @@ func (m *Manager) bindProfile(ctx context.Context, s *Session, cfg Config) (*pro
 		case <-wctx.Done():
 			return nil, err
 		}
+	}
+	return m.acquireProfile(ctx, s)
+}
+
+// acquireProfile binds s's named profile. A profile still held after the close of its last
+// session, because that browser's processes were still finishing their termination (leftovers.go),
+// is looked at once, at once: it is taken when they have finished since.
+func (m *Manager) acquireProfile(ctx context.Context, s *Session) (*profile.Binding, error) {
+	b, err := m.o.Profiles.Acquire(s.profile, s.id)
+	if action.CodeOf(err) != profile.CodeInUse || m.profileLeftover(s.profile) == nil {
+		return b, err
+	}
+	if err := m.settleProfile(ctx, s.profile, err); err != nil {
+		return nil, err
 	}
 	return m.o.Profiles.Acquire(s.profile, s.id)
 }
@@ -1305,12 +1327,14 @@ func (m *Manager) release(ctx context.Context, s *Session, force bool) {
 	s.binding, s.ephemeral = nil, nil
 	s.mu.Unlock()
 	gone := true
+	var rep launcher.CloseReport
 	if sup != nil {
 		closeSup := m.closeSup
 		if closeSup == nil {
 			closeSup = (*supervisor.Supervisor).Close
 		}
-		rep, err := closeSup(sup, ctx, force)
+		var err error
+		rep, err = closeSup(sup, ctx, force)
 		gone = rep.ConfirmedGone
 		s.mu.Lock()
 		s.closeRep = &rep
@@ -1320,25 +1344,39 @@ func (m *Manager) release(ctx context.Context, s *Session, force bool) {
 		}
 	}
 	s.runCleanup()
+	var held *profile.Binding
 	if b != nil {
 		if err := b.Touch(); err != nil {
 			m.log.Warn("could not update the profile's metadata", "profile", b.Name(), "err", err)
 		}
-		// The profile lock is released even if a browser process could not be confirmed gone:
-		// the browser's own lock file still guards the directory at the next launch.
-		b.Release()
-	}
-	if eph != nil {
-		if gone {
-			eph.remove(m.log)
+		if gone || !rep.CleanupDeferred {
+			// The profile lock is released even if a browser process could not be confirmed
+			// gone (some process may still run): the browser's own lock file still guards the
+			// directory at the next launch.
+			b.Release()
 		} else {
-			// Kept, and looked at again later: the process still finishing its termination
-			// usually has finished by then.
-			m.keepLeftover(s.id, eph, func(ctx context.Context) (launcher.CloseReport, error) {
-				rep, _, err := sup.CloseAgain(ctx)
-				return rep, err
-			})
+			// The browser has stopped, but some of its processes are still finishing their
+			// termination and may hold its files (on Windows, the lock file among them): the
+			// profile stays in use until they are gone (leftovers.go), so that no new browser
+			// starts on those files.
+			held = b
 		}
+	}
+	if eph != nil && gone {
+		eph.remove(m.log)
+		eph = nil
+	}
+	if eph != nil || held != nil {
+		// Kept, and looked at again later: a process still finishing its termination usually
+		// has finished by then.
+		hook := m.recheckHook
+		m.keepLeftover(s.id, eph, held, rep, func(ctx context.Context) (launcher.CloseReport, error) {
+			rep, _, err := sup.CloseAgain(ctx)
+			if hook != nil {
+				return hook(rep, err)
+			}
+			return rep, err
+		})
 	}
 	s.markFreed()
 }
