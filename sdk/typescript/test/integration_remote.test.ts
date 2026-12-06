@@ -91,7 +91,7 @@ describe("remote use against the real service", { skip }, () => {
     env = { ...process.env, REYA_BROWSER_HOME: home };
     for (const k of CLEARED) if (k !== "REYA_BROWSER_HOME") delete env[k];
     keyFile = join(home, "sdk.key");
-    cli("key", "create", "sdk-it-ts", "--tools", "session,snapshot", "--out", keyFile);
+    cli("key", "create", "sdk-it-ts", "--tools", "events,session,snapshot", "--out", keyFile);
     daemon = spawn(bin, ["daemon", "--log-file", join(home, "daemon.log")], { env, stdio: "ignore" });
     const state = join(home, "run", "daemon.json");
     const deadline = Date.now() + 30_000;
@@ -131,7 +131,7 @@ describe("remote use against the real service", { skip }, () => {
       const info = await rb.whoami();
       console.log(`whoami: credential=${info.credential} tls=${info.tls} remote=${info.remote} key=${info.key?.id} (${info.key?.name}) tools=${info.key?.restrict.tools}`);
       assert.deepEqual([info.credential, info.tls, rb.credential], ["key", true, "key"]);
-      assert.deepEqual([info.key?.name, info.key?.restrict.tools], ["sdk-it-ts", ["session", "snapshot"]]);
+      assert.deepEqual([info.key?.name, info.key?.restrict.tools], ["sdk-it-ts", ["events", "session", "snapshot"]]);
       const listed = await rb.session({ action: "list" });
       console.log(`session list: ok=${listed.ok}`);
       assert.equal(listed.ok, true);

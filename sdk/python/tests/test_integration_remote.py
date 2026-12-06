@@ -57,7 +57,7 @@ class RemoteIntegrationTest(unittest.TestCase):
         cls.env = {k: v for k, v in os.environ.items() if k not in CLEARED}
         cls.env["REYA_BROWSER_HOME"] = cls.home
         cls.key_file = os.path.join(cls.home, "sdk.key")
-        cls.run_cli("key", "create", "sdk-it", "--tools", "session,snapshot", "--out", cls.key_file)
+        cls.run_cli("key", "create", "sdk-it", "--tools", "events,session,snapshot", "--out", cls.key_file)
         cls.proc = subprocess.Popen([cls.bin, "daemon", "--log-file", os.path.join(cls.home, "daemon.log")],
                                     env=cls.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         state = os.path.join(cls.home, "run", "daemon.json")
@@ -112,7 +112,7 @@ class RemoteIntegrationTest(unittest.TestCase):
                 info.key and info.key.restrict.tools))
             self.assertEqual((info.credential, info.tls), ("key", True))
             assert info.key is not None
-            self.assertEqual((info.key.name, info.key.restrict.tools), ("sdk-it", ["session", "snapshot"]))
+            self.assertEqual((info.key.name, info.key.restrict.tools), ("sdk-it", ["events", "session", "snapshot"]))
             listed = rb.session(action="list")
             print("session list: ok=%s" % listed.ok)
             self.assertTrue(listed.ok)
