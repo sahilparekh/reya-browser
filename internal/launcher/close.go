@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -174,6 +175,39 @@ func closeDetail(reaped bool, mainState string, rep CloseReport, leftover []int,
 		return ""
 	}
 	return ": " + strings.Join(parts, "; ")
+}
+
+// groupProcess is what one look at a process of the browser's group found (on Windows, a
+// process its job lists or one held open from an earlier listing).
+type groupProcess struct {
+	PID int
+	// Opened says the process could be looked at. NotFound says no process has the pid any
+	// more. A process neither opened nor known to be gone (access denied, say) is not confirmed.
+	Opened, NotFound bool
+	// InJob is false when the process opened is not the browser's (the pid now names another).
+	InJob bool
+	// Signalled and Exited say the process has terminated: its handle is signalled, or its exit
+	// code is set. A terminated process has freed its resources and closed its handles, but its
+	// object, and its place in the job's list, lives on while anything (this process included)
+	// holds a handle to it: it runs nothing and holds no file, so it counts as gone.
+	Signalled, Exited bool
+}
+
+// stillRunning returns the pids of the processes that are not confirmed gone: each one opened,
+// still the browser's and not terminated, or one that could not be looked at at all.
+func stillRunning(ps []groupProcess) []int {
+	var out []int
+	for _, p := range ps {
+		switch {
+		case p.NotFound:
+		case p.Opened && (p.Signalled || p.Exited || !p.InJob):
+		default:
+			if !slices.Contains(out, p.PID) {
+				out = append(out, p.PID)
+			}
+		}
+	}
+	return out
 }
 
 // describePID names a process for an error message: its pid, image name and, for a Chrome

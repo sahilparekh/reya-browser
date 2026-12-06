@@ -240,10 +240,15 @@ func (p *process) endJobLocked() error {
 const groupDrainTimeout = 15 * time.Second
 
 // drainGroup ends every process left in the browser's job and waits, up to groupDrainTimeout,
-// until each has exited (its process handle is signalled, the one sure sign) and the main
-// process is reaped. It returns the pids not seen to exit: none means every process the browser
-// started is gone, because the browser started suspended inside the job and the job allows no
-// breakaway.
+// until each has terminated (its handle is signalled or its exit code is set) and the main
+// process is reaped. It returns the pids not seen to terminate: none means every process the
+// browser started is gone, because the browser started suspended inside the job and the job
+// allows no breakaway.
+//
+// The job's list alone does not say a process still runs: a process stays associated with its
+// job until it has terminated and every reference to it is released, and the handles held in
+// members (or anyone else's) are such references. So each listed process is looked at, and one
+// that has terminated counts as gone.
 func (p *process) drainGroup() ([]int, error) {
 	deadline := time.Now().Add(groupDrainTimeout)
 	p.mu.Lock()
@@ -260,37 +265,73 @@ func (p *process) drainGroup() ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ending the browser's job: %w", err)
 	}
-	var left []int
 	for _, m := range members {
 		ms := max(time.Until(deadline).Milliseconds(), 0)
-		if ev, _ := windows.WaitForSingleObject(m.h, uint32(ms)); ev != windows.WAIT_OBJECT_0 {
-			left = append(left, m.pid)
-		}
+		_, _ = windows.WaitForSingleObject(m.h, uint32(ms))
 	}
-	// Whatever joined the job after it was listed was ended with it; the list says when none
-	// is left to be told.
+	// Whatever joined the job after it was listed was ended with it: every process the job
+	// still lists, and every one held open, must be confirmed gone.
 	for {
+		seen := make([]groupProcess, 0, len(members))
+		for _, m := range members {
+			seen = append(seen, lookAt(job, m.h, m.pid))
+		}
 		pids, err := jobPIDs(job)
 		if err != nil {
-			return left, fmt.Errorf("listing the browser's job: %w", err)
+			return stillRunning(seen), fmt.Errorf("listing the browser's job: %w", err)
 		}
-		if len(pids) == 0 {
+		for _, pid := range pids {
+			if !slices.ContainsFunc(members, func(m jobMember) bool { return m.pid == pid }) {
+				seen = append(seen, openAndLookAt(job, pid))
+			}
+		}
+		left := stillRunning(seen)
+		if len(left) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			for _, pid := range pids {
-				if !slices.Contains(left, pid) {
-					left = append(left, pid)
-				}
-			}
 			return left, nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	// The main process has exited or is exiting; let its reap land before Close reads it.
 	p.waitDone(max(time.Until(deadline), 2*time.Second))
-	return left, nil
+	return nil, nil
 }
+
+// openAndLookAt looks at a process the job lists that is not held open. A pid that cannot be
+// opened because no process has it is gone; one that cannot be opened for another reason is not
+// confirmed.
+func openAndLookAt(job windows.Handle, pid int) groupProcess {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return groupProcess{PID: pid, NotFound: errors.Is(err, windows.ERROR_INVALID_PARAMETER)}
+	}
+	defer windows.CloseHandle(h)
+	return lookAt(job, h, pid)
+}
+
+// lookAt reads, through h (opened with SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION),
+// whether the process has terminated and whether it is still in job. When IsProcessInJob fails
+// the process is taken to be in the job.
+func lookAt(job, h windows.Handle, pid int) groupProcess {
+	g := groupProcess{PID: pid, Opened: true, InJob: true}
+	var in int32
+	if r, _, _ := procIsProcessInJob.Call(uintptr(h), uintptr(job), uintptr(unsafe.Pointer(&in))); r != 0 {
+		g.InJob = in != 0
+	}
+	if ev, _ := windows.WaitForSingleObject(h, 0); ev == windows.WAIT_OBJECT_0 {
+		g.Signalled = true
+	}
+	var code uint32
+	if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive {
+		g.Exited = true
+	}
+	return g
+}
+
+// stillActive is the exit code GetExitCodeProcess reports for a process that has not terminated.
+const stillActive = 259
 
 // releaseGroup closes the job handle and the handles of its processes. Any process still in the
 // job is ended by the OS (KILL_ON_JOB_CLOSE).
@@ -393,7 +434,7 @@ func processState(pid int, modules bool) string {
 		switch err := windows.GetExitCodeProcess(h, &code); {
 		case err != nil:
 			parts = append(parts, "exit code unknown: "+err.Error())
-		case code == 259:
+		case code == stillActive:
 			parts = append(parts, "the process has not exited")
 		default:
 			parts = append(parts, fmt.Sprintf("the process has exit code %d", code))

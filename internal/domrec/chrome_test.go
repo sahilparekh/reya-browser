@@ -136,17 +136,32 @@ func countType(evs []map[string]any, typ float64) int {
 	return n
 }
 
+// snapshotsWith returns the full snapshots that hold text: those of one page, not of the blank
+// documents of the other tabs (or of the tab before it navigated), which are recorded too.
+func snapshotsWith(evs []map[string]any, text string) []map[string]any {
+	var out []map[string]any
+	for _, ev := range evs {
+		if ev["type"] == float64(2) {
+			if b, _ := json.Marshal(ev); strings.Contains(string(b), text) {
+				out = append(out, ev)
+			}
+		}
+	}
+	return out
+}
+
 func TestChromeRecordsThroughTheWorldAndSurvivesNavigation(t *testing.T) {
 	e := start(t)
 	s := e.open(t, "https://app.test/record/form.html")
-	evs := e.waitFor(t, "a full snapshot", func(evs []map[string]any) bool { return countType(evs, 2) >= 1 })
-	raw, _ := json.Marshal(evs)
-	if !strings.Contains(string(raw), "Account settings") {
-		t.Errorf("the snapshot lacks the page's text")
-	}
-	if !strings.Contains(string(raw), "Inside the same-origin frame") {
-		t.Errorf("the same-origin frame is not in the recording")
-	}
+	// Every page of the browser is recorded, the blank documents that come before the page
+	// included, and batches leave on a timer: the first full snapshot to arrive need not be the
+	// page's. Wait for the page's own snapshot, and for its same-origin frame, which rrweb adds when
+	// the frame has loaded (in that snapshot, or in an event of its own after it).
+	e.waitFor(t, "the page's full snapshot", func(evs []map[string]any) bool { return len(snapshotsWith(evs, "Account settings")) >= 1 })
+	e.waitFor(t, "the same-origin frame in the recording", func(evs []map[string]any) bool {
+		b, _ := json.Marshal(evs)
+		return strings.Contains(string(b), "Inside the same-origin frame")
+	})
 	e.nav(t, s, "https://app.test/record/probe.html")
 	e.waitFor(t, "a snapshot of the second document", func(evs []map[string]any) bool {
 		b, _ := json.Marshal(evs)
@@ -316,7 +331,7 @@ func TestChromeReplayRebuildsThePage(t *testing.T) {
 func TestChromeMarkLeavesAFieldOut(t *testing.T) {
 	e := start(t)
 	s := e.open(t, "https://app.test/record/form.html")
-	e.waitFor(t, "a full snapshot", func(evs []map[string]any) bool { return countType(evs, 2) >= 1 })
+	e.waitFor(t, "the page's full snapshot", func(evs []map[string]any) bool { return len(snapshotsWith(evs, "Account settings")) >= 1 })
 	obj, err := e.reg.Call(ctx(t), s, "", `function () { return document.getElementById('token') }`, nil, worlds.CallOptions{})
 	if err != nil || obj == nil || obj.ObjectID == "" {
 		t.Fatalf("handle: %v %+v", err, obj)
@@ -327,14 +342,9 @@ func TestChromeMarkLeavesAFieldOut(t *testing.T) {
 	if err := e.rec.Snapshot(ctx(t), s); err != nil {
 		t.Fatal(err)
 	}
-	evs := e.waitFor(t, "a second snapshot", func(evs []map[string]any) bool { return countType(evs, 2) >= 2 })
-	var last map[string]any
-	for _, ev := range evs {
-		if ev["type"] == float64(2) {
-			last = ev
-		}
-	}
-	b, _ := json.Marshal(last)
+	evs := e.waitFor(t, "a second snapshot of the page", func(evs []map[string]any) bool { return len(snapshotsWith(evs, "Account settings")) >= 2 })
+	snaps := snapshotsWith(evs, "Account settings")
+	b, _ := json.Marshal(snaps[len(snaps)-1])
 	if strings.Contains(string(b), `"id":"token"`) || !strings.Contains(string(b), `"id":"email"`) {
 		t.Errorf("the marked field is still in the snapshot")
 	}
