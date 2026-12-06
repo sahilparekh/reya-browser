@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -92,13 +93,93 @@ func (p *process) afterStart() error {
 	return nil
 }
 
-// afterReap closes the job once the main process is gone, which ends any helper still in it.
-// The caller holds p.mu.
+// afterReap ends any helper still in the job once the main process is gone. The handle stays
+// open so Close can confirm the job empty (drainGroup); releaseGroup closes it. The caller holds
+// p.mu.
 func (p *process) afterReap() {
+	if p.sys.job != 0 {
+		_ = windows.TerminateJobObject(p.sys.job, 1)
+	}
+}
+
+// groupDrainTimeout bounds how long drainGroup waits for the job to empty. Ending a job is
+// asynchronous: a process whose thread is inside a driver call (the GPU process, typically)
+// finishes exiting, and lets go of its files, only when that call returns.
+const groupDrainTimeout = 10 * time.Second
+
+// drainGroup ends every process left in the browser's job and waits, up to groupDrainTimeout,
+// until the job holds none. It returns the pids still in the job: none means every process the
+// browser started is gone, because the browser started suspended inside the job and the job
+// allows no breakaway.
+func (p *process) drainGroup() ([]int, error) {
+	deadline := time.Now().Add(groupDrainTimeout)
+	terminated := false
+	for {
+		p.mu.Lock()
+		job := p.sys.job
+		var pids []int
+		var err error
+		if job != 0 {
+			pids, err = jobPIDs(job)
+			if err == nil && len(pids) > 0 && !terminated {
+				_ = windows.TerminateJobObject(job, 1)
+				terminated = true
+			}
+		}
+		p.mu.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("listing the browser's job: %w", err)
+		}
+		if len(pids) == 0 {
+			// The main process has left the job, so it has exited; let its reap land
+			// before Close reads it.
+			p.waitDone(2 * time.Second)
+			return nil, nil
+		}
+		if time.Now().After(deadline) {
+			return pids, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// releaseGroup closes the job handle. Any process still in the job is ended by the OS
+// (KILL_ON_JOB_CLOSE).
+func (p *process) releaseGroup() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.sys.job != 0 {
 		_ = windows.CloseHandle(p.sys.job)
 		p.sys.job = 0
 	}
+}
+
+// jobPIDs lists the processes in job (JobObjectBasicProcessIdList).
+func jobPIDs(job windows.Handle) ([]int, error) {
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST: two ULONGs (assigned, listed), then the ULONG_PTR pids
+	// from byte 8 on every architecture. A []uintptr keeps the buffer pointer-aligned.
+	const head = 8 / int(unsafe.Sizeof(uintptr(0)))
+	n := 64
+	for range 4 {
+		buf := make([]uintptr, head+n)
+		err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList,
+			uintptr(unsafe.Pointer(&buf[0])), uint32(len(buf))*uint32(unsafe.Sizeof(uintptr(0))), nil)
+		hdr := (*[2]uint32)(unsafe.Pointer(&buf[0]))
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			n = int(hdr[0]) + 16
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		listed := min(int(hdr[1]), n)
+		pids := make([]int, 0, listed)
+		for _, id := range buf[head : head+listed] {
+			pids = append(pids, int(id))
+		}
+		return pids, nil
+	}
+	return nil, errors.New("the job's process list kept growing")
 }
 
 // killGroup ends every process of the job; without a job, the main process alone. Windows has

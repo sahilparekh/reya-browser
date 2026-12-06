@@ -22,6 +22,12 @@ func (p *process) afterStart() error { return nil }
 
 func (p *process) afterReap() {}
 
+// drainGroup has nothing to confirm on Unix: the process group was signalled while the main
+// process was unreaped, and the user-data-dir sweep finds what is left.
+func (p *process) drainGroup() ([]int, error) { return nil, nil }
+
+func (p *process) releaseGroup() {}
+
 // killGroup sends sig to the browser's process group.
 func (p *process) killGroup(sig syscall.Signal) error { return killGroup(p.pid, sig) }
 

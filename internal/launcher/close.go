@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,7 +54,8 @@ type CloseReport struct {
 	// SweepSkipped explains why the sweep did not run.
 	SweepSkipped string `json:"sweep_skipped,omitempty"`
 	// ConfirmedGone is true when the main process was reaped and the sweep
-	// confirmed nothing of the profile is left. It is false whenever the
+	// confirmed nothing of the profile is left (on Windows, also when the
+	// browser's job object holds no process). It is false whenever the
 	// sweep did not run (see SweepSkipped).
 	ConfirmedGone bool `json:"confirmed_gone"`
 	// RemovedUserDataDir is true when the profile directory was removed.
@@ -86,6 +90,11 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 		rep.EndedBy = b.stop(ctx, o)
 	}
 	_ = b.conn.Close()
+	// On Windows, every process the browser started is in its job: end what is left and wait
+	// for the job to empty (a no-op elsewhere). This runs before the main process's state is
+	// read, since ending the job may be what lets it exit.
+	leftover, groupErr := b.p.drainGroup()
+	defer b.p.releaseGroup()
 	exit, reaped := b.p.exitInfo()
 	if reaped {
 		rep.Exit = exit
@@ -99,7 +108,7 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	sweepOK := b.sweep(sctx, &rep)
-	rep.ConfirmedGone = reaped && sweepOK
+	rep.ConfirmedGone = reaped && sweepOK && len(leftover) == 0 && groupErr == nil
 	if rep.ConfirmedGone && b.removeUDD && !o.KeepUserDataDir {
 		if err := b.removeProfile(); err != nil {
 			b.log.Warn("could not remove the ephemeral profile", "dir", b.udd, "err", err)
@@ -110,14 +119,80 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 
 	var err error
 	if !rep.ConfirmedGone {
-		err = action.New(CodeCloseIncomplete,
-			fmt.Sprintf("the browser (pid %d) could not be confirmed gone", b.p.pid),
+		msg := fmt.Sprintf("the browser (pid %d) could not be confirmed gone", b.p.pid)
+		if runtime.GOOS == "windows" {
+			msg += closeDetail(reaped, rep, leftover, groupErr)
+		}
+		err = action.New(CodeCloseIncomplete, msg,
 			"Some browser processes may still run. Close the session again with force, or end the processes that use "+b.udd+".")
 	}
 	b.log.Info("browser closed", "pid", b.p.pid, "ended_by", rep.EndedBy, "exit", rep.Exit.String(),
 		"confirmed_gone", rep.ConfirmedGone, "removed_profile", rep.RemovedUserDataDir)
 	b.closeReport, b.closeErr = &rep, err
 	return rep, err
+}
+
+// closeDetail says why a close was not confirmed: whether the main process was reaped, which
+// processes were still in the browser's job (pid, image name and Chrome process type), and what
+// the user-data-dir sweep found.
+func closeDetail(reaped bool, rep CloseReport, leftover []int, groupErr error) string {
+	var parts []string
+	if !reaped {
+		parts = append(parts, "the main process was not reaped")
+	}
+	if groupErr != nil {
+		parts = append(parts, groupErr.Error())
+	}
+	if len(leftover) > 0 {
+		var ds []string
+		for _, pid := range leftover {
+			ds = append(ds, describePID(pid))
+		}
+		parts = append(parts, "still in its job: "+strings.Join(ds, ", "))
+	}
+	switch {
+	case rep.SweepSkipped != "":
+		parts = append(parts, "sweep: "+rep.SweepSkipped)
+	case rep.Sweep != nil && !rep.Sweep.ConfirmedGone:
+		var ds []string
+		for _, kp := range rep.Sweep.PIDs {
+			if !kp.Gone {
+				d := describePID(kp.PID)
+				if kp.Note != "" {
+					d += " (" + kp.Note + ")"
+				}
+				ds = append(ds, d)
+			}
+		}
+		parts = append(parts, "sweep found still alive: "+strings.Join(ds, ", "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(parts, "; ")
+}
+
+// describePID names a process for an error message: its pid, image name and, for a Chrome
+// helper, its --type.
+func describePID(pid int) string {
+	d := strconv.Itoa(pid)
+	p, err := proc.Info(pid)
+	switch {
+	case err != nil:
+		return d + " (" + err.Error() + ")"
+	case p.Zombie:
+		return d + " (exited, not yet released)"
+	case p.Exe == "":
+		return d + " (image unknown)"
+	}
+	d += " " + filepath.Base(p.Exe)
+	for _, a := range p.Args {
+		if t, ok := strings.CutPrefix(a, "--type="); ok {
+			d += " --type=" + t
+			break
+		}
+	}
+	return d
 }
 
 // stop ends the main process and says how it ended.

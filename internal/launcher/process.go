@@ -129,6 +129,7 @@ func (p *process) run(started chan<- error) {
 		p.exited = true
 		p.afterReap()
 		p.mu.Unlock()
+		p.releaseGroup()
 		started <- err
 		return
 	}

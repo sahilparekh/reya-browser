@@ -21,6 +21,10 @@ func (p *process) afterStart() error { return nil }
 
 func (p *process) afterReap() {}
 
+func (p *process) drainGroup() ([]int, error) { return nil, nil }
+
+func (p *process) releaseGroup() {}
+
 func (p *process) killGroup(syscall.Signal) error { return errors.ErrUnsupported }
 
 func exitSignal(*os.ProcessState) (string, bool) { return "", false }

@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -472,9 +473,17 @@ func TestCaptureHiddenTab(t *testing.T) {
 	if !errors.Is(err, ErrTabHidden) || action.CodeOf(err) != action.CodeTabHidden {
 		t.Fatalf("HiddenRefuse: err = %v", err)
 	}
-	// A headless browser still renders a hidden tab.
+	// A headless browser still renders a hidden tab on Linux and macOS. On Windows, headless
+	// Chrome backs each window with a real but hidden native window, and whether a background
+	// tab there gets frames is not reliable; the flags that would force it are page-visible
+	// (see the never-add list in package browser), so the browser is left as it is and
+	// HiddenTry must then fail closed with TAB_HIDDEN, not hang or return a blank image.
 	sens := Sensitive{Fields: []Field{{Session: first, Node: e.nodeOf(t, first, "#flag")}}}
 	img, err := Capture(tctx(t), first, Options{Format: PNG, Worlds: e.w, Sensitive: sens})
+	if err != nil && runtime.GOOS == "windows" && errors.Is(err, ErrTabHidden) && action.CodeOf(err) == action.CodeTabHidden {
+		t.Logf("HiddenTry on headless Chrome on Windows: %v (accepted there)", err)
+		return
+	}
 	if err != nil {
 		t.Fatalf("HiddenTry on a headless browser: %v", err)
 	}
