@@ -121,7 +121,7 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 	if !rep.ConfirmedGone {
 		msg := fmt.Sprintf("the browser (pid %d) could not be confirmed gone", b.p.pid)
 		if runtime.GOOS == "windows" {
-			msg += closeDetail(reaped, rep, leftover, groupErr)
+			msg += closeDetail(reaped, b.p.reapDiagnosis(), rep, leftover, groupErr)
 		}
 		err = action.New(CodeCloseIncomplete, msg,
 			"Some browser processes may still run. Close the session again with force, or end the processes that use "+b.udd+".")
@@ -132,13 +132,17 @@ func (b *Browser) Close(ctx context.Context, o CloseOptions) (CloseReport, error
 	return rep, err
 }
 
-// closeDetail says why a close was not confirmed: whether the main process was reaped, which
-// processes were still in the browser's job (pid, image name and Chrome process type), and what
-// the user-data-dir sweep found.
-func closeDetail(reaped bool, rep CloseReport, leftover []int, groupErr error) string {
+// closeDetail says why a close was not confirmed: whether the main process was reaped (and, if
+// not, the state it is in), which of the browser's processes were not seen to exit (pid, image
+// name and Chrome process type), and what the user-data-dir sweep found.
+func closeDetail(reaped bool, mainState string, rep CloseReport, leftover []int, groupErr error) string {
 	var parts []string
 	if !reaped {
-		parts = append(parts, "the main process was not reaped")
+		d := "the main process was not reaped"
+		if mainState != "" {
+			d += " (" + mainState + ")"
+		}
+		parts = append(parts, d)
 	}
 	if groupErr != nil {
 		parts = append(parts, groupErr.Error())
@@ -148,7 +152,7 @@ func closeDetail(reaped bool, rep CloseReport, leftover []int, groupErr error) s
 		for _, pid := range leftover {
 			ds = append(ds, describePID(pid))
 		}
-		parts = append(parts, "still in its job: "+strings.Join(ds, ", "))
+		parts = append(parts, "not seen to exit: "+strings.Join(ds, ", "))
 	}
 	switch {
 	case rep.SweepSkipped != "":

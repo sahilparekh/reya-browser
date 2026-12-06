@@ -90,6 +90,18 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go test -count=1 -timeout 45m -p 2 ./...
+      - name: machine state after a failed test run
+        # For reading a failure that looks like a stalled machine (a browser that never ran, or
+        # one that would not exit): antivirus state, memory, disks, and the processes left over.
+        if: failure()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, OnAccessProtectionEnabled, BehaviorMonitorEnabled | Format-List
+          Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | Format-List
+          Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, Size, FreeSpace | Format-Table
+          Get-Process | Group-Object ProcessName | Sort-Object Count -Descending | Select-Object -First 25 Count, Name | Format-Table
+          Get-Process | Where-Object { $_.ProcessName -match 'chrome|\.test|reya|conhost' } | Select-Object Id, ProcessName, StartTime, CPU, WorkingSet64 | Format-Table
       - name: install.ps1 parses
         shell: pwsh
         run: |

@@ -414,9 +414,9 @@ func (f *Forwarder) handle(cc *clientConn) {
 		if err != nil {
 			switch {
 			case errors.Is(err, errHeaderTooLarge):
-				f.reply(cc, simpleResponse(431, "Request Header Fields Too Large", "request header too large\n"))
+				f.refuse(cc, simpleResponse(431, "Request Header Fields Too Large", "request header too large\n"))
 			case errors.Is(err, errBadMessage):
-				f.reply(cc, simpleResponse(400, "Bad Request", "malformed request\n"))
+				f.refuse(cc, simpleResponse(400, "Bad Request", "malformed request\n"))
 			}
 			return
 		}
@@ -443,6 +443,28 @@ func (f *Forwarder) reply(cc *clientConn, b []byte) {
 	_ = cc.c.SetWriteDeadline(time.Now().Add(f.opts.HandshakeTimeout))
 	_, _ = cc.c.Write(b)
 	_ = cc.c.SetWriteDeadline(time.Time{})
+}
+
+// refuseDrainBytes and refuseDrainTime bound how much of a refused request is read and thrown
+// away after the answer (refuse).
+const (
+	refuseDrainBytes = 1 << 20
+	refuseDrainTime  = time.Second
+)
+
+// refuse answers a request whose head was not read to its end, and makes sure the answer
+// arrives. Closing a connection that still has unread bytes from the client resets it, and a
+// reset can discard the answer before the client has read it (always on Windows, sometimes
+// elsewhere). So the answer is followed by the end of our side only, and what the client is
+// still sending is read and thrown away, within refuseDrainBytes and the shorter of
+// refuseDrainTime and the handshake timeout, before the caller closes the connection.
+func (f *Forwarder) refuse(cc *clientConn, b []byte) {
+	f.reply(cc, b)
+	if hc, ok := cc.c.(interface{ CloseWrite() error }); ok {
+		_ = hc.CloseWrite()
+	}
+	_ = cc.c.SetReadDeadline(time.Now().Add(min(refuseDrainTime, f.opts.HandshakeTimeout)))
+	_, _ = io.CopyN(io.Discard, cc.c, refuseDrainBytes)
 }
 
 // replyError turns an upstream failure into a neutral 502/504. The upstream's

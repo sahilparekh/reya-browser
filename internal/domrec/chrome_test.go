@@ -3,6 +3,7 @@ package domrec_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -452,6 +453,7 @@ func TestChromeTooLargeIsReportedOnce(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	big := 0
+	var seen []string
 	for _, p := range got {
 		if p.TooLarge {
 			big++
@@ -459,8 +461,11 @@ func TestChromeTooLargeIsReportedOnce(t *testing.T) {
 		if string(p.Events) != "[]" {
 			t.Errorf("a batch after giving up: %.200s", p.Events)
 		}
+		// Which document and recorder start each batch came from, to tell one report sent twice
+		// from two reports of one document and from two documents.
+		seen = append(seen, fmt.Sprintf("{doc %s epoch %d seq %d lost %d too-large %v}", p.Doc, p.Epoch, p.Seq, p.Lost, p.TooLarge))
 	}
 	if big != 1 {
-		t.Errorf("%d too-large reports in %d batches, want 1", big, len(got))
+		t.Errorf("%d too-large reports in %d batches, want 1: %s", big, len(got), strings.Join(seen, " "))
 	}
 }

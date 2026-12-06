@@ -126,6 +126,10 @@
   let backoff = C.resnapMS;
   let snapSize = 0;
   let tooBig = false;
+  // run counts the recorders started and stopped in this document. A recorder that was stopped
+  // may still hand over an event (one it had under way, or a snapshot it takes on its own
+  // schedule); only the running one is listened to.
+  let run = 0;
   const doc = Math.random().toString(36).slice(2, 12);
   const isTop = window === window.top;
   arm(
@@ -151,6 +155,7 @@
   const rr = module.exports;
 
   function halt() {
+    run++;
     clearTimeout(timer);
     timer = 0;
     if (stopRec) {
@@ -168,9 +173,11 @@
 
   function start() {
     if (stopRec || tooBig) return;
+    const mine = ++run;
     try {
       stopRec = rr.record({
         emit(e) {
+          if (mine !== run) return;
           queue.push(e);
           if (snapping) return;
           if (queue.length >= C.maxEvents) flush();
@@ -227,7 +234,9 @@
 
   // giveUp stops recording this document: its snapshot alone is over the largest batch.
   function giveUp(n) {
+    if (tooBig) return;
     tooBig = true;
+    run++;
     needSnap = false;
     clearTimeout(timer);
     timer = 0;

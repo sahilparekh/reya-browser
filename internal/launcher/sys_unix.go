@@ -49,3 +49,5 @@ func killGroup(pgid int, sig syscall.Signal) error {
 
 // startDiagnosis adds nothing on Unix: the browser's last output says enough.
 func (p *process) startDiagnosis() string { return "" }
+
+func (p *process) reapDiagnosis() string { return "" }

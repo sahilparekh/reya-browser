@@ -33,6 +33,9 @@ type process struct {
 
 	sys procSys // per-OS state (the Windows job object)
 
+	startTook time.Duration // how long starting the process took
+	setupTook time.Duration // how long afterStart took
+
 	mu     sync.Mutex
 	exited bool // the main process has exited; it may not be reaped yet
 	exit   Exit
@@ -116,12 +119,16 @@ func (p *process) run(started chan<- error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 	}
+	t0 := time.Now()
 	if err := p.cmd.Start(); err != nil {
 		started <- err
 		return
 	}
+	p.startTook = time.Since(t0)
 	p.pid = p.cmd.Process.Pid
-	if err := p.afterStart(); err != nil {
+	err := p.afterStart()
+	p.setupTook = time.Since(t0) - p.startTook
+	if err != nil {
 		// The browser could not be contained (on Windows it is still suspended): end it.
 		_ = p.cmd.Process.Kill()
 		_ = p.cmd.Wait()
