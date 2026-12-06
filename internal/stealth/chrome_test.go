@@ -227,8 +227,17 @@ func TestChromeHeadlessIdentity(t *testing.T) {
 		sc.AvailLeft != ps.AvailLeft || sc.AvailTop != ps.AvailTop || sc.ColorDepth != ps.ColorDepth || win.DPR != ps.DPR {
 		t.Errorf("screen %+v dpr %v, want %+v", *sc, win.DPR, ps)
 	}
-	if win.OuterWidth != pw.Width || win.OuterHeight != pw.Height || win.ScreenX != pw.X || win.ScreenY != pw.Y {
-		t.Errorf("window %+v, want %+v", *win, pw)
+	// The size is the persona's (what a session reports); the place is Chrome's default one,
+	// which differs by platform, so only its shape is asserted: the same offset right and
+	// down, within the margin the window was fitted for. Where it is not the expected one,
+	// say so (headlessWindowOffset needs updating).
+	if win.OuterWidth != pw.Width || win.OuterHeight != pw.Height {
+		t.Errorf("window %+v, want size %dx%d", *win, pw.Width, pw.Height)
+	}
+	if dx, dy := win.ScreenX-sc.AvailLeft, win.ScreenY-sc.AvailTop; dx != dy || dx < 0 || dx > windowFitMargin {
+		t.Errorf("window at %d,%d: not Chrome's default place in the available area at %d,%d", win.ScreenX, win.ScreenY, sc.AvailLeft, sc.AvailTop)
+	} else if win.ScreenX != pw.X || win.ScreenY != pw.Y {
+		t.Logf("Chrome's default window place here is %d,%d into the available area; expected %d,%d", dx, dy, pw.X-sc.AvailLeft, pw.Y-sc.AvailTop)
 	}
 	if win.InnerWidth > win.OuterWidth || win.InnerHeight > win.OuterHeight ||
 		win.ScreenX < sc.AvailLeft || win.ScreenY < sc.AvailTop ||

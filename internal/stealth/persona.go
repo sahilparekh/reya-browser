@@ -384,21 +384,37 @@ var commonWindows = [][2]int{
 // minWindow is the smallest window chooseWindow makes, if the screen allows.
 const minWindow = 640
 
-// windowCascade is where Chrome puts a window it is given no position for:
-// this far right of and below the top-left corner of the screen's available
-// area. A headless browser is never given one (see Identity.Launch), so its
-// window must fit from there.
-const windowCascade = 22
+// A headless browser is never given a window position (see
+// Identity.Launch), so Chrome puts its window at its default place: this far
+// right of and below the top-left corner of the screen's available area.
+// Elsewhere that is WindowSizer::kWindowTilePixels (10) in Chromium's
+// chrome/browser/ui/window_sizer, as measured on Linux; on macOS Chrome
+// cascades new windows from 22 (measured). windowFitMargin is the largest
+// of these: a window that fits inside the available area from there fits
+// from any of them, so a persona's window is right whichever applies.
+const (
+	windowOffsetMac   = 22
+	windowOffsetOther = 10
+	windowFitMargin   = 22
+)
+
+// headlessWindowOffset is the default place's offset on os.
+func headlessWindowOffset(os string) int {
+	if os == OSMacOS {
+		return windowOffsetMac
+	}
+	return windowOffsetOther
+}
 
 // chooseWindow picks a window inside the screen's available area: either
 // nearly maximized (the available size minus up to 80 px) or a common size
 // that fits, placed near the top-left of the available area. It is small
 // enough to fit inside the available area from Chrome's default place too
-// (windowCascade), where a headless browser puts it. It never returns a
+// (windowFitMargin), where a headless browser puts it. It never returns a
 // well-known automation size.
 func chooseWindow(r *rng, s Screen) Window {
-	maxW := max(s.AvailWidth-windowCascade, min(s.AvailWidth, 200))
-	maxH := max(s.AvailHeight-windowCascade, min(s.AvailHeight, 200))
+	maxW := max(s.AvailWidth-windowFitMargin, min(s.AvailWidth, 200))
+	maxH := max(s.AvailHeight-windowFitMargin, min(s.AvailHeight, 200))
 	var w, h int
 	var fits [][2]int
 	for _, c := range commonWindows {
@@ -423,15 +439,18 @@ func chooseWindow(r *rng, s Screen) Window {
 	return Window{Width: w, Height: h, X: x, Y: y}
 }
 
-// headlessWindow is the window a headless browser shows for w on s: at
-// Chrome's default place (windowCascade), since a headless launch gives no
-// position, and shrunk to fit inside the available area from there (a
-// persona stored before windows were chosen that way can be larger). A real
-// Chrome never opens a window that reaches past the available area.
-func headlessWindow(w Window, s Screen) Window {
-	w.X, w.Y = s.AvailLeft+windowCascade, s.AvailTop+windowCascade
-	w.Width = max(min(w.Width, s.AvailWidth-windowCascade), 1)
-	w.Height = max(min(w.Height, s.AvailHeight-windowCascade), 1)
+// headlessWindow is the window a headless browser on os shows for w on s:
+// at Chrome's default place there (headlessWindowOffset), since a headless
+// launch gives no position, and shrunk to fit inside the available area from
+// any default place (windowFitMargin; a persona stored before windows were
+// chosen that way can be larger). A real Chrome never opens a window that
+// reaches past the available area. Only the size is certain: the place is
+// where Chrome is expected to put it.
+func headlessWindow(w Window, s Screen, os string) Window {
+	off := headlessWindowOffset(os)
+	w.X, w.Y = s.AvailLeft+off, s.AvailTop+off
+	w.Width = max(min(w.Width, s.AvailWidth-windowFitMargin), 1)
+	w.Height = max(min(w.Height, s.AvailHeight-windowFitMargin), 1)
 	for bannedWindow(w.Width, w.Height) {
 		w.Height -= 16
 	}

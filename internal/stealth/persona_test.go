@@ -379,7 +379,7 @@ func TestPersonaScreenInvariants(t *testing.T) {
 			if msg := windowProblem(w, s); msg != "" {
 				where("%s", msg)
 			}
-			hw := headlessWindow(w, headlessScreen(s))
+			hw := headlessWindow(w, headlessScreen(s), h.OS)
 			if hw.Width != w.Width || hw.Height != w.Height {
 				where("headless shrinks the window to %dx%d", hw.Width, hw.Height)
 			}
@@ -407,7 +407,7 @@ func TestHeadlessWindow(t *testing.T) {
 		{Window{Width: 1703, Height: 1037, X: 10, Y: 50}, Window{Width: 1703, Height: 1037, X: 22, Y: 60}},
 		{Window{Width: 1280, Height: 800, X: 30, Y: 40}, Window{Width: 1280, Height: 800, X: 22, Y: 60}},
 	} {
-		got := headlessWindow(c.in, s)
+		got := headlessWindow(c.in, s, OSMacOS)
 		if got != c.want {
 			t.Errorf("headlessWindow(%+v) = %+v, want %+v", c.in, got, c.want)
 		}
@@ -417,7 +417,7 @@ func TestHeadlessWindow(t *testing.T) {
 	}
 	// An automation size is never the result of shrinking.
 	small := Screen{Width: 1302, Height: 742, AvailWidth: 1302, AvailHeight: 742, DPR: 1, ColorDepth: 24}
-	if got := headlessWindow(Window{Width: 1300, Height: 800}, small); bannedWindow(got.Width, got.Height) || got.Width != 1280 || got.Height != 704 {
+	if got := headlessWindow(Window{Width: 1300, Height: 800}, small, OSLinux); bannedWindow(got.Width, got.Height) || got.Width != 1280 || got.Height != 704 {
 		t.Errorf("shrunk to %+v", got)
 	}
 	// The identity applies it: Launch's window and Persona's are the fitted one.

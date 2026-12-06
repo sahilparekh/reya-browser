@@ -121,7 +121,7 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 			return nil, err
 		}
 		id.screen = headlessScreen(p.Screen)
-		id.p.Window = headlessWindow(p.Window, id.screen)
+		id.p.Window = headlessWindow(p.Window, id.screen, rt.Host.OS)
 	}
 	if p.Locale != "" && (rt.Attached || (rt.Headless && rt.Host.OS == OSMacOS)) {
 		// Chrome on macOS takes its locale only from the system language

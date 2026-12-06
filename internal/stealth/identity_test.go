@@ -86,7 +86,7 @@ func TestLaunchHeadlessMac(t *testing.T) {
 		t.Errorf("args %v position %v\nwant %v", l.Args, l.Position, want)
 	}
 	if w := id.Persona().Window; l.Window.Width != w.Width || l.Window.Height != w.Height ||
-		w.X != p.Screen.AvailLeft+windowCascade || w.Y != p.Screen.AvailTop+windowCascade {
+		w.X != p.Screen.AvailLeft+windowOffsetMac || w.Y != p.Screen.AvailTop+windowOffsetMac {
 		t.Errorf("window %+v, persona's headless window %+v", l.Window, w)
 	}
 	if hasArg(l.Args, "-AppleLanguages") || hasArg(l.Args, "--lang") {
