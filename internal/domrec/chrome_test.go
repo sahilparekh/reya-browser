@@ -409,7 +409,9 @@ func TestChromeMarkCoversWhatIsInside(t *testing.T) {
 }
 
 // A snapshot too large to send stops the document's recording: reported once, and the service's
-// requests for a snapshot change nothing.
+// requests for a snapshot change nothing. Only the tab the test opened counts: every page of the
+// browser is recorded, and the tab a browser starts with may hold a document of its own that
+// does not fit either (a start page rather than an empty one), which says so once for itself.
 func TestChromeTooLargeIsReportedOnce(t *testing.T) {
 	chrometest.Require(t)
 	site := testsite.Start(t)
@@ -422,12 +424,16 @@ func TestChromeTooLargeIsReportedOnce(t *testing.T) {
 	st := domrec.DefaultSettings(0)
 	st.MaxBatch, st.ResnapMS, st.RetryMS = 600, 500, 200
 	var mu sync.Mutex
-	var got []domrec.Payload
+	type batch struct {
+		domrec.Payload
+		tab string // the CDP session it came through
+	}
+	var got []batch
 	var rec *domrec.Recorder
 	rec, err = domrec.New(domrec.Options{Worlds: reg, Settings: st, Deliver: func(bt domrec.Batch) {
 		if p, ok := rec.Decode(bt); ok {
 			mu.Lock()
-			got = append(got, p)
+			got = append(got, batch{p, string(bt.Session.ID())})
 			mu.Unlock()
 		}
 	}})
@@ -452,20 +458,41 @@ func TestChromeTooLargeIsReportedOnce(t *testing.T) {
 	time.Sleep(time.Second)
 	mu.Lock()
 	defer mu.Unlock()
-	big := 0
+	// Every batch with the tab and document it came from, for a failure's message.
 	var seen []string
+	perDoc := map[string]int{}
+	var mine []batch
 	for _, p := range got {
+		tab := "another tab"
+		if p.tab == string(s.ID()) {
+			tab = "the opened tab"
+			mine = append(mine, p)
+		}
+		if p.TooLarge {
+			perDoc[p.Doc]++
+		}
+		seen = append(seen, fmt.Sprintf("{%s doc %s epoch %d seq %d lost %d too-large %v}", tab, p.Doc, p.Epoch, p.Seq, p.Lost, p.TooLarge))
+	}
+	all := strings.Join(seen, " ")
+	for doc, n := range perDoc {
+		if n != 1 {
+			t.Errorf("document %s sent %d too-large reports, want 1: %s", doc, n, all)
+		}
+	}
+	big, page := 0, ""
+	for _, p := range mine {
 		if p.TooLarge {
 			big++
+			page = p.Doc
 		}
-		if string(p.Events) != "[]" {
-			t.Errorf("a batch after giving up: %.200s", p.Events)
-		}
-		// Which document and recorder start each batch came from, to tell one report sent twice
-		// from two reports of one document and from two documents.
-		seen = append(seen, fmt.Sprintf("{doc %s epoch %d seq %d lost %d too-large %v}", p.Doc, p.Epoch, p.Seq, p.Lost, p.TooLarge))
 	}
 	if big != 1 {
-		t.Errorf("%d too-large reports in %d batches, want 1: %s", big, len(got), strings.Join(seen, " "))
+		t.Fatalf("%d too-large reports from the opened tab, want 1: %s", big, all)
+	}
+	for _, p := range mine {
+		// The tab's first, empty document may have sent its own small batch before the page.
+		if p.Doc == page && string(p.Events) != "[]" {
+			t.Errorf("a batch from the page after giving up: %.200s (%s)", p.Events, all)
+		}
 	}
 }

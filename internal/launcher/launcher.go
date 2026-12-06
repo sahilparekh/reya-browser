@@ -196,6 +196,7 @@ type Browser struct {
 // Browser.getVersion. On failure nothing is left running and an ephemeral
 // profile is removed.
 func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
+	began := time.Now()
 	log := o.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -253,6 +254,12 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 			release = sync.OnceFunc(rel)
 		}
 	}
+	// A request that has already ended gets no browser: starting one only to stop it again
+	// would report a browser that did not answer, when it was never given the time to.
+	if cerr := ctx.Err(); cerr != nil {
+		release()
+		return nil, launchEnded(cerr, time.Since(began), 0, false)
+	}
 	p, err := startProcess(o.Path, args, env)
 	if err != nil {
 		release()
@@ -274,7 +281,7 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 	b.sweepRoots = removalRoots(o)
 	log.Info("browser started", "pid", p.pid, "path", o.Path, "user_data_dir", udd, "headless", o.Headless)
 
-	if err := b.handshake(ctx); err != nil {
+	if err := b.handshake(ctx, time.Since(began)); err != nil {
 		// Kill at once. Close removes an ephemeral profile only once every
 		// process is confirmed gone.
 		_, _ = b.Close(context.WithoutCancel(ctx), CloseOptions{Kill: true})
@@ -283,8 +290,28 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 	return b, nil
 }
 
-func (b *Browser) handshake(ctx context.Context) error {
+// launchEnded is the error of a launch stopped by its caller's context rather than by the
+// browser: before is how long the launch had run before the browser process was started, waited
+// how long the browser was then given to answer, and started whether a process was started at
+// all. A deadline keeps the launch-timeout code, with a message that does not blame the browser.
+func launchEnded(cause error, before, waited time.Duration, started bool) error {
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		return fmt.Errorf("browser launch cancelled: %w", cause)
+	}
+	msg := fmt.Sprintf("the request's deadline ended before the browser was started (%s into the launch)", before.Round(time.Millisecond))
+	if started {
+		msg = fmt.Sprintf("the request's deadline ended %s after the browser process was started, %s into the launch, before the browser had answered",
+			waited.Round(time.Millisecond), (before + waited).Round(time.Millisecond))
+	}
+	return action.Wrap(cause, browser.CodeLaunchTimeout, msg,
+		"The request had too little time left when the browser was started. Retry with a longer deadline.")
+}
+
+// handshake waits for the browser's first answer. before is how long the launch had run when
+// the browser process was started.
+func (b *Browser) handshake(ctx context.Context, before time.Duration) error {
 	timeout := cmpDuration(b.opts.StartTimeout, DefaultStartTimeout)
+	waitFrom := time.Now()
 	hctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	type result struct {
@@ -320,6 +347,11 @@ func (b *Browser) handshake(ctx context.Context) error {
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("browser launch cancelled: %w", ctx.Err())
+	}
+	// The caller's own deadline, ending before the time the browser is allowed for its first
+	// answer, says nothing about the browser.
+	if waited := time.Since(waitFrom); ctx.Err() != nil && waited < timeout {
+		return launchEnded(ctx.Err(), before, waited, true)
 	}
 	if errors.Is(r.err, context.DeadlineExceeded) || action.CodeOf(r.err) == cdp.CodeTimeout {
 		tail := b.p.stderr.lastLine()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -119,11 +120,70 @@ func caller(owner string) (Caller, *Conn) {
 
 func (h *harness) create(t *testing.T, c Caller, cfg Config) *Session {
 	t.Helper()
+	began := time.Now()
+	stuck := watchSlow(20 * time.Second)
 	s, _, err := h.m.Create(ctxT(t), c, cfg)
+	where := stuck()
 	if err != nil {
-		t.Fatalf("Create(%+v): %v", cfg, err)
+		if where != "" {
+			t.Logf("20s into this Create, which took %s, the test's goroutines were:\n%s", time.Since(began).Round(time.Millisecond), where)
+		}
+		t.Fatalf("Create(%+v) after %s: %v", cfg, time.Since(began).Round(time.Millisecond), err)
 	}
 	return s
+}
+
+// watchSlow records where the calling goroutine, and every goroutine inside the session,
+// supervisor or launcher packages, stands if the returned function is not called within d. That
+// function stops the watch and returns the record ("" when it was called in time). It is how a
+// Create that outlives its deadline says what it was waiting for.
+func watchSlow(d time.Duration) (stop func() string) {
+	self := goroutineHeader()
+	done := make(chan struct{})
+	out := make(chan string, 1)
+	go func() {
+		select {
+		case <-done:
+			out <- ""
+		case <-time.After(d):
+			buf := make([]byte, 8<<20)
+			buf = buf[:runtime.Stack(buf, true)]
+			var keep []string
+			size := 0
+			for _, g := range strings.Split(string(buf), "\n\n") {
+				own := strings.HasPrefix(g, self)
+				inside := strings.Contains(g, "/internal/launcher.") || strings.Contains(g, "/internal/supervisor.") ||
+					strings.Contains(g, "/internal/session.(*Manager)")
+				if !own && !inside {
+					continue
+				}
+				if !own && size > 48<<10 {
+					continue
+				}
+				if own {
+					g = "(the caller) " + g
+				}
+				keep = append(keep, g)
+				size += len(g)
+			}
+			out <- strings.Join(keep, "\n\n")
+		}
+	}()
+	return func() string {
+		close(done)
+		return <-out
+	}
+}
+
+// goroutineHeader is the "goroutine N " prefix of the calling goroutine's stack.
+func goroutineHeader() string {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	f := strings.Fields(string(buf))
+	if len(f) < 2 {
+		return "goroutine ? "
+	}
+	return f[0] + " " + f[1] + " "
 }
 
 // drive runs an empty driving call.

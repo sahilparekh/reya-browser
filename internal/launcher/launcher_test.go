@@ -161,6 +161,33 @@ func TestStartTimeoutKillsTheProcess(t *testing.T) {
 	assertNoProfilesLeft(t, o.EphemeralRoot)
 }
 
+// A request whose deadline ends is not reported as a browser that did not answer: no browser
+// is started for a request that has already ended, and one cut short says how long it had.
+func TestCallerDeadlineIsNotABrowserTimeout(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.json")
+	o := fakeOptions(t, fakebrowser.Config{ArgsFile: argsFile})
+	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := Launch(ended, o)
+	if action.CodeOf(err) != browser.CodeLaunchTimeout || !strings.Contains(err.Error(), "before the browser was started") {
+		t.Errorf("ended request: err = %v", err)
+	}
+	if _, serr := os.Stat(argsFile); serr == nil {
+		t.Error("a browser was started for a request that had already ended")
+	}
+	assertNoProfilesLeft(t, o.EphemeralRoot)
+
+	o = fakeOptions(t, fakebrowser.Config{Silent: true})
+	short, cancel2 := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel2()
+	_, err = Launch(short, o)
+	if action.CodeOf(err) != browser.CodeLaunchTimeout || !strings.Contains(err.Error(), "the request's deadline ended") ||
+		strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("request cut short: err = %v", err)
+	}
+	assertNoProfilesLeft(t, o.EphemeralRoot)
+}
+
 func TestDefaultChromeDirRefusedBeforeStart(t *testing.T) {
 	dirs := DefaultChromeDirs()
 	if len(dirs) == 0 {
