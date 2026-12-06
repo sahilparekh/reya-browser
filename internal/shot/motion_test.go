@@ -13,7 +13,9 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/browserslot"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
 	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
@@ -56,7 +58,10 @@ func motionPages() map[string]string {
 }
 
 // starve keeps every CPU of this process busy and slows the tab's renderer
-// down (test-only emulation) until the test ends.
+// down (test-only emulation) until the test ends. Every CPU of the machine is
+// taken, so the test that calls it must hold every browser slot
+// (browserslot.AcquireAll): a browser of another test process running beside
+// it would be starved as well.
 func starve(t *testing.T, s *cdp.Session) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,6 +102,8 @@ func motionRounds() int {
 // page can move them, under starvation: each capture either fails with
 // SCREENSHOT_MASK_FAILED or shows none of the field.
 func TestCaptureMovingFieldNeverShows(t *testing.T) {
+	chrometest.Require(t)
+	browserslot.AcquireAll(t) // starve takes the whole machine
 	pages := motionPages()
 	e := newEnv(t, pages)
 	for _, name := range []string{"css-left", "css-transform", "css-transition", "raf", "interval", "sawtooth", "parent"} {
@@ -105,7 +112,10 @@ func TestCaptureMovingFieldNeverShows(t *testing.T) {
 			starve(t, s)
 			failed, clean := 0, 0
 			for i := range motionRounds() {
-				o := Options{Format: PNG}
+				// Under starvation a capture takes longer than its
+				// default budget on a slow runner; only its outcome is
+				// judged here.
+				o := Options{Format: PNG, Timeout: slow(DefaultTimeout)}
 				if i%2 == 0 {
 					o.Worlds = e.w // judges animations by their keyframes
 				}
