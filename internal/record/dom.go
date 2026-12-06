@@ -412,11 +412,40 @@ func (s *Store) markerLine(d *domStream, tab string, at time.Time, tag string, p
 	d.seq++
 	ev := []map[string]any{{"type": 5, "timestamp": at.UnixMilli(), "data": map[string]any{"tag": tag, "payload": payload}}}
 	evs, _ := marshal(ev)
-	line, _ := marshal(domLine{Seq: d.seq, TS: at.UTC(), Tab: s.maskString(tab), Events: s.maskTree(evs)})
-	if out, ok := s.maskLine(line); ok {
+	dl := domLine{Seq: d.seq, TS: at.UTC(), Tab: s.maskString(tab), Events: s.maskTree(evs)}
+	if out, ok := s.maskDOMLine(dl); ok {
 		return out
 	}
+	line, _ := marshal(dl)
 	return line
+}
+
+// maskDOMLine encodes a line and masks it once more as bytes (see maskLine). The store's own
+// fields, the sequence number and the time, are set aside while it is masked and put back
+// afterwards: a run of digits in the time that happens to be a piece of a typed secret (its last
+// four characters "9931" in the fraction of a second) would otherwise become a label, and the
+// line would no longer decode when it is read back: the batch would be missing from the
+// recording for good. False when the masked line is not a line any more.
+func (s *Store) maskDOMLine(l domLine) ([]byte, bool) {
+	seq, ts := l.Seq, l.TS
+	l.Seq, l.TS = 0, time.Time{}
+	b, err := marshal(l)
+	if err != nil {
+		return nil, false
+	}
+	out, ok := s.maskLine(b)
+	if !ok {
+		return nil, false
+	}
+	var m domLine
+	if json.Unmarshal(out, &m) != nil || m.Seq != 0 || !m.TS.IsZero() {
+		return nil, false
+	}
+	m.Seq, m.TS = seq, ts
+	if out, err = marshal(m); err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // wholeLabel reports whether a masked number became one label as a whole.
@@ -503,12 +532,7 @@ func (s *Store) domLine(d *domStream, t *domTab, b DOMBatch) ([]byte, bool) {
 		return nil, false
 	}
 	d.seq++
-	line, err := marshal(domLine{Seq: d.seq, TS: b.At.UTC(), Tab: s.maskString(b.Tab), Doc: s.maskString(b.Doc), Events: evs})
-	if err != nil {
-		d.seq--
-		return nil, false
-	}
-	line, ok = s.maskLine(line)
+	line, ok := s.maskDOMLine(domLine{Seq: d.seq, TS: b.At.UTC(), Tab: s.maskString(b.Tab), Doc: s.maskString(b.Doc), Events: evs})
 	if !ok {
 		d.seq--
 		return nil, false
@@ -755,32 +779,48 @@ func eachChunkLine(path string, fn func([]byte) bool) bool {
 	}
 }
 
-// remaskDOM masks a stored line again for reading; a line the masker leaves unreadable becomes
-// a withheld marker. Nil for a line that is not a batch.
+// remaskDOM masks a stored line again for reading (its sequence number and time left as they
+// are, see maskDOMLine); a line the masker leaves unreadable becomes a withheld marker, and so
+// does one that does not decode as a line (an older build wrote some with a label in their time).
+// Nil for a line that is not a batch.
 func (s *Store) remaskDOM(line []byte) []byte {
 	var h struct {
-		Seq int64     `json:"seq"`
-		TS  time.Time `json:"ts"`
-		Tab string    `json:"tab"`
+		Seq int64  `json:"seq"`
+		Tab string `json:"tab"`
 	}
 	if json.Unmarshal(line, &h) != nil || h.Seq <= 0 {
 		return nil
 	}
-	if s.o.Masker == nil {
+	var l domLine
+	decoded := json.Unmarshal(line, &l) == nil
+	if decoded && s.o.Masker == nil {
 		return line
 	}
-	if s.maskerReady() {
-		if b, ok := s.maskLine(line); ok {
+	if decoded && s.maskerReady() {
+		if b, ok := s.maskDOMLine(l); ok {
 			return b
+		}
+	}
+	ts := l.TS
+	if !decoded {
+		// The time is gone: the first event's own time stands in for it.
+		var e struct {
+			Events []struct {
+				Timestamp int64 `json:"timestamp"`
+			} `json:"events"`
+		}
+		_ = json.Unmarshal(line, &e)
+		if len(e.Events) > 0 && e.Events[0].Timestamp > 0 {
+			ts = time.UnixMilli(e.Events[0].Timestamp).UTC()
 		}
 	}
 	tab := h.Tab
 	if s.maskString(tab) != tab {
 		tab = AllTabs
 	}
-	ev := []map[string]any{{"type": 5, "timestamp": h.TS.UnixMilli(), "data": map[string]any{"tag": DOMTagWithheld, "payload": map[string]any{}}}}
+	ev := []map[string]any{{"type": 5, "timestamp": ts.UnixMilli(), "data": map[string]any{"tag": DOMTagWithheld, "payload": map[string]any{}}}}
 	evs, _ := marshal(ev)
-	b, _ := marshal(domLine{Seq: h.Seq, TS: h.TS, Tab: tab, Events: evs})
+	b, _ := marshal(domLine{Seq: h.Seq, TS: ts, Tab: tab, Events: evs})
 	return b
 }
 

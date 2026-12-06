@@ -95,6 +95,7 @@ func start10(t *testing.T, cfg func(*config.Config)) *rig {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		svc.Close(ctx)
+		logCloseFailures(t, logs)
 	})
 	a := agent.New(svc)
 	reg, err := a.Registry()

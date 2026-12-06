@@ -33,10 +33,15 @@ func TestReviewCopyPasteCannotMoveTypedSecret(t *testing.T) {
 	sec4ClipPages(r)
 	r.must("open", `{"url":"https://app.test/sec4/copy"}`)
 	r.must("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>"}`)
-	// A drag that does not start on text or a field still works on the site.
-	r.must("act", `{"action":"drag","target":"#card","to":"#slot"}`)
-	// Selecting is not moving: select-all in the field is allowed.
-	r.must("act", `{"action":"press","target":"#key","keys":"ControlOrMeta+A"}`)
+	// A draggable element carries the page's own drag data, which a drop would put inside the
+	// field's text: in a tab that holds a typed secret that drag is refused too.
+	if text, res := r.call("act", `{"action":"drag","target":"#card","to":"#slot"}`); codeOf(res) != codeFieldEdit {
+		t.Errorf("drag of a draggable element in the tab: code %q, want %s:\n%s", codeOf(res), codeFieldEdit, text)
+	}
+	// Select-all in the field is a key that goes to a field holding a typed secret: refused.
+	if text, res := r.call("act", `{"action":"press","target":"#key","keys":"ControlOrMeta+A"}`); codeOf(res) != codeFieldEdit {
+		t.Errorf("select-all in the field: code %q, want %s:\n%s", codeOf(res), codeFieldEdit, text)
+	}
 	for _, keys := range []string{"ControlOrMeta+C", "Control+C", "Meta+C", "Control+Shift+C", "ControlOrMeta+X", "Meta+X",
 		"Control+Insert", "Shift+Delete", "ControlOrMeta+A ControlOrMeta+C"} {
 		if text, res := r.call("act", `{"action":"press","keys":"`+keys+`"}`); codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
@@ -47,12 +52,13 @@ func TestReviewCopyPasteCannotMoveTypedSecret(t *testing.T) {
 	if text, res := r.call("act", `{"action":"drag","target":"#key","to":"#notes"}`); codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
 		t.Errorf("drag from the field that holds the secret: code %q, want SECRET_EVALUATE_BLOCKED:\n%s", codeOf(res), text)
 	}
-	if text, res := r.call("act", `{"action":"drag","target":"#card","to":"#slot"}`); codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
-		t.Errorf("drag while text is selected: code %q, want SECRET_EVALUATE_BLOCKED:\n%s", codeOf(res), text)
+	// A raw press on the field could start dragging its text (the field is at 8,29, 153x21);
+	// a press on the page's empty margin carries nothing and works.
+	if text, res := r.call("act", `{"action":"mouse","mouse":"down","x":60,"y":39}`); codeOf(res) != codeFieldEdit {
+		t.Errorf("mouse down on the field: code %q, want %s:\n%s", codeOf(res), codeFieldEdit, text)
 	}
-	if text, res := r.call("act", `{"action":"mouse","mouse":"down","x":20,"y":20}`); codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
-		t.Errorf("mouse down while text is selected: code %q, want SECRET_EVALUATE_BLOCKED:\n%s", codeOf(res), text)
-	}
+	r.must("act", `{"action":"mouse","mouse":"down","x":600,"y":400}`)
+	r.must("act", `{"action":"mouse","mouse":"up","x":600,"y":400}`)
 
 	r.must("tabs", `{"action":"new","url":"https://evil.test/sec4/paste"}`) // the new tab is active
 	for _, keys := range []string{"ControlOrMeta+V", "Control+V", "Meta+V", "Shift+Insert", "Meta+Alt+Shift+V"} {

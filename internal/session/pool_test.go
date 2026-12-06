@@ -125,7 +125,7 @@ func TestPoolHandsOutItsBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	if present(filepath.Join(h.o.EphemeralRoot, ids[0])) {
-		t.Fatal("the session's throwaway profile is still there")
+		t.Fatalf("the session's throwaway profile is still there (closes not confirmed: %q)", h.closeFailures())
 	}
 	if alive(pids[0]) {
 		t.Fatal("the session's browser still runs")
@@ -251,7 +251,7 @@ func TestPoolReplacesCrashedAndOldBrowsers(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if present(filepath.Join(h.o.EphemeralRoot, ids[0])) {
-		t.Fatal("the crashed browser's profile is still there")
+		t.Fatalf("the crashed browser's profile is still there (closes not confirmed: %q)", h.closeFailures())
 	}
 
 	h2 := newPoolHarness(t, 1, func(o *Options) { o.Pool.MaxAge = 300 * time.Millisecond })

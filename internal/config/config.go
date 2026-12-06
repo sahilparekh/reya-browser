@@ -370,6 +370,10 @@ type Secrets struct {
 	// a page can write it into a download. Script on the next page, on another site the tab goes
 	// to, or in a later session of a kept profile, can then read the value and return it in a
 	// form masking does not recognise.
+	//
+	// Neither setting changes the lock on a field a secret was typed into: keys, typing,
+	// appending, undo and drops that would change part of it are refused under both, and only a
+	// fill replaces its value.
 	EvalGuard string `toml:"eval_guard"`
 }
 

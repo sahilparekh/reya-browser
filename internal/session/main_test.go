@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,6 +54,43 @@ type harness struct {
 	clock *clock
 	root  string
 	o     Options
+	// warns holds the manager's warnings (when the test did not set a logger): a browser close
+	// that could not be confirmed is reported there, with its whole error.
+	warns *syncBuf
+}
+
+// syncBuf is a buffer for a logger that several goroutines write to.
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// closeFailures returns the manager's warnings about browser closes that could not be confirmed
+// (BROWSER_CLOSE_INCOMPLETE), each with its whole error and the close's timeline; "" when there
+// were none.
+func (h *harness) closeFailures() string {
+	if h.warns == nil {
+		return ""
+	}
+	var out []string
+	for _, l := range strings.Split(h.warns.String(), "\n") {
+		if strings.Contains(l, "could not be confirmed gone") || strings.Contains(l, string(launcher.CodeCloseIncomplete)) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // newHarness returns a manager on fake browsers under a fresh temp root. mod adjusts the
@@ -90,17 +128,27 @@ func newHarness(t *testing.T, mod func(*Options)) *harness {
 	if mod != nil {
 		mod(&o)
 	}
+	var warns *syncBuf
+	if o.Logger == nil {
+		warns = &syncBuf{}
+		o.Logger = slog.New(slog.NewTextHandler(warns, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	}
 	m, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{m: m, store: store, bus: bus, clock: ck, root: root, o: o,
+	h := &harness{m: m, store: store, bus: bus, clock: ck, root: root, o: o, warns: warns,
 		sub: bus.Subscribe(events.Filter{Session: events.AllSessions}, 4096)}
 	t.Cleanup(h.sub.Close)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		m.Shutdown(ctx)
+		// A close that could not confirm the browser gone is not a failure of the test by itself,
+		// but what fails after it (the temporary directory that cannot be removed) needs its why.
+		if f := h.closeFailures(); f != "" {
+			t.Logf("browser closes that could not be confirmed:\n%s", f)
+		}
 	})
 	return h
 }

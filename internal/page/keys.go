@@ -8,6 +8,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/input"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // PressOptions are the parameters of Press.
@@ -78,11 +79,23 @@ func (p *Page) Press(ctx context.Context, o PressOptions) *action.Result {
 				}
 			}
 		}
+		sent := 0
 		for range n {
 			for _, c := range chords {
+				// Checked where each key goes as it goes: a key before it may
+				// have moved the focus (see fieldlock.go).
+				if err := p.keyLock(ctx, c); err != nil {
+					if sent > 0 {
+						if ae := action.AsError(err); ae.Code == vault.CodeFieldEditRefused {
+							ae.Message = fmt.Sprintf("%s The key %s was not pressed; the %d key(s) before it were.", ae.Message, c.String(), sent)
+						}
+					}
+					return err
+				}
 				if err := p.drv.Key(ctx, p.s, c, input.KeyPress); err != nil {
 					return err
 				}
+				sent++
 			}
 		}
 		r.Set("keys", strings.Join(names, " "))
@@ -125,6 +138,17 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			}
 			return action.NotEditable(desc, fs.Desc)
 		}
+		// Typing adds to what a field holds: never into one that holds a
+		// typed secret. Each character is checked again as it goes, in case
+		// the focus moved (the page may move it on by itself).
+		k, err := p.lockCheck(ctx, nil, lockText)
+		if err != nil {
+			return err
+		}
+		if k != nil {
+			p.markClean(*k)
+		}
+		guard := p.lockGuard(h.key)
 		segs := []Segment{{Text: o.Text}}
 		var pin *secretPin
 		var f field
@@ -187,10 +211,10 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			var err error
 			if s.Secret || sensitiveField {
 				var n int
-				n, err = p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind)
+				n, err = p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard)
 				dropped += n
 			} else {
-				err = p.drv.TypeText(ctx, p.s, s.Text)
+				err = p.typeChecked(ctx, s.Text, guard)
 			}
 			if err != nil {
 				return err

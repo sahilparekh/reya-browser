@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -278,8 +279,12 @@ func TestDOMRecordingQuickPausesAndEvents(t *testing.T) {
 		}
 		return n
 	}
-	// A pause that is not private, and a takeover of it: the recorders go on as they were.
+	// A pause that is not private, and a takeover of it: the recorders go on as they were. A
+	// snapshot taken after the pause started is one the pause caused, unless the recording had a
+	// reason of its own for it: the store asks for one after a drop (marked reya.dropped or
+	// reya.withheld), and rrweb takes one every two minutes.
 	before := fulls(domLines(t, st, id))
+	pausedAt := time.Now().UnixMilli()
 	if _, _, err := r.svc.Manager().Pause(pctx, op, id, session.PauseRequest{By: session.PauseByOperator, Kind: session.PauseManual, Reason: "look"}); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +295,39 @@ func TestDOMRecordingQuickPausesAndEvents(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	lines := domLines(t, st, id)
 	if n := fulls(lines); n != before {
-		t.Errorf("a pause that is not private restarted the recording: %d snapshots, then %d", before, n)
+		var caused, legit []string
+		lastFull, dropped := int64(0), false
+		for _, l := range lines {
+			if len(tagged([]map[string]any{l}, record.DOMTagDropped)) > 0 || len(tagged([]map[string]any{l}, record.DOMTagWithheld)) > 0 {
+				dropped = true
+			}
+			evs, _ := l["events"].([]any)
+			for _, e := range evs {
+				ev, _ := e.(map[string]any)
+				if ev["type"] != float64(2) {
+					continue
+				}
+				ts := int64(ev["timestamp"].(float64))
+				desc := fmt.Sprintf("seq %v at %+d ms (%d ms after the previous one)", l["seq"], ts-pausedAt, ts-lastFull)
+				switch {
+				case ts < pausedAt:
+					legit = append(legit, desc+": before the pause")
+				case dropped:
+					legit = append(legit, desc+": after a drop")
+				case lastFull > 0 && ts-lastFull >= 110_000:
+					legit = append(legit, desc+": rrweb's periodic snapshot")
+				default:
+					caused = append(caused, desc)
+				}
+				lastFull = ts
+			}
+		}
+		if len(caused) > 0 {
+			t.Errorf("a pause that is not private restarted the recording: %d snapshots, then %d; caused by the pause: %v; others: %v",
+				before, n, caused, legit)
+		} else {
+			t.Logf("%d snapshots, then %d, none caused by the pause: %v", before, n, legit)
+		}
 	}
 	if g := tagged(lines, record.DOMTagGap); len(g) != 0 {
 		t.Errorf("a pause that is not private left gap markers: %+v", g)

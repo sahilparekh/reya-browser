@@ -35,6 +35,8 @@ const (
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
 	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
+	// CodeFieldEditRefused: keys, text, undo or a drop that could change part of a field holding a typed secret; only a fill that replaces the whole value changes it.
+	CodeFieldEditRefused action.Code = "SECRET_FIELD_EDIT_REFUSED"
 	// CodeRequestDeclined: the human declined the request.
 	CodeRequestDeclined action.Code = "SECRET_REQUEST_DECLINED"
 	// CodeRequestTimeout: no answer within the wait time.
@@ -93,6 +95,7 @@ var hints = map[action.Code]string{
 	CodeTargetChanged:         "check the page again, then retry",
 	CodePlaintextDenied:       "use the <secret>NAME</secret> placeholder",
 	CodeEvaluateBlocked:       "use snapshot, refs, click and fill here; scripts stay refused on this tab and site for the session",
+	CodeFieldEditRefused:      "fill the field again to replace the whole value",
 	CodeRequestDeclined:       "do not ask for this secret again",
 	CodeRequestTimeout:        "the request stays open; call again later",
 	CodeRequestLimit:          "wait for an open request to be answered",

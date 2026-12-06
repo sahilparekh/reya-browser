@@ -167,6 +167,15 @@ type Manager struct {
 	lastUsed map[string]string
 	pending  map[string][]Notice
 
+	// lmu guards the leftover throwaway profiles (see leftovers.go). It is a leaf lock.
+	lmu          sync.Mutex
+	leftovers    map[string]*leftover
+	leftoverStop bool
+	// leftoverRun is held by the one round of looks at the leftovers under way.
+	leftoverRun sync.Mutex
+	// closeSup closes a session's supervisor (tests); nil means Supervisor.Close.
+	closeSup func(sup *supervisor.Supervisor, ctx context.Context, force bool) (launcher.CloseReport, error)
+
 	bg         sync.WaitGroup
 	stopReaper chan struct{}
 	stopOnce   sync.Once
@@ -1284,6 +1293,7 @@ func (m *Manager) closeSession(ctx context.Context, s *Session, reason string, b
 		b.CloseSession(s.id)
 	}
 	m.log.Info("session closed", "session", s.id, "name", s.name, "reason", reason)
+	m.kickLeftovers()
 	return reason
 }
 
@@ -1296,7 +1306,11 @@ func (m *Manager) release(ctx context.Context, s *Session, force bool) {
 	s.mu.Unlock()
 	gone := true
 	if sup != nil {
-		rep, err := sup.Close(ctx, force)
+		closeSup := m.closeSup
+		if closeSup == nil {
+			closeSup = (*supervisor.Supervisor).Close
+		}
+		rep, err := closeSup(sup, ctx, force)
 		gone = rep.ConfirmedGone
 		s.mu.Lock()
 		s.closeRep = &rep
@@ -1318,7 +1332,12 @@ func (m *Manager) release(ctx context.Context, s *Session, force bool) {
 		if gone {
 			eph.remove(m.log)
 		} else {
-			eph.unlock()
+			// Kept, and looked at again later: the process still finishing its termination
+			// usually has finished by then.
+			m.keepLeftover(s.id, eph, func(ctx context.Context) (launcher.CloseReport, error) {
+				rep, _, err := sup.CloseAgain(ctx)
+				return rep, err
+			})
 		}
 	}
 	s.markFreed()
@@ -1422,5 +1441,6 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+	m.stopLeftovers(ctx)
 	m.bg.Wait()
 }

@@ -169,6 +169,12 @@ func directFormat(t string) string {
 // clears it, types the text and verifies it.
 func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f field, o FillOptions) error {
 	h := rd.h
+	// A field that holds a typed secret is only replaced whole: adding to
+	// it is refused (see fieldlock.go).
+	wasLocked := p.secretField(h.key)
+	if o.Append && wasLocked {
+		return fieldLocked("the field holds a secret typed by the tool, and appending would change part of it")
+	}
 	segs := []Segment{{Text: o.Text}}
 	origins, chainOK := p.origins(ctx, h)
 	var pin *secretPin
@@ -244,6 +250,38 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	}
 	wrapper = !fs.Self
 	read := func() (string, error) { return p.fieldValue(ctx, h, wrapper) }
+	// own is the element that takes the text: the field, or the one
+	// focused inside a wrapper. It is locked along with the field when a
+	// secret goes in, and every character is checked to go there or to an
+	// unlocked field.
+	own := h.key
+	if live, entries := p.lockState(); live || entries {
+		if fn, err := p.focusedField(ctx); err == nil && fn != nil {
+			own = fn.key
+		}
+	}
+	if o.Append {
+		if own != h.key && p.secretField(own) {
+			return fieldLocked("the field holds a secret typed by the tool, and appending would change part of it")
+		}
+		if !secret {
+			if err := p.fieldLock(ctx, nil, lockText); err != nil {
+				return err
+			}
+		}
+	}
+	if secret && own != h.key {
+		p.mu.Lock()
+		p.secrets[own] = true
+		p.mu.Unlock()
+	}
+	guard := p.lockGuard(own)
+	// A whole replacement with plain text leaves no secret in the field.
+	unlock := func() {
+		if !secret && !o.Append {
+			p.unlockField(h.key, own)
+		}
+	}
 
 	prefix := ""
 	if o.Append {
@@ -295,7 +333,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if err := pin.check(ctx, p); err != nil {
 				return err
 			}
-			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind)
+			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard)
 			dropped += n
 			if err != nil {
 				return err
@@ -308,6 +346,9 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			// Before every piece of a value that holds a secret: is the
 			// focus still on the field, in the authorised document?
 			if err := pin.check(ctx, p); err != nil {
+				return err
+			}
+			if err := guard(ctx); err != nil {
 				return err
 			}
 			if i > 0 {
@@ -331,7 +372,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			}
 			switch {
 			case perKey || mode != input.ModeOff:
-				err = p.drv.TypeText(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), p.s, part)
+				err = p.typeChecked(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), part, guard)
 			default:
 				err = p.drv.InsertText(ctx, p.s, part)
 			}
@@ -367,6 +408,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		if !ok {
 			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
 		}
+		unlock()
 		r.Set("value", snapshot.MaskedValue)
 		if o.Submit {
 			return p.pressKey(ctx, "Enter")
@@ -394,6 +436,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	default:
 		return action.TypeVerifyFailed(h.desc(), shown, 0)
 	}
+	unlock()
 	r.Set("value", shown)
 	if o.Submit {
 		return p.pressKey(ctx, "Enter")

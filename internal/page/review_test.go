@@ -9,6 +9,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/snapshot"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 const reviewSecret = "TOPSECRET-4417"
@@ -80,8 +81,9 @@ func TestReviewSecretValueAfterRerender(t *testing.T) {
 }
 
 // TestReviewSecretEchoOnAppend guards a fixed bug: p.secrets only affects snapshots. A
-// later Append fill into the same field reads the whole field back and
-// returns it (data.value), secret prefix included.
+// later Append fill into the same field read the whole field back and
+// returned it (data.value), secret prefix included. Appending to a field that
+// holds a typed secret is now refused outright, and the refusal shows nothing.
 func TestReviewSecretEchoOnAppend(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -98,7 +100,8 @@ func TestReviewSecretEchoOnAppend(t *testing.T) {
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, `"Full name"`)
 	mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: ref}, Text: "x"}))
-	r := mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: ref}, Text: "-suffix", Append: true}))
+	r := p.Fill(tctx(t), FillOptions{Locator: Locator{Target: ref}, Text: "-suffix", Append: true})
+	mustFail(t, r, vault.CodeFieldEditRefused)
 	if strings.Contains(everything(r), reviewSecret) {
 		t.Fatalf("append result leaks the earlier secret: %s", everything(r))
 	}

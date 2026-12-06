@@ -10,7 +10,11 @@
   const g = globalThis;
   const prev = g[C.ctl];
   if (prev) {
-    // Installed again (recording resumed): start over with the new epoch.
+    // Installed again (recording resumed, or a document that sent a stale epoch): start over with
+    // the new epoch. The same script run twice in one document (the immediate run of a new
+    // start-up script and its run for a document that was being created meanwhile) leaves a
+    // running recorder of that epoch alone: restarting it would take a second full snapshot for
+    // nothing.
     prev.restart(C.epoch);
     return;
   }
@@ -137,6 +141,7 @@
     isTop
       ? {
           restart(ep) {
+            if (ep === epoch && stopRec) return;
             halt();
             epoch = ep;
             if (!tooBig) start();

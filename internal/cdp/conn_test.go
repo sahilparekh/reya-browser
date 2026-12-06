@@ -215,7 +215,9 @@ func TestStalledSubscriberDoesNotBlock(t *testing.T) {
 	p99 := lat[len(lat)*99/100]
 	limit := 5 * time.Millisecond
 	if cdp.RaceEnabled {
-		limit = 50 * time.Millisecond
+		// A shared machine running other tests can hold a call for tens of milliseconds;
+		// a subscriber that blocked the reader would hold it for seconds.
+		limit = 250 * time.Millisecond
 	}
 	t.Logf("call latency during flood: p50=%v p99=%v max=%v", lat[len(lat)/2], p99, lat[len(lat)-1])
 	if p99 > limit {

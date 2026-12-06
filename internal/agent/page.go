@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -359,13 +360,14 @@ func nameField(r *action.Result, target string) *action.Result {
 	return r
 }
 
-// looksLikePaths reports whether every item is an absolute file path.
+// looksLikePaths reports whether every item is an absolute file path (in the form of the
+// system the tool runs on, "C:\..." on Windows) or one under the home folder ("~/").
 func looksLikePaths(items []string) bool {
 	if len(items) == 0 {
 		return false
 	}
 	for _, s := range items {
-		if !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") {
+		if !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !filepath.IsAbs(s) {
 			return false
 		}
 	}

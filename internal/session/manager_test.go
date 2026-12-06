@@ -77,7 +77,7 @@ func TestCreateGetListClose(t *testing.T) {
 		t.Errorf("closed event = %v", d)
 	}
 	if present(ephem) {
-		t.Error("the throwaway profile directory is still there")
+		t.Errorf("the throwaway profile directory is still there (closes not confirmed: %q)", h.closeFailures())
 	}
 	select {
 	case <-s.Done():
@@ -809,7 +809,7 @@ func TestReaper(t *testing.T) {
 		t.Fatalf("event = %v", d)
 	}
 	if present(filepath.Join(h.o.EphemeralRoot, idle.ID())) {
-		t.Error("the reaped session's throwaway profile is still there")
+		t.Errorf("the reaped session's throwaway profile is still there (closes not confirmed: %q)", h.closeFailures())
 	}
 	for _, s := range []*Session{paused, dl, held} {
 		if s.State() != StateReady {

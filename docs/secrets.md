@@ -229,10 +229,13 @@ standalone tokens, because shorter strings would hide ordinary text; do not stor
 Only whole values are recognised. A part of a stored value that a page shows (a value cut short, "ends in 4821")
 is not masked, with one exception: for a secret typed in a session that is still open, the word that starts with
 the value's first four characters, or ends with its last four, is hidden too (`[secret:NAME…]`, `[secret:…NAME]`),
-together with the rest of that word. The labels never follow a value further than that: the masking of text the
-agent can influence does not change with each further character of a guess, so masked output itself cannot be used
-to test guesses of a secret one character at a time. Text is masked whole before anything shortens it, so a cut
-never leaves the start of a value showing.
+together with the rest of that word. The labels never follow a value further than that. So what masking does to
+text the agent controls tells it only whether that text holds the whole value, or a word that starts with the value's
+first four characters or ends with its last four; it does not change with any other character of a guess, so masked
+output cannot be used to test guesses of a secret one character at a time. Text is masked whole before anything
+shortens it, so a cut never leaves the start of a value showing. Masking recognises a value only in these forms, so
+the field a secret was typed into cannot be edited (see [A field that holds a secret](#a-field-that-holds-a-secret)):
+a value with a character put inside it, or an end cut off, would be recognised by neither rule.
 
 A page can show a value split over several text nodes, as the usual one-time-code widget does (one digit per box).
 Snapshots join runs of short text nodes (up to four characters each, with and without their white space) and mask
@@ -248,6 +251,43 @@ screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.
 
 Typed text that holds a stored value in clear, on a site the secret does not allow, is refused with
 `SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself.
+
+### A field that holds a secret
+
+A field a secret was typed into (by `fill`, `act type`, or a one-time code across code boxes) holds exactly what was
+typed until a `fill` replaces its whole value. Nothing else may change part of it, since a value with one character
+put inside it, or with an end cut off, is recognised by no masking rule, and whatever the page then does with the
+field (a form sent with GET, a title, an echo, a request) would show it. Refused with `SECRET_FIELD_EDIT_REFUSED`:
+
+- Every key in `act press` (and in `batch` steps and replays) that goes to such a field, except Escape, and
+  Enter, Tab and Shift+Tab in a single-line field (they submit or leave, and change nothing). The keys allowed are a
+  short list; every other key and chord is refused, whatever it would do: letters, Space, Backspace, Delete, arrows,
+  Home and End, select-all, word and line deletion, Insert.
+- `act type` into such a field (text is added to what a field holds), and a `fill` with `append`.
+- Undo and redo chords on any field of a tab that holds a typed secret, since they could bring a replaced value back.
+- A drag that could carry text or a link (it starts on selected text, a form field, an editable element, a link, an
+  image, a frame or a draggable element), and a raw `act mouse` press on such a thing, in a tab that holds a typed
+  secret: a drop lands inside a field's text where the pointer is.
+- A wheel turn while such a field has the focus and is a number field (the wheel steps its value).
+
+Each key is checked against the element that has the focus when it goes out, whether the action names a target or
+not, and however the focus got there (a target, a click, a Tab, the page itself): the focus is followed into frames
+and open shadow roots. The characters `fill` and `act type` send to other fields are checked one by one the same
+way, so focus that moves part-way (a page that moves it on by itself) cannot carry the rest into a locked field.
+When the element that has the focus cannot be told in a tab that holds a typed secret (a lookup failed, a frame went
+away, the focus is in a closed shadow root beside such a field), the key is refused. The check looks only at whether
+the field was marked when the secret was typed into it (and whether a field is empty, below), never at what it holds
+or how that compares with a secret.
+
+A `fill` that replaces the whole value is how such a field changes: with another secret it stays locked, with plain
+text it is unlocked and takes keys again. A one-time code typed into code boxes locks each box. When a reload or
+history back or forward loads a page again into an entry a secret was typed in, the browser may put the value back
+into a text field of the new page (see [Once a secret is typed](#once-a-secret-is-typed)), which the service never
+typed into: while the tab shows that entry, every field of that page that holds text is treated the same way until a
+`fill` replaces its value (an empty field, and one the tool typed into from empty, takes keys as usual).
+
+This holds with either `secrets.eval_guard` setting: it is about the field, not about script. The check and the key
+are two messages: a page script that moves the focus between them decides where the key goes.
 
 ### Once a secret is typed
 
@@ -340,7 +380,8 @@ anything, and the session's downloads stay upload sources. It gives up everythin
 the next page of a GET form, the site's storage, cookies, `window.name` (in the same tab on another site too),
 pages the server echoes the value into and files a page saved, in this session and in later sessions of a kept
 profile, are all open to script, which can return the value in a form masking does not recognise. Touched sites
-and covered tabs are still recorded (and the sites stored), and paste stays refused as below. Only the operator can
+and covered tabs are still recorded (and the sites stored), paste stays refused as below, and a field that holds a
+secret stays locked against edits (see [A field that holds a secret](#a-field-that-holds-a-secret)). Only the operator can
 set it (configuration file, environment or flag); no tool argument changes it.
 
 ### Files
@@ -370,7 +411,8 @@ would be readable there by `eval`. So:
   Select-all is not refused: selecting moves nothing.
 - On such a tab, a drag (`act drag`) that starts on a form field or an editable element, or while text is selected,
   is refused, and so is a raw `act mouse` press while text is selected (pressing on a selection starts dragging it).
-  Other drags work.
+  Other drags work, except that in a tab that holds a typed secret a drag that could carry text or a link is refused
+  under either setting (see [A field that holds a secret](#a-field-that-holds-a-secret)).
 - Paste chords (Control or Meta with V, Shift+Insert, the macOS paste commands) are refused on every tab of a
   session that has typed a secret (or whose kept profile carries secret sites), since what the clipboard holds
   cannot be told; and in every session with a window, whose clipboard is the person's own and may hold a password
@@ -488,10 +530,13 @@ The limits, which the rules above do not close:
 - A screenshot can show a secret drawn in a canvas, an image or a video, and a page can draw a typed value that
   way.
 - A site that displays a typed value back as text in a form masking does not recognise (reversed, hashed, split by
-  markup it does not join, or partly) shows it in snapshots and `read`, though no agent script can make it do so.
-  That includes a site a covered tab goes to: its own script can read what the window holds (`window.name`) and
-  show it transformed. The rule refuses the agent's script there, not the site's own; open a new tab for other
-  sites rather than moving a tab that held a secret.
+  markup it does not join, or partly) shows it in snapshots and `read`. The agent cannot edit the typed value (see
+  [A field that holds a secret](#a-field-that-holds-a-secret)) or run script on the site, but the site's own script
+  decides what it shows.
+- A value the allowed site itself sends to another site (in an address, a form, a frame, or `window.name` in a tab
+  that moves on) can be shown there in a changed form by that site's own script, and the agent may have written that
+  site; its server has the value anyway. The rule refuses the agent's script on a covered tab, not a site's own; open
+  a new tab for other sites rather than moving a tab that held a secret.
 - What the service does not see does not make a site touched, and script there is allowed: a value sent in a form
   masking does not recognise (hashed, encrypted, encoded some other way, split over several requests); a request
   body the browser does not report (a large or streamed upload); traffic the browser does not report to the service

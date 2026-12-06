@@ -21,7 +21,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 
 <!-- BEGIN GENERATED: errors (docs/gen; do not edit by hand) -->
 
-247 codes.
+248 codes.
 
 | Code | HTTP | Retry | Meaning | Declared in |
 |---|---|---|---|---|
@@ -199,6 +199,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_DOMAIN_DENIED` | 200 | after acting on the hint | The target frame's origin is not in the secret's domains. | vault |
 | `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now). | vault |
 | `SECRET_EXISTS` | 200 | after acting on the hint | The name belongs to a secret that exists already; a request only ever creates a new one. | runtime |
+| `SECRET_FIELD_EDIT_REFUSED` | 200 | after acting on the hint | Keys, text, undo or a drop that could change part of a field holding a typed secret; only a fill that replaces the whole value changes it. | vault |
 | `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not. | vault |
 | `SECRET_INSECURE_ORIGIN` | 200 | after acting on the hint | An http: origin and the pattern did not opt in to http. | vault |
 | `SECRET_KIND_MISMATCH` | 200 | after acting on the hint | The placeholder form does not fit the secret's kind. | vault |

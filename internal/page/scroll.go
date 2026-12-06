@@ -139,6 +139,9 @@ func (p *Page) Scroll(ctx context.Context, o ScrollOptions) *action.Result {
 		if h := p.human(); h != nil {
 			wdx, wdy = h.WheelDistance(ctx, dx, dy)
 		}
+		if err := p.fieldLock(ctx, nil, lockWheel); err != nil {
+			return err
+		}
 		if err := p.drv.Move(ctx, p.s, at, 0); err != nil {
 			return err
 		}
@@ -290,6 +293,9 @@ func (p *Page) Drag(ctx context.Context, o DragOptions) *action.Result {
 		if err := p.dragGuard(ctx, src.h); err != nil {
 			return err
 		}
+		if err := p.dropLock(ctx, src.h, input.Point{}); err != nil {
+			return err
+		}
 		steps := o.Steps
 		if steps <= 0 {
 			steps = 12
@@ -343,6 +349,14 @@ func (p *Page) Mouse(ctx context.Context, o MouseOptions) *action.Result {
 		if strings.EqualFold(o.Action, "down") {
 			// A press on selected text starts dragging it.
 			if err := p.dragGuard(ctx, nil); err != nil {
+				return err
+			}
+			if err := p.dropLock(ctx, nil, at); err != nil {
+				return err
+			}
+		}
+		if strings.EqualFold(o.Action, "wheel") {
+			if err := p.fieldLock(ctx, nil, lockWheel); err != nil {
 				return err
 			}
 		}

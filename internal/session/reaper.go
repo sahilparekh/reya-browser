@@ -67,6 +67,8 @@ func (m *Manager) Reap(ctx context.Context) []string {
 		m.closeSession(ctx, s, ReasonIdle, nil)
 		ids = append(ids, s.id)
 	}
+	// Throwaway profiles kept after an incomplete close are looked at again (see leftovers.go).
+	m.kickLeftovers()
 	return ids
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/browserslot"
 	"github.com/sahilparekh/reya-browser/internal/config"
+	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
@@ -64,6 +65,7 @@ func reviewService(t *testing.T, launch func(*runtime.Options)) (*runtime.Servic
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		svc.Close(ctx)
+		logCloseFailures(t, logs)
 	})
 	// Host secrets belong to sessions: they are granted to the agents these tests call as, and
 	// reach each session that agent holds.
@@ -76,6 +78,19 @@ func reviewService(t *testing.T, launch func(*runtime.Options)) (*runtime.Servic
 		}
 	}
 	return svc, New(svc), logs
+}
+
+// logCloseFailures reports every browser close the service's log says could not be confirmed
+// (BROWSER_CLOSE_INCOMPLETE), with the whole error and the close's timeline, so that what fails
+// after it (a temporary directory that cannot be removed while a process holds it) says why. A
+// close like that is not a failure of the test by itself.
+func logCloseFailures(t testing.TB, logs *syncLog) {
+	t.Helper()
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, "could not be confirmed gone") || strings.Contains(l, string(launcher.CodeCloseIncomplete)) {
+			t.Logf("browser close: %s", l)
+		}
+	}
 }
 
 type syncLog struct {

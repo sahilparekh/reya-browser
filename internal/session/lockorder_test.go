@@ -135,7 +135,10 @@ func TestSessionLocksDoNotDeadlockUnderLoad(t *testing.T) {
 	loop(func() {
 		b, _ := caller("b")
 		if s, _, err := h.m.Create(ctx, b, Config{}); err == nil {
-			_, _, _ = h.m.Close(ctx, b, s.id, false)
+			if _, _, err := h.m.Close(ctx, b, s.id, false); err != nil {
+				// Tolerated in this stress loop (it checks the lock order), but said.
+				t.Logf("closing %s: %v", s.id, err)
+			}
 		}
 	})
 	time.Sleep(time.Second)

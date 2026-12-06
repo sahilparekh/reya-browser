@@ -564,15 +564,71 @@ func (s *Store) encode(e *Entry) []byte {
 		err = errors.New("the masker is not working")
 	}
 	if err == nil && s.o.Masker != nil {
-		b = s.o.Masker.MaskBytes(b)
-		if !json.Valid(b) {
-			err = errors.New("masked line is not JSON")
+		if b = s.maskEntry(e); b == nil {
+			err = errors.New("masked line is not an entry")
 		}
 	}
 	if err != nil || len(b) > maxLineBytes {
 		b = withheld(e)
 	}
 	return append(b, '\n')
+}
+
+// maskEntry encodes e and masks the whole line once more as bytes, and returns nil when the
+// masked line no longer decodes as an entry. The store's own fields (version, ids, sequence
+// number, time, duration, outcome, step, sizes, screenshot paths) are set aside while the line
+// is masked and put back afterwards: they are not text anyone wrote, and a run of digits in them
+// that happens to be a piece of a typed secret (its last four characters "9931" inside a
+// timestamp's fraction, a duration or a size) would otherwise become a label, turning the line
+// into one that no longer decodes, and the entry would be missing from what is read back.
+func (s *Store) maskEntry(e *Entry) []byte {
+	c := *e
+	c.V, c.ID, c.Seq, c.Session, c.TS, c.MS, c.OK = 0, "", 0, "", time.Time{}, 0, false
+	c.Parent, c.Step, c.Private, c.Thumbs = "", nil, false, nil
+	if r := e.Result; r != nil {
+		rc := *r
+		rc.Changed, rc.TextBytes, rc.DataBytes = false, 0, 0
+		if sn := r.Snapshot; sn != nil {
+			snc := *sn
+			snc.Refs, snc.Bytes, snc.Truncated = 0, 0, false
+			rc.Snapshot = &snc
+		}
+		rc.Artifacts = slices.Clone(r.Artifacts)
+		for i := range rc.Artifacts {
+			rc.Artifacts[i].Bytes = 0
+		}
+		c.Result = &rc
+	}
+	b, err := marshal(&c)
+	if err != nil {
+		return nil
+	}
+	b = s.o.Masker.MaskBytes(b)
+	var out Entry
+	if !json.Valid(b) || json.Unmarshal(b, &out) != nil {
+		return nil
+	}
+	out.V, out.ID, out.Seq, out.Session, out.TS, out.MS, out.OK = e.V, e.ID, e.Seq, e.Session, e.TS, e.MS, e.OK
+	out.Parent, out.Step, out.Private, out.Thumbs = e.Parent, e.Step, e.Private, e.Thumbs
+	if (out.Result == nil) != (e.Result == nil) {
+		return nil
+	}
+	if r, o := e.Result, out.Result; r != nil {
+		o.Changed, o.TextBytes, o.DataBytes = r.Changed, r.TextBytes, r.DataBytes
+		if (o.Snapshot == nil) != (r.Snapshot == nil) || len(o.Artifacts) != len(r.Artifacts) {
+			return nil
+		}
+		if r.Snapshot != nil {
+			o.Snapshot.Refs, o.Snapshot.Bytes, o.Snapshot.Truncated = r.Snapshot.Refs, r.Snapshot.Bytes, r.Snapshot.Truncated
+		}
+		for i := range r.Artifacts {
+			o.Artifacts[i].Bytes = r.Artifacts[i].Bytes
+		}
+	}
+	if b, err = marshal(&out); err != nil {
+		return nil
+	}
+	return b
 }
 
 // withheld is the line kept for an entry that could not be checked for secret values: its
@@ -594,22 +650,37 @@ func withheld(e *Entry) []byte {
 var toolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // remask masks a stored line again for reading: a value the masker learned after the line was
-// written is hidden too. It returns nil for a line that is not an entry, and a withheld entry for
-// one that the masker leaves unreadable (or when the masker does not work).
+// written is hidden too (the store's own fields are left as they are, see maskEntry). It returns
+// nil for a line that is not JSON, and a withheld entry for one that the masker leaves
+// unreadable, when the masker does not work, or for a line that does not decode as an entry (one
+// an older build wrote with a label in its timestamp): an entry that was written is never
+// missing from what is read back.
 func (s *Store) remask(line []byte) []byte {
 	if !json.Valid(line) {
 		return nil
+	}
+	var e Entry
+	if err := json.Unmarshal(line, &e); err != nil {
+		var h struct {
+			V       int    `json:"v"`
+			ID      string `json:"id"`
+			Seq     int64  `json:"seq"`
+			Session string `json:"session"`
+			Tool    string `json:"tool"`
+			MS      int64  `json:"ms"`
+			OK      bool   `json:"ok"`
+		}
+		_ = json.Unmarshal(line, &h)
+		return withheld(&Entry{V: h.V, ID: h.ID, Seq: h.Seq, Session: h.Session, Tool: h.Tool, MS: h.MS, OK: h.OK})
 	}
 	if s.o.Masker == nil {
 		return line
 	}
 	if s.maskerReady() {
-		if b := s.o.Masker.MaskBytes(line); json.Valid(b) {
+		if b := s.maskEntry(&e); b != nil {
 			return b
 		}
 	}
-	var e Entry
-	_ = json.Unmarshal(line, &e)
 	return withheld(&e)
 }
 

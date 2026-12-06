@@ -87,7 +87,10 @@ func TestReviewShutdownDuringCreateLeaksBrowser(t *testing.T) {
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_, _ = sup.Close(ctx, true)
+			if _, err := sup.Close(ctx, true); err != nil {
+				// The browser is ended here only to clean up: its close is not what the test checks.
+				t.Logf("closing the leaked browser: %v", err)
+			}
 		})
 	}
 	if sup != nil && sup.State() == supervisor.StateRunning {

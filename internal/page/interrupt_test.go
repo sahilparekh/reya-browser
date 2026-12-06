@@ -139,8 +139,10 @@ func TestHoldsSecretFollowsDocuments(t *testing.T) {
 		t.Fatal("SecretChanged did not fire when the secret was typed")
 	}
 	changed = p.SecretChanged()
-	// A key press in the field makes its frame navigate to another site.
-	mustOK(t, p.Press(tctx(t), PressOptions{Locator: Locator{Target: ref}, Keys: "a", Common: Common{Observe: "none"}}))
+	// A key press in the field makes its frame navigate to another site
+	// (Enter: the only keys a field holding a typed secret takes are ones
+	// that change nothing in it).
+	mustOK(t, p.Press(tctx(t), PressOptions{Locator: Locator{Target: ref}, Keys: "Enter", Common: Common{Observe: "none"}}))
 	select {
 	case <-changed:
 	case <-time.After(scaled(10 * time.Second)):

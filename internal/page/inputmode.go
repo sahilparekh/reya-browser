@@ -102,8 +102,9 @@ func (p *Page) selectBudget(ctx context.Context) time.Duration {
 // one-time code typed into a row of single-character boxes (codeBoxes): its
 // characters go one by one, each re-checked, as the focus moves from box to
 // box. Text the agent gave in clear is typed key by key, as before (checked
-// before every character when a secret is in the same value).
-func (p *Page) typeSensitive(ctx context.Context, f field, text string, pin *secretPin, secret bool, kind string) (dropped int, err error) {
+// before every character when a secret is in the same value, else with
+// guard, the field lock's check).
+func (p *Page) typeSensitive(ctx context.Context, f field, text string, pin *secretPin, secret bool, kind string, guard func(context.Context) error) (dropped int, err error) {
 	if f.singleLine() {
 		text = strings.Map(func(r rune) rune {
 			if r == '\r' || r == '\n' {
@@ -117,6 +118,9 @@ func (p *Page) typeSensitive(ctx context.Context, f field, text string, pin *sec
 		return dropped, nil
 	}
 	check := pin.checkFn(p)
+	if check == nil {
+		check = guard
+	}
 	if secret && pin == nil {
 		return dropped, secretTargetChanged("the field's document could not be read")
 	}

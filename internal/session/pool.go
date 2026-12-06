@@ -864,9 +864,17 @@ func (m *Manager) endWarm(e *warmEntry, kill bool) {
 	if rep.ConfirmedGone {
 		e.eph.remove(m.log)
 	} else {
-		e.eph.unlock()
+		m.keepLeftover(e.id, e.eph, warmRecheck(e.pre.Browser()))
 	}
 	m.releasePoolID(e.id)
+}
+
+// warmRecheck looks again at a warm browser whose close could not confirm it gone (see
+// leftovers.go).
+func warmRecheck(b *launcher.Browser) func(ctx context.Context) (launcher.CloseReport, error) {
+	return func(ctx context.Context) (launcher.CloseReport, error) {
+		return b.Close(ctx, launcher.CloseOptions{Kill: true, KeepUserDataDir: true})
+	}
 }
 
 // stopPool ends the pool: no launch from now on, the one in flight is cancelled, and every
@@ -988,7 +996,7 @@ func (m *Manager) launchWarm(ctx context.Context, s *Session, w *warmEntry) (err
 		s.launchNotices = nil
 		s.mu.Unlock()
 		if !rep.ConfirmedGone {
-			w.eph.unlock()
+			m.keepLeftover(w.id, w.eph, warmRecheck(w.pre.Browser()))
 			m.log.Warn("a warm browser that could not be handed out could not be confirmed gone; its profile is kept",
 				"session", s.id, "err", err)
 			if !errors.Is(err, errClosedWhileStarting) && ctx.Err() == nil {
