@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,6 +109,9 @@ func TestRotationFailureAndConcurrentReads(t *testing.T) {
 
 // A log that cannot be opened is not tried again on every command, and leaves no directory.
 func TestFailedOpenIsNotRetriedAtOnce(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("os.Chmod cannot make a folder unwritable on Windows: it sets the read-only attribute, which folders ignore")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("permissions do not apply to root")
 	}

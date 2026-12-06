@@ -23,12 +23,12 @@ func lockDir(dir string) (func(), error) {
 		return nil, err
 	}
 	h := windows.Handle(f.Fd())
-	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, new(windows.Overlapped)); err != nil {
+	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, osperm.LockOverlapped()); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return func() {
-		_ = windows.UnlockFileEx(h, 0, 1, 0, new(windows.Overlapped))
+		_ = windows.UnlockFileEx(h, 0, 1, 0, osperm.LockOverlapped())
 		_ = f.Close()
 	}, nil
 }

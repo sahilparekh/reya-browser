@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // Independent review tests: each pins a property found broken or missing in
@@ -385,9 +386,8 @@ func TestReviewSaveBodyFileModesAndNoTempLeft(t *testing.T) {
 	if _, err := g.rec.SaveBody(g.ctx, "r1", p); err != nil {
 		t.Fatal(err)
 	}
-	fi, _ := os.Stat(p)
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v", fi.Mode())
+	if m := permtest.Perm(t, p); m != 0o600 {
+		t.Errorf("mode %v", m)
 	}
 	ents, _ := os.ReadDir(exp)
 	if len(ents) != 1 {

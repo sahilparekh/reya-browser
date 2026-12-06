@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -278,12 +279,12 @@ func systemTable(goos, home string, getenv func(string) string) []candidateSpec 
 	case "darwin":
 		roots := []string{"/Applications"}
 		if home != "" {
-			roots = append(roots, filepath.Join(home, "Applications"))
+			roots = append(roots, path.Join(home, "Applications")) // slash paths: the darwin table resolves on any host
 		}
 		var out []candidateSpec
 		for _, app := range macApps {
 			for _, r := range roots {
-				out = append(out, candidateSpec{channel: app.channel, path: filepath.Join(r, app.rel)})
+				out = append(out, candidateSpec{channel: app.channel, path: path.Join(r, app.rel)})
 			}
 		}
 		return out

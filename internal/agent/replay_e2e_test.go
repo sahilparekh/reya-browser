@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/record"
 	"github.com/sahilparekh/reya-browser/internal/record/replay"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
@@ -149,8 +150,8 @@ func TestReplayRealBrowser(t *testing.T) {
 	if e := s.Steps[3].Expect; e == nil || e.URL != "https://app.test/rp/home" {
 		t.Errorf("the sign-in click expects %+v", e)
 	}
-	if fi, _ := os.Stat(path); fi == nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("script file mode %v", fi)
+	if m := permtest.Perm(t, path); m != 0o600 {
+		t.Errorf("script file mode %v", m)
 	}
 	// Saving again under the same name never overwrites.
 	if _, res := r.call("record", `{"action":"save","name":"app.test/login"}`); !res.IsError() || res.Error.Code != replay.CodeExists {

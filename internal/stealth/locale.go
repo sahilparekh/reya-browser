@@ -429,13 +429,22 @@ func CheckTimezone(name string) error {
 			return fmt.Errorf("%q is not a known time zone (names are case-sensitive)", name)
 		}
 	}
-	if db.root != "" {
+	if db.root != "" || goTZData() {
+		// Go's own database (a zip file, or one embedded in the binary) matches names exactly,
+		// so it also refuses "europe/berlin" where no system database exists (Windows).
 		if _, err := time.LoadLocation(name); err != nil {
-			return fmt.Errorf("%q is not a known time zone", name)
+			return fmt.Errorf("%q is not a known time zone (names are case-sensitive)", name)
 		}
 	}
 	return nil
 }
+
+// goTZData reports whether Go's time zone database can be read (without a system one, as on
+// Windows): when it cannot, names are only checked for their form.
+var goTZData = sync.OnceValue(func() bool {
+	_, err := time.LoadLocation("Europe/Berlin")
+	return err == nil
+})
 
 func dropDigits(r rune) rune {
 	if r >= '0' && r <= '9' {

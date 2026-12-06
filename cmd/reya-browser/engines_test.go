@@ -38,6 +38,11 @@ func fakeCfTZip(t *testing.T, p cft.Platform, version string) []byte {
 			ent{name: fw + "Versions/Current", target: version},
 			ent{name: fw + "Google Chrome for Testing Framework", target: "Versions/Current/Google Chrome for Testing Framework"},
 		)
+	} else if strings.HasPrefix(string(p), "win") {
+		// Windows reads the version from the executable's version resource, or failing that
+		// from the <version>.manifest file beside it, as the real archive has.
+		ents = append(ents, ent{name: top + "chrome.exe", body: script, mode: 0o755},
+			ent{name: top + version + ".manifest", body: "<assembly/>"})
 	} else {
 		ents = append(ents, ent{name: top + "chrome", body: script, mode: 0o755})
 	}

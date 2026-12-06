@@ -832,6 +832,11 @@ func TestSweepRefusesRootsThatAreTooWide(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	if runtime.GOOS == "windows" {
+		// os.UserHomeDir reads USERPROFILE there; browsers keep profiles under LOCALAPPDATA.
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	}
 	victim := bystander(t, filepath.Join(home, "other-app", "profile"))
 	link := filepath.Join(t.TempDir(), "to-home")
 	permtest.Symlink(t, home, link)

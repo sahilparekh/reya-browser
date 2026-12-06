@@ -475,7 +475,11 @@ func TestLocalFileSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk := &clock{t: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)}
-	for _, u := range []string{src, "file://" + filepath.ToSlash(src)} {
+	fileURL := "file://" + filepath.ToSlash(src)
+	if runtime.GOOS == "windows" {
+		fileURL = "file:///" + filepath.ToSlash(src) // file:///C:/...
+	}
+	for _, u := range []string{src, fileURL} {
 		// Local files are imported even in never mode: that is not a download.
 		p := newProvider(t, Options{URL: u, Mode: ModeNever, Now: clk.Now})
 		r := lookup(t, p, "1.0.1.1")

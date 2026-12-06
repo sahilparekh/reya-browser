@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
 )
@@ -98,9 +99,8 @@ func TestReviewUnmarkKeepsFilePrivate(t *testing.T) {
 	if err != nil || !slices.Equal(left, []string{"*", "idp.test"}) {
 		t.Fatalf("unmark app.test = %v %v", left, err)
 	}
-	fi, err := os.Stat(file)
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("marks file after the edit: %v %v", fi, err)
+	if m := permtest.Perm(t, file); m != 0o600 {
+		t.Fatalf("marks file after the edit: mode %v", m)
 	}
 	ents, _ := os.ReadDir(filepath.Dir(file))
 	for _, e := range ents {

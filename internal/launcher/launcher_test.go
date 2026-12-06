@@ -457,8 +457,7 @@ func assertNoProfilesLeft(t *testing.T, root string) {
 
 func TestManagedRootsMustNotBeTooWide(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setFakeHome(t, home)
 	link := filepath.Join(t.TempDir(), "to-home")
 	permtest.Symlink(t, home, link)
 	def := DefaultChromeDirs()

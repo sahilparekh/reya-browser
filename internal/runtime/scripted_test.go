@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 )
 
@@ -100,8 +101,8 @@ func TestUnmarkScriptedSites(t *testing.T) {
 		t.Fatalf("unmark = %v %v", left, err)
 	}
 	file := filepath.Join(store.Root(), "p1", scriptedFile)
-	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("marks file: %v %v", fi, err)
+	if m := permtest.Perm(t, file); m != 0o600 {
+		t.Fatalf("marks file: mode %v", m)
 	}
 	r, err := UnmarkScriptedSitesReport(store, "p1", "app.test")
 	if err != nil || !slices.Equal(r.NotMarked, []string{"app.test"}) || len(r.Cleared) != 0 {

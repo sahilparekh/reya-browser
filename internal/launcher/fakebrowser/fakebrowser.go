@@ -34,6 +34,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,6 +163,11 @@ func run(cfg Config) int {
 	if in == nil || out == nil {
 		fmt.Fprintln(os.Stderr, "fakebrowser: no debugging pipe")
 		return 3
+	}
+	if runtime.GOOS == "windows" {
+		// Diagnostic for start-up timeouts on Windows: a launch that times out with this line as
+		// the browser's last output had a running fake, so the delay was not in starting it.
+		fmt.Fprintln(os.Stderr, "fakebrowser: serving the debugging pipe")
 	}
 	children := startChildren(cfg)
 	defer func() {

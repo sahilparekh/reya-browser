@@ -34,5 +34,26 @@ func Perm(t testing.TB, path string) fs.FileMode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return perm(path, fi)
+	return report(t, path, fi)
+}
+
+// LPerm is Perm without following a final link (like os.Lstat).
+func LPerm(t testing.TB, path string) fs.FileMode {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report(t, path, fi)
+}
+
+// report returns perm and, on Windows, logs the access list of a file that is not private, so
+// a failing assertion says who else can reach it.
+func report(t testing.TB, path string, fi fs.FileInfo) fs.FileMode {
+	t.Helper()
+	m := perm(path, fi)
+	if runtime.GOOS == "windows" && m&0o077 != 0 {
+		t.Logf("%s is not private: %s", path, describe(path))
+	}
+	return m
 }

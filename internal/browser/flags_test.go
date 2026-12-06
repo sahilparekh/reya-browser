@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
-const udd = "/data/profiles/work/user-data"
+var udd = testpath.Abs("/data/profiles/work/user-data")
 
 // TestBuildFlagsExact (exact argv): representative hosts produce exactly the
 // documented command line, in order.

@@ -2,6 +2,7 @@ package tabs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -856,8 +857,14 @@ func TestDownloadBehaviorIsApplied(t *testing.T) {
 		}
 	}
 	real, _ := filepath.EvalSymlinks(dir)
-	if len(calls) != 2 || calls[1] != string(first.Params) || !strings.Contains(calls[1], real) {
-		t.Errorf("calls %v", calls)
+	var got struct {
+		DownloadPath string `json:"downloadPath"`
+	}
+	if len(calls) == 2 {
+		_ = json.Unmarshal([]byte(calls[1]), &got) // the path is JSON-escaped (backslashes on Windows)
+	}
+	if len(calls) != 2 || calls[1] != string(first.Params) || got.DownloadPath != real {
+		t.Errorf("calls %v (download path %q, want %q)", calls, got.DownloadPath, real)
 	}
 	if fi, err := os.Stat(dir); err != nil || permtest.Perm(t, dir) != 0o700 {
 		t.Errorf("download folder %v %v", fi.Mode(), err)

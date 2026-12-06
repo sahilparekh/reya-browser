@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -412,7 +413,11 @@ func TestEndToEndAgentFlows(t *testing.T) {
 	snap = e.must("snapshot", map[string]any{})
 	e.must("click", map[string]any{"target": ref(t, snap, "link", "Export CSV")})
 	text = e.must("wait", map[string]any{"for": "download", "timeout_ms": 20000 * int(slow())})
-	pm := regexp.MustCompile(`(/\S+report[^\s]*\.csv)`).FindStringSubmatch(text)
+	pathRE := `(/\S+report[^\s]*\.csv)`
+	if goruntime.GOOS == "windows" {
+		pathRE = `([A-Za-z]:\\\S+report[^\s]*\.csv)` // a drive path, not the URL's "//host/..."
+	}
+	pm := regexp.MustCompile(pathRE).FindStringSubmatch(text)
 	if pm == nil {
 		t.Fatalf("no download path:\n%s", text)
 	}

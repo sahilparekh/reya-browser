@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -768,7 +767,8 @@ func TestKeysRecheckedOnEveryUse(t *testing.T) {
 	if _, err := k.Secret("wh_1"); err == nil {
 		t.Error("symbolic link accepted")
 	}
-	if _, err := openNoFollow(k.Path()); err == nil && goruntime.GOOS != "windows" { // no O_NOFOLLOW there
+	if f, err := openNoFollow(k.Path()); err == nil {
+		f.Close()
 		t.Error("openNoFollow followed a symbolic link")
 	}
 }

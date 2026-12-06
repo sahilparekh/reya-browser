@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -89,7 +90,10 @@ func (s *Store) refreshLocked() error {
 		return nil
 	}
 	if err == nil && s.stat != nil && s.err == nil && os.SameFile(fi, s.stat) && fi.ModTime().Equal(s.stat.ModTime()) &&
-		fi.Size() == s.stat.Size() && fi.Mode() == s.stat.Mode() {
+		fi.Size() == s.stat.Size() && fi.Mode() == s.stat.Mode() &&
+		// On Windows a change of the access list leaves time, size and mode as they were, so the
+		// privacy of an unchanged file is checked again on every use.
+		(runtime.GOOS != "windows" || checkPrivateFile(fi, s.path) == nil) {
 		return nil
 	}
 	keys, order, rfi, rerr := readFile(s.path, fi, err)

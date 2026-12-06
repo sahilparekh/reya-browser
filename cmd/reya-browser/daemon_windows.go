@@ -48,3 +48,7 @@ func signalProcess(pid int, start uint64, _ bool) error {
 
 // oNoFollow: Windows has no O_NOFOLLOW; openLogFile refuses a link with Lstat before opening.
 const oNoFollow = 0
+
+// errAddrInUseOS is the error Windows gives for a port in use (syscall.EADDRINUSE is a
+// stand-in value there that sockets never return).
+var errAddrInUseOS error = windows.WSAEADDRINUSE

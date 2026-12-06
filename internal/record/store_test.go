@@ -16,6 +16,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 const canary = "Zq9-Canary-Value-77"
@@ -125,8 +126,8 @@ func TestAppendReadAndMask(t *testing.T) {
 		if fi.IsDir() {
 			want = 0o700
 		}
-		if fi.Mode().Perm() != want {
-			t.Errorf("%s mode %v, want %v", p, fi.Mode().Perm(), want)
+		if m := permtest.LPerm(t, filepath.Join(s.Root(), p)); m != want {
+			t.Errorf("%s mode %v, want %v", p, m, want)
 		}
 	}
 }
@@ -301,8 +302,8 @@ func TestExport(t *testing.T) {
 	if _, n, err := s.ExportFile(context.Background(), "work", out, ExportOptions{}); err != nil || n == 0 {
 		t.Fatalf("export file: %d %v", n, err)
 	}
-	if fi, _ := os.Stat(out); fi.Mode().Perm() != 0o600 {
-		t.Errorf("trace mode %v", fi.Mode().Perm())
+	if m := permtest.Perm(t, out); m != 0o600 {
+		t.Errorf("trace mode %v", m)
 	}
 	if _, _, err := s.ExportFile(context.Background(), "work", out, ExportOptions{}); action.CodeOf(err) != CodeExportPathDenied {
 		t.Errorf("overwrite: %v", err)

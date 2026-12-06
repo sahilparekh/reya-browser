@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 // Regression test; the comment describes the behavior before the fix.
@@ -105,7 +106,7 @@ func FuzzReviewNormalizeName(f *testing.F) {
 		f.Add(s)
 	}
 	re := regexp.MustCompile(NamePattern)
-	root := "/managed/root"
+	root := testpath.Abs("/managed/root")
 	f.Fuzz(func(t *testing.T, in string) {
 		n, err := NormalizeName(in)
 		if err != nil {
@@ -230,7 +231,7 @@ func FuzzReviewSanitizePrefs(f *testing.F) {
 		if err := SanitizePrefs(ud); err != nil {
 			t.Fatalf("SanitizePrefs(%q): %v", in, err)
 		}
-		if err := WriteDownloadPrefs(ud, "/tmp/dl"); err != nil {
+		if err := WriteDownloadPrefs(ud, testpath.Abs("/tmp/dl")); err != nil {
 			t.Fatalf("WriteDownloadPrefs: %v", err)
 		}
 		out := decodeNum(t, mustRead(t, path))

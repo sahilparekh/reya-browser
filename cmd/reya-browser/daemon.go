@@ -460,7 +460,7 @@ func serveDaemon(ctx context.Context, s daemonSetup, stderr io.Writer) int {
 		}
 		listeners = append(listeners, tl)
 		st.HTTP = tl.Addr().String()
-	case errors.Is(err, syscall.EADDRINUSE):
+	case errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, errAddrInUseOS):
 		// Another program holds the port, perhaps for a moment. The socket still serves, and
 		// `start` and `status` say the TCP API is not listening.
 		s.Log.Warn("the TCP listener is off: the port is in use; the API serves on the socket only", "addr", addr, "err", err)

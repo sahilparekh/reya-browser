@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
@@ -137,8 +138,8 @@ func TestReviewScreenshotMasksShadowAndSVGText(t *testing.T) {
 	// The full page and an element capture of the shadow host too.
 	if _, res := r.call("screenshot", `{"full_page":true,"format":"png","save":true}`); res.IsError() || len(res.Artifacts) != 1 {
 		t.Fatalf("full page with save: %+v", res.Error)
-	} else if fi, err := os.Stat(res.Artifacts[0].Path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("saved screenshot %s: %v %v", res.Artifacts[0].Path, fi, err)
+	} else if m := permtest.Perm(t, res.Artifacts[0].Path); m != 0o600 {
+		t.Errorf("saved screenshot %s: mode %v", res.Artifacts[0].Path, m)
 	}
 }
 

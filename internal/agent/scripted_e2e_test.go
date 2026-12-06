@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/testsite"
 )
@@ -199,8 +201,11 @@ func TestScriptedMarksPersistAcrossSessions(t *testing.T) {
 	r.plant("m1")
 	r.must("session", `{"action":"close","name":"m1"}`)
 	file := filepath.Join(r.svc.Dirs().Data, "profiles", "marked", "scripted-sites.json")
-	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the marks were not stored beside the profile: %v %v", fi, err)
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("the marks were not stored beside the profile: %v", err)
+	}
+	if m := permtest.Perm(t, file); m != 0o600 {
+		t.Fatalf("the marks file has mode %v", m)
 	}
 	r.must("session", `{"action":"create","name":"m2","profile":"marked"}`)
 	if info := r.sessionInfo("m2"); strings.Join(info.ScriptedSites, ",") != "app.test" {
@@ -323,6 +328,9 @@ func TestScriptedAllSitesMarkIsCleanable(t *testing.T) {
 // Marks that cannot be written beside the profile are reported to the agent in a notice, not
 // only logged.
 func TestScriptedMarksWriteFailureIsReported(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("os.Chmod cannot make a folder unwritable on Windows: it sets the read-only attribute, which folders ignore")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("permissions do not stop root")
 	}

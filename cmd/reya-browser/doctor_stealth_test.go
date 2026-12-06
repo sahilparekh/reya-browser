@@ -127,6 +127,8 @@ func stealthTestEnv(t *testing.T, path string) doctorEnv {
 func TestDoctorStealthExitCodes(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp) // os.TempDir on Windows
+	t.Setenv("TEMP", tmp)
 	env := stealthTestEnv(t, "/opt/chrome")
 	var seen detect.Options
 	env.stealthRun = func(_ context.Context, o detect.Options) (*detect.Report, error) {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -1116,6 +1117,9 @@ func TestReviewJSONMapping(t *testing.T) {
 
 // TestReviewLockFormats: lock targets that a browser writes or might leave.
 func TestReviewLockFormats(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Chrome on Windows keeps no SingletonLock symbolic link; it holds a lockfile open instead")
+	}
 	host, _ := os.Hostname()
 	if host == "" {
 		t.Skip("no host name")
@@ -1317,6 +1321,9 @@ func TestReviewIntegerSerialTypes(t *testing.T) {
 // files should be read.
 func TestReviewFIFOBesideDatabase(t *testing.T) {
 	mkfifo, err := exec.LookPath("mkfifo")
+	if runtime.GOOS == "windows" {
+		err = errors.New("Windows has no FIFOs (an MSYS mkfifo makes an emulation that is a regular file)")
+	}
 	if err != nil {
 		t.Skip("no mkfifo")
 	}

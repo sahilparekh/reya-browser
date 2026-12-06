@@ -9,6 +9,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 func lockedDir(t *testing.T, pid string) (string, func() (string, error)) {
@@ -43,6 +44,7 @@ func TestLockKeptForLiveBrowserWithOtherSpelling(t *testing.T) {
 // TestLockClearedForNonBrowserReusedPID: a live pid that is clearly another program is a reused
 // pid, so the lock is stale.
 func TestLockClearedForNonBrowserReusedPID(t *testing.T) {
+	unixLocks(t)
 	dir, host := lockedDir(t, "4242")
 	sys := newMemSys(Process{PID: 4242, PPID: 1, Start: 7, Exe: "/usr/sbin/sshd", Args: []string{"/usr/sbin/sshd", "-D"}})
 	res, err := clearStaleLocks(sys, dir, LockOptions{}, host)
@@ -54,12 +56,12 @@ func TestLockClearedForNonBrowserReusedPID(t *testing.T) {
 // TestKillInexactListingNeverSignals: when only a joined command line is known (the `ps`
 // fallback), matches are reported with a note and an error code, and nothing is signalled.
 func TestKillInexactListingNeverSignals(t *testing.T) {
-	const dir = "/managed/profiles/my work"
+	dir := testpath.Abs("/managed/profiles/my work")
 	sys := newMemSys(
 		Process{PID: 6000, PPID: 1, Cmdline: "/chrome --user-data-dir=" + dir + " --no-first-run"},
 		Process{PID: 6001, PPID: 6000, Cmdline: "/chrome --type=renderer"},
 	)
-	rep, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, "/managed"))
+	rep, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, testpath.Abs("/managed")))
 	if action.CodeOf(err) != CodeInexactListing {
 		t.Fatalf("err = %v, want %s", err, CodeInexactListing)
 	}
@@ -79,7 +81,7 @@ func TestKillInexactListingNeverSignals(t *testing.T) {
 // TestKillExesRestrictsRoots: with Exes set, only roots running the recorded browser binary are
 // matched; their descendants are included whatever they run.
 func TestKillExesRestrictsRoots(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	sys := newMemSys(
 		Process{PID: 7000, PPID: 1, Start: 1, Exe: "/opt/chrome/chrome", Args: []string{"chrome", "--user-data-dir=" + dir}},
 		Process{PID: 7001, PPID: 7000, Start: 2, Exe: "/opt/chrome/chrome_crashpad_handler", Args: []string{"crashpad"}},
@@ -87,7 +89,7 @@ func TestKillExesRestrictsRoots(t *testing.T) {
 		Process{PID: 7101, PPID: 1, Start: 4, Args: []string{"/usr/bin/tool", "--user-data-dir=" + dir}},
 	)
 	sys.onSignal = func(pid int, _ syscall.Signal, procs map[int]Process) { delete(procs, pid) }
-	o := withRoots(fastKill, "/managed")
+	o := withRoots(fastKill, testpath.Abs("/managed"))
 	o.Exes = []string{"/opt/chrome/chrome"}
 	rep, err := killByUserDataDir(context.Background(), sys, dir, o)
 	if err != nil || !rep.ConfirmedGone {
@@ -104,7 +106,7 @@ func TestKillExesRestrictsRoots(t *testing.T) {
 	// Without Exes, every exact match is a root (previous behaviour).
 	sys2 := newMemSys(Process{PID: 7100, PPID: 1, Start: 3, Exe: "/usr/bin/python3", Args: []string{"python3", "--user-data-dir=" + dir}})
 	sys2.onSignal = func(pid int, _ syscall.Signal, procs map[int]Process) { delete(procs, pid) }
-	if _, err := killByUserDataDir(context.Background(), sys2, dir, withRoots(fastKill, "/managed")); err != nil || len(sys2.sent()) != 1 {
+	if _, err := killByUserDataDir(context.Background(), sys2, dir, withRoots(fastKill, testpath.Abs("/managed"))); err != nil || len(sys2.sent()) != 1 {
 		t.Fatalf("no Exes: %v %+v", err, sys2.sent())
 	}
 }

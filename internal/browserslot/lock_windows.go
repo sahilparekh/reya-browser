@@ -28,10 +28,10 @@ func acquire(dir string, slots int, wait time.Duration) (func(), error) {
 				return nil, err
 			}
 			h := windows.Handle(f.Fd())
-			err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped))
+			err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, osperm.LockOverlapped())
 			if err == nil {
 				return func() {
-					_ = windows.UnlockFileEx(h, 0, 1, 0, new(windows.Overlapped))
+					_ = windows.UnlockFileEx(h, 0, 1, 0, osperm.LockOverlapped())
 					_ = f.Close()
 				}, nil
 			}

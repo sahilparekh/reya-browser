@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -89,6 +90,12 @@ func tryRemoveLock(dir string) (func(), bool) {
 	if ok, err := tryFileLock(f); !ok || err != nil {
 		f.Close()
 		return nil, false
+	}
+	if runtime.GOOS == "windows" {
+		// A directory carries no lock there, and an open handle to it would make the rename
+		// that removes the build fail; a build in use is protected by its open files instead.
+		f.Close()
+		return func() {}, true
 	}
 	return func() { unlockFile(f); f.Close() }, true
 }

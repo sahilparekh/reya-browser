@@ -23,3 +23,6 @@ func signalProcess(pid int, _ uint64, kill bool) error {
 
 // oNoFollow makes an open fail on a symlink.
 const oNoFollow = syscall.O_NOFOLLOW
+
+// errAddrInUseOS is the error a port in use gives, beside syscall.EADDRINUSE (the same here).
+var errAddrInUseOS error = syscall.EADDRINUSE

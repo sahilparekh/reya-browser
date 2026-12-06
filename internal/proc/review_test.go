@@ -19,6 +19,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/proc/fakechrome"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 // memSys is an in-memory process table. Signals are only recorded, never delivered to the OS.
@@ -114,7 +115,7 @@ func withRoots(o KillOptions, roots ...string) KillOptions {
 // target gone, and adopts the NEW, unrelated process as a target. Its snapshot is the new
 // process, so the pre-signal identity check passes and the stranger is signalled.
 func TestReviewTrackedPIDReuseAdoptsStranger(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	browser := proc(5000, 4000, 100, "/chrome", "--user-data-dir="+dir)
 	stranger := proc(5000, 1, 999, "/usr/bin/sshd", "-D")
 	sys := newMemSys(browser)
@@ -125,7 +126,7 @@ func TestReviewTrackedPIDReuseAdoptsStranger(t *testing.T) {
 			procs[5000] = stranger
 		}
 	}
-	_, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, "/managed"))
+	_, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, testpath.Abs("/managed")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestReviewTrackedPIDReuseAdoptsStranger(t *testing.T) {
 // treated as "pid reused": it is marked gone and never signalled, so the report can claim
 // confirmed_gone (and clear the profile's locks) while the process is still running.
 func TestReviewArgvRewriteSameInstance(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	browser := proc(5000, 4000, 100, "/chrome", "--user-data-dir="+dir)
 	child := proc(5001, 5000, 101, "/chrome", "--type=renderer", "--user-data-dir="+dir)
 	sys := newMemSys(browser, child)
@@ -161,7 +162,7 @@ func TestReviewArgvRewriteSameInstance(t *testing.T) {
 	rewritten.Cmdline = rewritten.Args[0]
 	sysWrap := &rewriteAfterFirstList{memSys: sys, rewritten: rewritten}
 
-	rep, err := killByUserDataDir(context.Background(), sysWrap, dir, withRoots(fastKill, "/managed"))
+	rep, err := killByUserDataDir(context.Background(), sysWrap, dir, withRoots(fastKill, testpath.Abs("/managed")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func (r *rewriteAfterFirstList) list() ([]Process, error) {
 // TestReviewProtectedPIDsNeverSignalled: processes that carry the target dir but are pid 1, this
 // process, its parent, or an Exclude pid are never signalled, even as descendants of a match.
 func TestReviewProtectedPIDsNeverSignalled(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	self, parent := os.Getpid(), os.Getppid()
 	sys := newMemSys(
 		proc(1, 0, 1, "/sbin/launchd", "--user-data-dir="+dir),
@@ -204,7 +205,7 @@ func TestReviewProtectedPIDsNeverSignalled(t *testing.T) {
 		proc(7001, 7000, 5, "/excluded"),
 	)
 	sys.onSignal = func(pid int, _ syscall.Signal, procs map[int]Process) { delete(procs, pid) }
-	o := withRoots(fastKill, "/managed")
+	o := withRoots(fastKill, testpath.Abs("/managed"))
 	o.Exclude = []int{7001}
 	rep, err := killByUserDataDir(context.Background(), sys, dir, o)
 	if err != nil {
@@ -224,7 +225,7 @@ func TestReviewProtectedPIDsNeverSignalled(t *testing.T) {
 // sub-directories, the dir inside another switch or argv[0], the space form, and dirs that only
 // share a prefix are never signalled.
 func TestReviewNeighborsInMemory(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	sys := newMemSys(
 		proc(100, 1, 1, "/chrome", "--user-data-dir="+dir+"2"),
 		proc(101, 1, 1, "/chrome", "--user-data-dir="+dir+"/sub"),
@@ -238,7 +239,7 @@ func TestReviewNeighborsInMemory(t *testing.T) {
 		proc(109, 1, 1, "/chrome", "--user-data-dir="+dir+"//"),
 	)
 	sys.onSignal = func(pid int, _ syscall.Signal, procs map[int]Process) { delete(procs, pid) }
-	rep, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, "/managed"))
+	rep, err := killByUserDataDir(context.Background(), sys, dir, withRoots(fastKill, testpath.Abs("/managed")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,14 +274,18 @@ func TestReviewUnderRoots(t *testing.T) {
 		{"/", []string{"/r"}, false},
 	}
 	for _, c := range cases {
+		c.dir = testpath.Abs(c.dir)
+		for i := range c.roots {
+			c.roots[i] = testpath.Abs(c.roots[i])
+		}
 		if got := underRoots(c.dir, c.roots); got != c.want {
 			t.Errorf("underRoots(%q, %q) = %v, want %v", c.dir, c.roots, got, c.want)
 		}
 	}
 	// Refusals happen before any listing.
 	sys := newMemSys()
-	for _, d := range []string{"", ".", "relative", "/elsewhere/p"} {
-		if _, err := killByUserDataDir(context.Background(), sys, d, withRoots(fastKill, "/managed")); err == nil {
+	for _, d := range []string{"", ".", "relative", testpath.Abs("/elsewhere/p")} {
+		if _, err := killByUserDataDir(context.Background(), sys, d, withRoots(fastKill, testpath.Abs("/managed"))); err == nil {
 			t.Errorf("dir %q accepted", d)
 		}
 	}
@@ -336,11 +341,11 @@ func TestReviewKillRealFakeSpellings(t *testing.T) {
 // TestReviewKillContextCancel: a cancelled context stops the kill and returns its error without
 // claiming the profile is gone.
 func TestReviewKillContextCancel(t *testing.T) {
-	const dir = "/managed/profiles/work"
+	dir := testpath.Abs("/managed/profiles/work")
 	sys := newMemSys(proc(5000, 1, 100, "/chrome", "--user-data-dir="+dir))
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	rep, err := killByUserDataDir(ctx, sys, dir, withRoots(KillOptions{TermGrace: time.Minute}, "/managed"))
+	rep, err := killByUserDataDir(ctx, sys, dir, withRoots(KillOptions{TermGrace: time.Minute}, testpath.Abs("/managed")))
 	if err == nil || rep.ConfirmedGone {
 		t.Fatalf("err=%v confirmed=%v", err, rep.ConfirmedGone)
 	}

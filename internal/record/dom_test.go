@@ -17,6 +17,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/events"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 // listMasker hides each of its values and their base64 spelling; values can be added later, as
@@ -205,13 +206,13 @@ func TestDOMAppendMasksAndReads(t *testing.T) {
 	}
 	// File modes.
 	meta, _ := s.Find(ref.ID)
-	if fi, _ := os.Stat(filepath.Join(meta.Dir, "dom")); fi.Mode().Perm() != 0o700 {
-		t.Errorf("dom folder mode %v", fi.Mode().Perm())
+	if m := permtest.Perm(t, filepath.Join(meta.Dir, "dom")); m != 0o700 {
+		t.Errorf("dom folder mode %v", m)
 	}
 	paths, _ := domChunks(meta.Dir)
 	for _, p := range paths {
-		if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
-			t.Errorf("chunk mode %v", fi.Mode().Perm())
+		if m := permtest.Perm(t, p); m != 0o600 {
+			t.Errorf("chunk mode %v", m)
 		}
 	}
 	s.End(ref.ID)

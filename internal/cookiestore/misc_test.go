@@ -10,12 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Chrome on Windows keeps no SingletonLock symbolic link; it holds a lockfile open instead")
+	}
 	s := cookieSchemas[len(cookieSchemas)-1]
 	udd := writeProfile(t, 24, s.sql, []tc{{host: "a.test", name: "n", value: "v", path: "/"}}, wOpts{}, false)
 	host, err := os.Hostname()
@@ -317,6 +321,9 @@ func TestOnlyRegularFiles(t *testing.T) {
 		t.Fatalf("symlinked database: err = %v", err)
 	}
 	mkfifo, err := exec.LookPath("mkfifo")
+	if runtime.GOOS == "windows" {
+		err = errors.New("Windows has no FIFOs (an MSYS mkfifo makes an emulation that is a regular file)")
+	}
 	if err != nil {
 		t.Skip("no mkfifo")
 	}

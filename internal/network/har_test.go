@@ -13,6 +13,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp/cdptest"
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 )
 
 func TestHARTimingMapping(t *testing.T) {
@@ -251,8 +252,8 @@ func TestExportPathPolicy(t *testing.T) {
 	if _, err := g.rec.ExportHAR(g.ctx, f, HAROptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "exports")); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("export dir mode: %v %v", fi, err)
+	if m := permtest.Perm(t, filepath.Join(dir, "exports")); m != 0o700 {
+		t.Fatalf("export dir mode: %v", m)
 	}
 }
 

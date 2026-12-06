@@ -579,6 +579,11 @@ func (s *Store) Rename(name, to string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+	if _, err := os.Lstat(toDir); err == nil {
+		// Checked first as well: on Windows a refused directory move may report access denied
+		// rather than that the target exists.
+		return Info{}, exists(toName)
+	}
 	if err := renameNoReplace(dir, toDir); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return Info{}, exists(toName)

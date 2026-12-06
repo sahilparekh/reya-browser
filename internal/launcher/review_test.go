@@ -22,8 +22,7 @@ import (
 func fakeHome(t *testing.T) (home, sentinel string) {
 	t.Helper()
 	home = t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setFakeHome(t, home)
 	dirs := defaultChromeDirs(hostDirEnv())
 	if len(dirs) == 0 {
 		t.Skip("no default browser directories on this OS")
@@ -46,8 +45,11 @@ func fakeHome(t *testing.T) (home, sentinel string) {
 func TestReviewAncestorOfDefaultProfileIsRefused(t *testing.T) {
 	home, sentinel := fakeHome(t)
 	ancestor := filepath.Join(home, ".config")
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		ancestor = filepath.Join(home, "Library", "Application Support")
+	case "windows":
+		ancestor = filepath.Join(home, "AppData", "Local")
 	}
 	o := fakeOptions(t, fakebrowser.Config{})
 	o.UserDataDir, o.RemoveUserDataDir = ancestor, true
@@ -171,5 +173,18 @@ func TestReviewConcurrentCloseIsIdempotent(t *testing.T) {
 		if errs[i] != nil || reps[i].PID != reps[0].PID || reps[i].EndedBy != reps[0].EndedBy || !reps[i].ConfirmedGone {
 			t.Errorf("close %d = %+v, %v; first = %+v", i, reps[i], errs[i], reps[0])
 		}
+	}
+}
+
+// setFakeHome makes home the home directory for the default-profile lookup: HOME, and on Windows
+// USERPROFILE (what os.UserHomeDir reads) and LOCALAPPDATA (where browsers keep profiles), so a
+// test never touches the real profile directories.
+func setFakeHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	}
 }

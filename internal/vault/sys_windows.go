@@ -27,14 +27,14 @@ func fileOwner(os.FileInfo) (uint32, bool) { return 0, false }
 // errLocked reports that another process holds the lock.
 var errLocked = errors.New("vault lock is held by another process")
 
-// lockFile takes a non-blocking lock on the first byte of f: exclusive for writers, shared for
+// lockFile takes a non-blocking lock on a byte far past the end of f: exclusive for writers, shared for
 // read-only openers. The lock file holds no data, so the lock never gets in the way of a read.
 func lockFile(f *os.File, exclusive bool) error {
 	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
 	if exclusive {
 		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
 	}
-	err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, new(windows.Overlapped))
+	err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, osperm.LockOverlapped())
 	switch {
 	case err == nil:
 		return nil
@@ -46,7 +46,7 @@ func lockFile(f *os.File, exclusive bool) error {
 }
 
 func unlockFile(f *os.File) error {
-	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, new(windows.Overlapped))
+	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, osperm.LockOverlapped())
 }
 
 // syncDirOS: a directory cannot be flushed on Windows (FlushFileBuffers needs write access,

@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 const (
@@ -29,7 +31,8 @@ allow_remote = true
 		t.Fatal(err)
 	}
 	s := l.Config.Server
-	if s.Socket != "/tmp/rb-test/api.sock" || s.APITokenFile != "/etc/rb/agent" || s.OperatorTokenFile != "/etc/rb/operator" ||
+	if s.Socket != testpath.Abs("/tmp/rb-test/api.sock") || s.APITokenFile != testpath.Abs("/etc/rb/agent") ||
+		s.OperatorTokenFile != testpath.Abs("/etc/rb/operator") ||
 		!s.AllowRemote || len(s.AllowedOrigins) != 2 {
 		t.Errorf("server = %+v", s)
 	}

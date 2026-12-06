@@ -69,7 +69,14 @@ func parseSource(raw string) (source, error) {
 		if u.Path == "" || (u.Host != "" && u.Host != "localhost") {
 			return source{}, errors.New("geo: a file database URL must be file:///absolute/path")
 		}
-		return source{raw: raw, local: filepath.FromSlash(u.Path)}, nil
+		p := u.Path
+		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:] // file:///C:/dir/file names C:/dir/file
+		}
+		if !filepath.IsAbs(filepath.FromSlash(p)) {
+			return source{}, errors.New("geo: a file database URL must be file:///absolute/path")
+		}
+		return source{raw: raw, local: filepath.FromSlash(p)}, nil
 	case "http", "https":
 		if u.Host == "" {
 			return source{}, fmt.Errorf("geo: database URL %s has no host", redact(raw))

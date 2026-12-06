@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -280,7 +281,19 @@ func TestReviewHostileNames(t *testing.T) {
 			t.Errorf("entry name %q accepted", name)
 		}
 	}
-	for _, name := range []string{"a", "a/b", "a/", "a b/c d", "…/x", "a./b", "a /b", "-rf"} {
+	ok := []string{"a", "a/b", "a/", "a b/c d", "…/x", "-rf"}
+	trailing := []string{"a./b", "a /b"}
+	if runtime.GOOS == "windows" {
+		// Windows drops a trailing dot or space from a name, so "a./b" would land in "a/b".
+		for _, name := range trailing {
+			if _, err := entryName(name); err == nil {
+				t.Errorf("entry name %q accepted on Windows", name)
+			}
+		}
+	} else {
+		ok = append(ok, trailing...)
+	}
+	for _, name := range ok {
 		if _, err := entryName(name); err != nil {
 			t.Errorf("entry name %q refused: %v", name, err)
 		}

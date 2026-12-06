@@ -74,3 +74,15 @@ func perm(path string, fi fs.FileInfo) fs.FileMode {
 	}
 	return 0o644
 }
+
+// describe returns the owner and access list of path in SDDL, with the current user's SID, for
+// failure messages.
+func describe(path string) string {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "security descriptor unreadable: " + err.Error()
+	}
+	me, _ := osperm.CurrentUserSID()
+	return sd.String() + " (current user " + me + ")"
+}

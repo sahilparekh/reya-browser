@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 // TestReviewValidatorBypasses tries spellings of forbidden switches that Chrome still honours.
@@ -78,7 +79,7 @@ func TestReviewBlinkMergeKeepsAutomationControlled(t *testing.T) {
 		{"--disable-blink-features=Foo", "--disable-blink-features=Bar"},
 		{"--disable-blink-features= ,AutomationControlled, "},
 	} {
-		f, err := BuildFlags(FlagOptions{UserDataDir: "/p/u", ExtraArgs: extra, Host: HostInfo{GOOS: "linux", ShmBytes: 1 << 40}})
+		f, err := BuildFlags(FlagOptions{UserDataDir: testpath.Abs("/p/u"), ExtraArgs: extra, Host: HostInfo{GOOS: "linux", ShmBytes: 1 << 40}})
 		if err != nil {
 			t.Fatalf("%q: %v", extra, err)
 		}
@@ -104,7 +105,7 @@ func TestReviewBaseFlagsNeverForbidden(t *testing.T) {
 		"disable-renderer-backgrounding", "disable-features", "disable-gpu", "use-gl"}
 	for _, goos := range []string{"darwin", "linux", "freebsd"} {
 		for _, headless := range []bool{false, true} {
-			f, err := BuildFlags(FlagOptions{UserDataDir: "/p/u", Headless: headless, Host: HostInfo{GOOS: goos, ShmBytes: 1 << 40}})
+			f, err := BuildFlags(FlagOptions{UserDataDir: testpath.Abs("/p/u"), Headless: headless, Host: HostInfo{GOOS: goos, ShmBytes: 1 << 40}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +137,7 @@ func TestReviewTLSFlagsReleaseSpellings(t *testing.T) {
 		if err := ValidateExtraArgs([]string{a}, true); action.CodeOf(err) != CodeArgForbidden {
 			t.Errorf("release build accepted %q: %v", a, err)
 		}
-		if _, err := BuildFlags(FlagOptions{UserDataDir: "/p/u", ExtraArgs: []string{a}, AllowUnsafeArgs: true,
+		if _, err := BuildFlags(FlagOptions{UserDataDir: testpath.Abs("/p/u"), ExtraArgs: []string{a}, AllowUnsafeArgs: true,
 			Host: HostInfo{GOOS: "darwin"}}); err == nil {
 			t.Errorf("BuildFlags accepted %q in a release build", a)
 		}

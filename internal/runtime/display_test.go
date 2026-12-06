@@ -46,7 +46,7 @@ func TestServiceDisplays(t *testing.T) {
 	if got := DisplayDir(dirs); got != filepath.Join(dirs.Run, "display") {
 		t.Errorf("display dir %s", got)
 	}
-	if got := DisplayDir(config.Dirs{Data: "/d"}); got != "/d/run/display" {
+	if got := DisplayDir(config.Dirs{Data: "/d"}); got != filepath.Join("/d", "run", "display") {
 		t.Errorf("display dir without a run dir %s", got)
 	}
 	cfg := config.Default(dirs)

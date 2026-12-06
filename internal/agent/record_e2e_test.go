@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
 	"github.com/sahilparekh/reya-browser/internal/record"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
@@ -223,8 +224,8 @@ func TestRecordingRealBrowser(t *testing.T) {
 			return nil
 		}
 		files++
-		if fi, _ := d.Info(); fi != nil && fi.Mode().Perm() != 0o600 {
-			t.Errorf("%s has mode %v", p, fi.Mode().Perm())
+		if m := permtest.LPerm(t, p); m != 0o600 {
+			t.Errorf("%s has mode %v", p, m)
 		}
 		recLeak(t, p, b)
 		return nil

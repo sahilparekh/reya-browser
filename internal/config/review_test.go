@@ -6,20 +6,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/osperm/permtest"
+	"github.com/sahilparekh/reya-browser/internal/testpath"
 )
 
 func rload(t *testing.T, file string, env map[string]string, flags ...Flag) (*Loaded, error) {
 	t.Helper()
 	d := testDirs(t)
 	if file != "" {
-		writeConfig(t, d, file)
+		writeConfig(t, d, windowsPaths(file))
 	}
 	return Load(Options{Dirs: d, Getenv: envMap(env), Flags: flags})
+}
+
+// unixPathValue matches a TOML basic string holding a Unix absolute path.
+var unixPathValue = regexp.MustCompile(`"(/[^"]*)"`)
+
+// windowsPaths rewrites, on Windows, the Unix absolute paths of a test config file into
+// absolute paths there (as TOML literal strings, so backslashes need no escaping); elsewhere it
+// returns file unchanged.
+func windowsPaths(file string) string {
+	if runtime.GOOS != "windows" {
+		return file
+	}
+	return unixPathValue.ReplaceAllStringFunc(file, func(m string) string {
+		return "'" + testpath.Abs(m[1:len(m)-1]) + "'"
+	})
 }
 
 const token = "tok-SUPERSECRET-123"

@@ -3,6 +3,7 @@ package osperm_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sahilparekh/reya-browser/internal/osperm"
@@ -42,7 +43,9 @@ func TestRestrictAndCheck(t *testing.T) {
 		if osperm.TooOpen(p, fi, 0o077) || osperm.TooOpen(p, fi, 0o022) {
 			t.Errorf("%s: still open after Restrict", p)
 		}
-		if got := permtest.Perm(t, p); got != 0o700 {
+		// Windows has no mode bits: permtest reports a private file as 0600 and a private
+		// directory as 0700.
+		if got := permtest.Perm(t, p); got != 0o700 && !(runtime.GOOS == "windows" && got == 0o600 && p == file) {
 			t.Errorf("%s: perm %#o after Restrict(0700)", p, got)
 		}
 	}

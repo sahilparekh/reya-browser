@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -144,10 +145,10 @@ func TestReviewDescribeSemantics(t *testing.T) {
 	})
 	t.Run("empty DACL is private", func(t *testing.T) {
 		p := mk(t)
-		empty, err := windows.ACLFromEntries(nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// ACLFromEntries(nil, nil) yields a NULL DACL (and x/sys dereferences it), so build the
+		// empty list by hand: revision 2, size 8, no entries.
+		raw := []byte{2, 0, 8, 0, 0, 0, 0, 0}
+		empty := (*windows.ACL)(unsafe.Pointer(&raw[0]))
 		if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT,
 			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, empty, nil); err != nil {
 			t.Fatal(err)

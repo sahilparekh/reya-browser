@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/proc"
 )
 
@@ -390,7 +391,7 @@ const maxPrefsBytes = 32 << 20
 
 // readPrefs reads the preferences as a JSON object. Numbers keep their exact text.
 func readPrefs(path string) (map[string]any, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|oNoFollow, 0)
+	f, err := osperm.OpenFilePrivate(path, os.O_RDONLY) // never follows a final link (Windows too)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]any{}, nil
 	}
@@ -416,6 +417,7 @@ func readPrefs(path string) (map[string]any, error) {
 		return prefs, nil
 	}
 	backup := fmt.Sprintf("%s.corrupt-%s", path, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	_ = f.Close() // Windows cannot rename a file that is open
 	if err := os.Rename(path, backup); err != nil {
 		return nil, ioErr(err, "set aside the corrupt "+path)
 	}

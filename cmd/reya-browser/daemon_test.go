@@ -164,7 +164,8 @@ func mode(t *testing.T, path string) os.FileMode {
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
-	return fi.Mode()
+	// The permission bits through permtest: on Windows they stand for the access list.
+	return fi.Mode().Type() | permtest.LPerm(t, path)
 }
 
 func readToken(t *testing.T, path string) string {
@@ -440,13 +441,17 @@ func TestDaemonProcessKilledThenRecovered(t *testing.T) {
 	if code != 0 || c.running() {
 		t.Fatalf("stop --force: %d %s %s", code, out, errb)
 	}
-	if _, err := os.Lstat(paths.Socket); !os.IsNotExist(err) {
-		t.Error("the socket is left after a stop by signal")
-	}
 	logs, _ := os.ReadFile(paths.Log)
 	all.Write(logs)
-	if !strings.Contains(string(logs), "stopping on a signal") {
-		t.Errorf("the forced stop was not graceful:\n%s", logs)
+	// Windows has no signal one process can send another to ask for a clean exit: a forced
+	// stop terminates the daemon, which leaves its socket for the next start to remove.
+	if goruntime.GOOS != "windows" {
+		if _, err := os.Lstat(paths.Socket); !os.IsNotExist(err) {
+			t.Error("the socket is left after a stop by signal")
+		}
+		if !strings.Contains(string(logs), "stopping on a signal") {
+			t.Errorf("the forced stop was not graceful:\n%s", logs)
+		}
 	}
 	for _, tok := range []string{readToken(t, paths.AgentTokenFile), opTok, other} {
 		if strings.Contains(all.String(), tok) {

@@ -1,0 +1,14 @@
+# Check text files out with LF on every system: goldens, fixtures and embedded assets are
+# compared byte for byte (and some by SHA-256), so a CRLF checkout on Windows breaks them.
+* text=auto eol=lf
+
+# Binary files: never converted.
+*.gz binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.exe binary

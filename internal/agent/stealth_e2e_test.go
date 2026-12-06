@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
+	"github.com/sahilparekh/reya-browser/internal/proc"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
@@ -377,7 +377,7 @@ func TestStealthProxySession(t *testing.T) {
 		t.Errorf("session proxy = %q", info.Proxy)
 	}
 	// The browser's command line names only the local forwarder.
-	out, err := exec.Command("ps", "-ww", "-axo", "args=").Output()
+	out, err := processArgs()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,4 +413,19 @@ func TestStealthProxySession(t *testing.T) {
 
 	noCredentials("a tool's output", r.out.String())
 	noCredentials("the log", r.logs.String())
+}
+
+// processArgs returns every process's command line, one per line, through the same listing
+// the product uses (ps is not on Windows).
+func processArgs() ([]byte, error) {
+	procs, err := proc.List()
+	if err != nil {
+		return nil, err
+	}
+	var b strings.Builder
+	for _, p := range procs {
+		b.WriteString(strings.Join(p.Args, " "))
+		b.WriteByte('\n')
+	}
+	return []byte(b.String()), nil
 }

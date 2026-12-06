@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func TestRelocateRespectsChoiceAndPolicy(t *testing.T) {
 	if r := geoReason(fmt.Errorf("x: %w", context.DeadlineExceeded)); r != "timed out" {
 		t.Error(r)
 	}
-	if o := GeoOptions("/c", "offline", ""); o.Mode != geo.ModeNever || o.Dir != "/c/geo" {
+	if o := GeoOptions("/c", "offline", ""); o.Mode != geo.ModeNever || o.Dir != filepath.Join("/c", "geo") {
 		t.Errorf("%+v", o)
 	}
 }

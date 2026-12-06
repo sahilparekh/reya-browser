@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,6 +35,9 @@ func TestReviewStrayValueArgumentIsEchoed(t *testing.T) {
 
 // Ctrl-C or SIGTERM while the prompt is waiting leaves the terminal with echo off.
 func TestReviewTerminalEchoLeftOffOnSignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no pseudo-terminal for Python's pty module (no termios), and no SIGTERM")
+	}
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not available for a pseudo-terminal")
@@ -142,8 +146,12 @@ func TestReviewSecretsFileChecks(t *testing.T) {
 		}
 		return p
 	}
+	advice := "chmod 600"
+	if runtime.GOOS == "windows" {
+		advice = "make it private to your account" // no mode bits there
+	}
 	for _, mode := range []os.FileMode{0o644, 0o640, 0o604, 0o660, 0o666} {
-		if _, err := readHostSecrets(write("m", mode), -1); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		if _, err := readHostSecrets(write("m", mode), -1); err == nil || !strings.Contains(err.Error(), advice) {
 			t.Errorf("mode %o: %v", mode, err)
 		}
 	}
