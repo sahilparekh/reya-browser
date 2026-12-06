@@ -188,7 +188,7 @@ func (w *watcher) notices(r *action.Result, p *Page) {
 		r.AddNotice("tab.opened", "the action opened a new tab: "+o.URL, map[string]any{"target_id": string(o.TargetID), "url": o.URL})
 	}
 	if s.dialog {
-		r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+clip(s.dialogMsg, 120), nil)
+		r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+p.clip(s.dialogMsg, 120), nil)
 	}
 }
 
@@ -357,6 +357,15 @@ func marshal(v any) ([]byte, error) { return jsonv2.Marshal(v) }
 
 func unmarshal(raw []byte, out any) error {
 	return jsonv2.Unmarshal(raw, out, jsonv2.AllowInvalidUTF8(true))
+}
+
+// clip shortens page text for a message. The output masker runs first, on the whole text: a
+// value cut in two could no longer be recognised, and its start would be shown.
+func (p *Page) clip(s string, n int) string {
+	if m := p.o.Mask; m != nil {
+		s = m(s)
+	}
+	return clip(s, n)
 }
 
 func clip(s string, n int) string {

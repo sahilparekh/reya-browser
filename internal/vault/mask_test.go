@@ -192,21 +192,14 @@ func Test06MASK05(t *testing.T) {
 		}
 	}
 
-	// Size cap: the body is cut inside the API key.
+	// A value cut short is not a value: only whole values are masked, so the masked text never
+	// tells whether some text starts like a stored value.
 	key := canary("APP_API_KEY")
-	for cut := minTailLen; cut < len(key); cut++ {
-		body := []byte("prefix " + canary("APP_PASSWORD") + " then " + key[:cut])
-		out := m.MaskTail(body)
-		if !bytes.HasSuffix(out, []byte("[secret:APP_API_KEY…]")) || bytes.Contains(out, []byte(key[:cut])) {
-			t.Fatalf("cut %d: tail not masked", cut)
+	for cut := 1; cut < len(key); cut++ {
+		body := "prefix " + canary("APP_PASSWORD") + " then " + key[:cut]
+		if out, want := m.MaskString(body), "prefix "+Marker("APP_PASSWORD")+" then "+key[:cut]; out != want {
+			t.Fatalf("cut %d: %q; want %q", cut, out, want)
 		}
-		if !bytes.Contains(out, []byte(Marker("APP_PASSWORD"))) {
-			t.Fatalf("cut %d: full value before the tail not masked", cut)
-		}
-	}
-	// A short trailing prefix is left alone (too ambiguous to mask).
-	if out := m.MaskTail([]byte("ends with sk-c")); string(out) != "ends with sk-c" {
-		t.Fatal("5-byte tail was masked")
 	}
 }
 

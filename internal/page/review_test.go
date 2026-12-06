@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/snapshot"
 )
 
 const reviewSecret = "TOPSECRET-4417"
@@ -243,4 +244,22 @@ func TestReviewTextMatcherPanicsOnInvalidUTF8(t *testing.T) {
 		}
 	}()
 	_, _ = textMatcher("url", "c*00000\xa800")
+}
+
+// A stored value in a long title or name is masked while the text is whole, before the renderer
+// shortens it: a value the cut would fall inside must not leave its start in the snapshot. (No
+// masker hides "a start before an ellipsis": that would tell an agent whether a value starts
+// with text it wrote.)
+func TestScrubTreeMasksBeforeTheRendererCuts(t *testing.T) {
+	p := &Page{o: Options{Mask: func(s string) string { return strings.ReplaceAll(s, reviewSecret, "[secret:pw]") }}}
+	pad := strings.Repeat("x", 80-len(reviewSecret)/2) + " "
+	tree := &snapshot.Tree{Title: pad + reviewSecret + " tail", URL: "https://a.test/",
+		Root: &snapshot.Node{Role: "RootWebArea", Children: []*snapshot.Node{{Role: "button", Name: pad + reviewSecret + " tail"}}}}
+	p.scrubTree(tree)
+	if strings.Contains(tree.Title, reviewSecret[:4]) || strings.Contains(tree.Root.Children[0].Name, reviewSecret[:4]) {
+		t.Fatalf("the tree still holds the value: title %q, name %q", tree.Title, tree.Root.Children[0].Name)
+	}
+	if got := snapshot.CleanName(tree.Root.Children[0].Name); strings.Contains(got, reviewSecret[:4]) {
+		t.Fatalf("the shortened name shows the start of the value: %q", got)
+	}
 }

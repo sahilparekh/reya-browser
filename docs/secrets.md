@@ -208,6 +208,12 @@ encodings of a value (percent-encodings, base64, JSON escapes and similar forms)
 least 8 characters. Values shorter than 4 characters are never masked, and values of 4 or 5 characters only as
 standalone tokens, because shorter strings would hide ordinary text; do not store values that short.
 
+Only whole values are recognised. A part of a stored value that a page shows (a value cut short, "ends in 4821")
+is not masked, with one exception: for a secret typed in a session that is still open, the word that starts with
+the value's first four characters, or ends with its last four, is hidden too (`[secret:NAME…]`, `[secret:…NAME]`),
+together with the rest of that word. The labels never follow a value further than that, so that masked output
+cannot be used to test guesses of a secret one character at a time.
+
 Screenshots are masked by covering text that holds a secret. Text a page draws into a canvas, an image or a video
 cannot be recognised and is not masked. When the service cannot compute the mask reliably it refuses the
 screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.

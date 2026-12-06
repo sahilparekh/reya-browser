@@ -21,8 +21,6 @@ const (
 	minSubstringRunes = 6
 	// minEncodedRunes: values this long also get encoded variants.
 	minEncodedRunes = 8
-	// minTailLen: MaskTail masks a truncated trailing prefix of at least this many bytes.
-	minTailLen = 6
 )
 
 func maskLen(v []byte) int {

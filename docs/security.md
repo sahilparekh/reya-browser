@@ -35,7 +35,7 @@ Chrome keeps its own sandbox. The service has no setting that turns it off for a
 
 ### Other users of the machine
 
-Directories are created `0700` and token and key files `0600`; a symlinked data directory is refused. Metrics take the operator token, because other local users and pages can reach the loopback port. The vault refuses a key file that others can read or write, and a key file inside the data directory.
+Directories are created `0700` and token and key files `0600`; a symlinked data directory is refused. Metrics take the operator token, because other local users and pages can reach the loopback port. The vault refuses a key file that others can read or write, and a key file inside the data directory. A proxied session's forwarder is an unauthenticated listener on a loopback port for as long as the session is open: any local process that finds the port, another user's included, can send traffic through that session's proxy with its login, though it never sees the login itself.
 
 ### Other machines
 

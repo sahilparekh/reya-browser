@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	goruntime "runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -18,7 +17,6 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/agent"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/mcp"
-	"github.com/sahilparekh/reya-browser/internal/osperm"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tools"
@@ -277,11 +275,7 @@ func handOver(svc *runtime.Service, data []byte, log *slog.Logger) (func(context
 	}, nil
 }
 
-// openMCPLog opens the --log-file of `mcp` for appending. On Windows a new file is created
-// private (its folder's access list may admit others); elsewhere it is created 0600 as before.
-func openMCPLog(path string) (*os.File, error) {
-	if goruntime.GOOS == "windows" {
-		return osperm.OpenAppendPrivate(path)
-	}
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-}
+// openMCPLog opens the --log-file of `mcp` for appending, as carefully as the daemon opens its
+// own: a symlink or anything but a regular file is refused, a new file is created private, and
+// a file that already existed is made private (the log names sessions, pages and profiles).
+func openMCPLog(path string) (*os.File, error) { return openLogFile(path) }

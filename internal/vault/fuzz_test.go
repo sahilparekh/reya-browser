@@ -69,8 +69,7 @@ func FuzzParseVaultFile(f *testing.F) {
 }
 
 // FuzzMasker checks masker invariants on arbitrary text and chunking: streaming in
-// any chunks equals one-shot masking, no complete value survives one-shot masking,
-// and MaskTail never panics.
+// any chunks equals one-shot masking, and no complete value survives one-shot masking.
 func FuzzMasker(f *testing.F) {
 	entries := []MaskEntry{
 		{Name: "PW", Value: []byte(`Cn7!&<"'é-pw-9f3a`)},
@@ -109,7 +108,6 @@ func FuzzMasker(f *testing.F) {
 		if ref := referenceMask(pats, names, short, text); !bytes.Equal(ref, want) {
 			t.Fatalf("automaton (%d bytes) differs from the reference matcher (%d bytes)", len(want), len(ref))
 		}
-		tbl.MaskTail(text)
 		tbl.MaskString(string(text))
 	})
 }

@@ -54,8 +54,6 @@ type SecretSource interface {
 	// MaskString and MaskBytes replace every value the source holds (and its encodings).
 	MaskString(s string) string
 	MaskBytes(b []byte) []byte
-	// MaskTail is MaskBytes for text cut short: a trailing prefix of a value is hidden too.
-	MaskTail(b []byte) []byte
 	// Hits reports where the source's values (and their encodings) occur in b.
 	Hits(b []byte) []vault.Hit
 	// scope returns the site patterns a session's secret may be used under.
@@ -180,13 +178,6 @@ func (s *vaultSource) MaskBytes(b []byte) []byte {
 		return b
 	}
 	return s.v.Masker().MaskBytes(b)
-}
-
-func (s *vaultSource) MaskTail(b []byte) []byte {
-	if s.v == nil || len(b) == 0 {
-		return b
-	}
-	return s.v.Masker().MaskTail(b)
 }
 
 // ---- page engine hooks ----

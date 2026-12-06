@@ -51,7 +51,6 @@ func (offSource) List(string) []vault.Meta                 { return nil }
 func (offSource) Describe(_, _ string) (vault.Meta, error) { return vault.Meta{}, ErrSecretsOff() }
 func (offSource) MaskString(s string) string               { return s }
 func (offSource) MaskBytes(b []byte) []byte                { return b }
-func (offSource) MaskTail(b []byte) []byte                 { return b }
 func (offSource) Hits([]byte) []vault.Hit                  { return nil }
 func (offSource) scope(_, _ string) (domains, embed []vault.Pattern, ok bool) {
 	return nil, nil, false
@@ -641,13 +640,6 @@ func (h *HostSecrets) MaskBytes(b []byte) []byte {
 	return h.table.Load().MaskBytes(b)
 }
 
-func (h *HostSecrets) MaskTail(b []byte) []byte {
-	if len(b) == 0 {
-		return b
-	}
-	return h.table.Load().MaskTail(b)
-}
-
 // maskUnion replaces the union of every source's hits in b: overlapping occurrences form one
 // region, replaced by the marker of each secret that extends it, as the vault's table does
 // within one table.
@@ -796,14 +788,6 @@ func (l *layered) MaskBytes(b []byte) []byte {
 		return b
 	}
 	return maskUnion(b, l.host.Hits(b), l.vault.Hits(b))
-}
-
-// MaskTail masks the values of both sources, then a trailing prefix of either's.
-func (l *layered) MaskTail(b []byte) []byte {
-	if len(b) == 0 {
-		return b
-	}
-	return l.host.MaskTail(l.vault.MaskTail(l.MaskBytes(b)))
 }
 
 func (l *layered) Hits(b []byte) []vault.Hit { return append(l.host.Hits(b), l.vault.Hits(b)...) }

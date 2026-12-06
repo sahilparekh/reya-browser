@@ -30,6 +30,10 @@ func (s *ToolSpec) Validate(args json.RawMessage) error {
 	}
 	obj, err := parseArgs(args)
 	if err != nil {
+		var ae *action.Error
+		if errors.As(err, &ae) {
+			return ae
+		}
 		return action.Wrap(err, CodeInvalidParams, err.Error(), "send one JSON object, e.g. "+s.firstExampleArgs())
 	}
 	if a, ok := obj["action"].(string); ok && slices.Contains(s.HumanActions, a) {
@@ -51,11 +55,96 @@ func (s *ToolSpec) Validate(args json.RawMessage) error {
 	return err
 }
 
-// parseArgs decodes the argument object. Empty input and null mean {}.
+// CheckMembers refuses arguments in which an object names a member twice, at any depth (a batch
+// step's args, a fill's fields). JSON leaves the meaning of a repeated name open and readers
+// differ: a generic decode keeps the last value, a typed decode keeps an earlier one when the
+// last is null. A check that read the arguments one way and a tool that read them the other way
+// would not be looking at the same call, so such arguments are refused where they come in,
+// before anything else reads them. Text that is not JSON is left to the caller's own decoding
+// to report.
+func CheckMembers(args json.RawMessage) error {
+	type frame struct {
+		keys map[string]bool // nil for an array
+		name string          // where the frame sits: a member name or an index
+		n    int             // array: elements seen
+		key  string          // object: the member whose value comes next ("" before a name)
+		want bool            // object: the next token is a member name
+	}
+	var stack []*frame
+	path := func(last string) string {
+		var b strings.Builder
+		for _, f := range stack[1:] {
+			if b.Len() > 0 && !strings.HasPrefix(f.name, "[") {
+				b.WriteByte('.')
+			}
+			b.WriteString(f.name)
+		}
+		if b.Len() > 0 {
+			b.WriteByte('.')
+		}
+		b.WriteString(last)
+		return b.String()
+	}
+	// where names the value that starts now, for the frame it opens.
+	where := func() string {
+		if len(stack) == 0 {
+			return ""
+		}
+		top := stack[len(stack)-1]
+		if top.keys == nil {
+			top.n++
+			return "[" + strconv.Itoa(top.n-1) + "]"
+		}
+		top.want = true
+		return top.key
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil // the end, or not JSON
+		}
+		if len(stack) > 0 {
+			if top := stack[len(stack)-1]; top.keys != nil && top.want {
+				if k, ok := tok.(string); ok {
+					if top.keys[k] {
+						r := []rune(k)
+						if len(r) > 60 {
+							k = string(r[:60])
+						}
+						return action.New(CodeInvalidParams, fmt.Sprintf("the param %q is given twice", path(k)),
+							"give each param once: a repeated name has no single meaning, so the call is refused")
+					}
+					top.keys[k], top.key, top.want = true, k, false
+					continue
+				}
+			}
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &frame{keys: map[string]bool{}, name: where(), want: true})
+		case json.Delim('['):
+			stack = append(stack, &frame{name: where()})
+		case json.Delim('}'), json.Delim(']'):
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		default:
+			where()
+		}
+	}
+}
+
+// parseArgs decodes the argument object. Empty input and null mean {}. A member named twice is
+// refused (see CheckMembers).
 func parseArgs(args json.RawMessage) (map[string]any, error) {
 	trimmed := bytes.TrimSpace(args)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return map[string]any{}, nil
+	}
+	if err := CheckMembers(trimmed); err != nil {
+		return nil, err
 	}
 	var v any
 	if err := json.Unmarshal(trimmed, &v); err != nil {

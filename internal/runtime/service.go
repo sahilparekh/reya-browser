@@ -328,7 +328,6 @@ func (s *Service) openVault() error {
 type textMasker interface {
 	MaskString(s string) string
 	MaskBytes(b []byte) []byte
-	MaskTail(b []byte) []byte
 }
 
 // openSecrets sets up the configured secret sources: the vault, values handed over by the host
@@ -377,7 +376,6 @@ type fragMasker struct {
 
 func (m fragMasker) MaskString(s string) string { return m.frags.Mask(m.inner.MaskString(s)) }
 func (m fragMasker) MaskBytes(b []byte) []byte  { return m.frags.MaskBytes(m.inner.MaskBytes(b)) }
-func (m fragMasker) MaskTail(b []byte) []byte   { return m.frags.MaskCut(m.inner.MaskTail(b)) }
 
 // HostSecrets returns the store of secrets handed over by the host program, or nil when the
 // configured source does not include host. Only operator channels may write to it.
@@ -535,34 +533,14 @@ func (s *Service) Mask(text string) string {
 	return s.masker.MaskString(text)
 }
 
-// MaskClipped is Mask for text that may hold pieces cut short by a lower layer and marked with
-// "…" (a title or a name in a snapshot): the start of a value just before an ellipsis is hidden
-// too, as "[secret:NAME…]". Starts shorter than six bytes are too ambiguous to hide.
-func (s *Service) MaskClipped(text string) string {
-	out := s.Mask(text)
-	if !strings.Contains(out, "…") {
-		return out
-	}
-	var b strings.Builder
-	rest := out
-	for {
-		i := strings.Index(rest, "…")
-		if i < 0 {
-			b.WriteString(rest)
-			return b.String()
-		}
-		// Only the current line can hold the cut value.
-		seg := rest[:i]
-		head := ""
-		if j := strings.LastIndexByte(seg, '\n'); j >= 0 {
-			head, seg = seg[:j+1], seg[j+1:]
-		}
-		b.WriteString(head)
-		b.Write(s.masker.MaskTail([]byte(seg)))
-		b.WriteString("…")
-		rest = rest[i+len("…"):]
-	}
-}
+// MaskClipped is Mask, kept as the name the paths that carry shortened text call (results,
+// recordings, replay). An ellipsis in text is never taken as the mark of a value cut short: the
+// text of a page, a title or a script result is the agent's to write, so hiding "the start of a
+// value before an ellipsis" would tell it whether a stored value starts with whatever it wrote.
+// Only whole values are hidden here. Code that shortens page text masks it first and cuts it
+// afterwards (the snapshot, the page engine's messages, the agent's deferred cuts), so a whole
+// value is never cut into an unmasked start.
+func (s *Service) MaskClipped(text string) string { return s.Mask(text) }
 
 // MaskBytes is Mask for bytes.
 func (s *Service) MaskBytes(b []byte) []byte {

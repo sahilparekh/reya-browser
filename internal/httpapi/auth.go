@@ -729,6 +729,8 @@ type keyDispatcher struct {
 // keyGuard keeps an API key's calls to what is its own: the profile tool to the profiles it may
 // use (opening a profile, by session create or open, is checked by the session manager), and no
 // replay scripts, which are shared by everything on this machine and managed by its operator.
+// Arguments a check cannot read are refused, never passed on for the tool to judge: the tool
+// may read them another way.
 func keyGuard(r apikey.Restrictions) mcp.Guard {
 	return func(tool string, args json.RawMessage) *tools.Result {
 		if len(r.Secrets) > 0 {
@@ -745,7 +747,7 @@ func keyGuard(r apikey.Restrictions) mcp.Guard {
 			To     string `json:"to"`
 		}
 		if json.Unmarshal(args, &p) != nil {
-			return nil // the tool refuses it
+			return unreadableArgs(tool)
 		}
 		if tool == "record" {
 			switch p.Action {
@@ -772,13 +774,20 @@ func keyGuard(r apikey.Restrictions) mcp.Guard {
 	}
 }
 
+// unreadableArgs refuses a call whose arguments a key's checks could not read.
+func unreadableArgs(tool string) *tools.Result {
+	return fail(tools.CodeInvalidParams, "the arguments of "+tool+" could not be read",
+		"Send one JSON object with each param given once and of the type the tool documents.")
+}
+
 // CodeSecretNotAllowed: an API key named a secret it may not use.
 const CodeSecretNotAllowed action.Code = "SECRET_NOT_ALLOWED"
 
 // secretGuard keeps a key with a list of secrets to those: the secret tool refuses to list them
 // all or to describe or request another, and no argument of any call may name another in a
 // placeholder (<secret>NAME</secret>, <totp>NAME</totp>), in a batch step or a session's
-// settings alike.
+// settings alike, nor by its bare name where an argument takes one (a new session's
+// proxy_secret).
 func secretGuard(r apikey.Restrictions, tool string, args json.RawMessage) *tools.Result {
 	refuse := func() *tools.Result {
 		return fail(CodeSecretNotAllowed, "this API key may not use that secret",
@@ -786,10 +795,28 @@ func secretGuard(r apikey.Restrictions, tool string, args json.RawMessage) *tool
 	}
 	var v any
 	if json.Unmarshal(args, &v) != nil {
-		return nil // the tool refuses it
+		return unreadableArgs(tool)
+	}
+	m, _ := v.(map[string]any)
+	if tool == "session" {
+		// proxy_secret names the secret that holds the proxy's login, without a placeholder.
+		for k, val := range m {
+			if !strings.EqualFold(k, "proxy_secret") || val == nil {
+				continue
+			}
+			str, ok := val.(string)
+			if !ok {
+				return unreadableArgs(tool)
+			}
+			if str = strings.TrimSpace(str); str == "" {
+				continue
+			}
+			if n, err := vault.NormalizeName(str); err != nil || !r.AllowsSecret(n) {
+				return refuse()
+			}
+		}
 	}
 	if tool == "secret" {
-		m, _ := v.(map[string]any)
 		// The tool's decoding ignores the case of keys, and a key may come twice: every
 		// spelling is checked.
 		for k, val := range m {
@@ -816,7 +843,9 @@ func secretGuard(r apikey.Restrictions, tool string, args json.RawMessage) *tool
 			}
 			parts, err := vault.ParsePlaceholders(t)
 			if err != nil {
-				return // the tool refuses a malformed placeholder
+				// Every reader of placeholders uses this parser, so the tool fails the same
+				// way and refuses the text with the error that says what is wrong with it.
+				return
 			}
 			for _, p := range parts {
 				if p.Kind != vault.PartLiteral && !r.AllowsSecret(p.Name) {

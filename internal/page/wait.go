@@ -336,7 +336,7 @@ func (p *Page) Observe(ctx context.Context, o ObserveOptions) *action.Result {
 	}
 	return p.job(ctx, "observe", c, func(ctx context.Context, r *action.Result) error {
 		if open, msg := p.dialogOpen(); open {
-			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+clip(msg, 120), nil)
+			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+p.clip(msg, 120), nil)
 		}
 		return nil
 	})

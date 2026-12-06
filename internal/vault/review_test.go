@@ -702,7 +702,7 @@ func TestReviewStreamAllSplits(t *testing.T) {
 	var out bytes.Buffer
 	s := m.NewStream(&out)
 	s.Write([]byte("head " + key[:len(key)-1]))
-	if bytes.Contains(out.Bytes(), []byte(key[:minTailLen])) {
+	if bytes.Contains(out.Bytes(), []byte(key[:6])) {
 		t.Fatal("a value prefix was emitted before the value was decided")
 	}
 	s.Write([]byte(key[len(key)-1:] + " tail"))

@@ -273,7 +273,7 @@ func (p *Page) fillDirect(ctx context.Context, r *action.Result, h *handle, f fi
 		return err
 	}
 	if got != text {
-		return action.New(action.CodeTypeVerifyFailed, fmt.Sprintf("%s rejected %q (it shows %q)", h.desc(), clip(text, 40), clip(got, 40)),
+		return action.New(action.CodeTypeVerifyFailed, fmt.Sprintf("%s rejected %q (it shows %q)", h.desc(), p.clip(text, 40), p.clip(got, 40)),
 			directFormat(f.Type))
 	}
 	r.Set("value", got)

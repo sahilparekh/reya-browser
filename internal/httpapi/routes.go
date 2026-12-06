@@ -334,6 +334,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, c *apiCli
 	}
 	extra := map[string]any{}
 	if len(bytes.TrimSpace(body)) > 0 {
+		if err := tools.CheckMembers(body); err != nil {
+			s.write(w, r, tools.ErrorResult(err))
+			return
+		}
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
 		if err := dec.Decode(&extra); err != nil || extra == nil {

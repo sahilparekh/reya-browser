@@ -438,7 +438,7 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	if stopped == "dialog" {
 		if !hasNotice(r, "dialog.opened") {
 			_, msg := p.dialogOpen()
-			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+clip(msg, 120), nil)
+			r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+p.clip(msg, 120), nil)
 		}
 		r.AddNotice("input.stopped", "the dialog opened during the input; the action stopped there. Answer the dialog before the next action.", nil)
 	}

@@ -122,3 +122,26 @@ func TestTOTPPlaceholderEndToEnd(t *testing.T) {
 		t.Fatalf("the seed is not masked: %s", masked)
 	}
 }
+
+// The bare seed of a one-time-code secret is masked however the URL spells the parameter's
+// name: the generator reads "Secret=" and "SECRET=" as it reads "secret=".
+func TestTOTPSeedMaskedWhateverTheParameterCase(t *testing.T) {
+	const seed = "JBSWY3DPEHPK3PXP"
+	for _, u := range []string{
+		"otpauth://totp/App:u?secret=" + seed + "&issuer=App",
+		"otpauth://totp/App:u?Secret=" + seed + "&issuer=App",
+		"otpauth://totp/App:u?issuer=App&SECRET=" + seed,
+		"otpauth://totp/App:u?secret=AAAAAAAAAAAAAAAA&Secret=" + seed,
+	} {
+		if _, err := totpCode([]byte(u), time.Unix(59, 0)); err != nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+		tbl := NewMaskTable(maskEntries("APP_TOTP", KindTOTPSeed, []byte(u)))
+		if got := tbl.MaskString("the seed is " + seed + "."); strings.Contains(got, seed) {
+			t.Errorf("%s: the bare seed is not masked: %q", u, got)
+		}
+		if got := tbl.MaskString("url " + u); strings.Contains(got, seed) {
+			t.Errorf("%s: the URL is not masked: %q", u, got)
+		}
+	}
+}

@@ -274,3 +274,20 @@ func TestMergeListSwitches(t *testing.T) {
 		t.Fatalf("%d --disable-features switches", n)
 	}
 }
+
+// A never-add switch is recognised in any case: Chrome lower-cases switch names on Windows, so
+// another spelling must not get around the list.
+func TestLookupFlagIgnoresCase(t *testing.T) {
+	for _, a := range []string{"--enable-automation", "--Enable-Automation", "--ENABLE-AUTOMATION=1", "-Enable-Automation",
+		"--Disable-Features=site-per-process", "--DISABLE-FEATURES=x,IsolateOrigins"} {
+		if _, bad := LookupFlag(a); !bad {
+			t.Errorf("%s is not recognised", a)
+		}
+		if err := ValidateExtraArgs([]string{a}, false); err == nil {
+			t.Errorf("%s is accepted as an extra argument", a)
+		}
+	}
+	if _, bad := LookupFlag("--Disable-Features=SomethingElse"); bad {
+		t.Error("a value that is not listed is refused")
+	}
+}

@@ -39,6 +39,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 		s.write(w, r, fail(tools.CodeNotImplemented, "event streams are not available in this service", "Use the events tool."))
 		return
 	}
+	// The stream carries what the events tool reads: a caller the tool is turned off for (the
+	// service's tool filter, or an API key's tool list) does not get it this way either.
+	if d := s.dispatcher(principalOf(r)); d != nil && !d.Enabled("events") {
+		s.write(w, r, d.Disabled("events"))
+		return
+	}
 	if ref == "" {
 		s.write(w, r, fail(tools.CodeInvalidParams, "name the session", "Pass ?session=<name or id>."))
 		return

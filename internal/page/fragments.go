@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/vault"
@@ -16,11 +17,25 @@ import (
 // ("ends in 4821", a value cut short, a live check sent as it grows).
 const MinFragment = 4
 
-// FragmentSet hides, in any text, every run of a typed secret's characters
-// that starts the secret or ends it and is MinFragment characters or longer:
-// "[secret:NAME]" for the whole value, "[secret:NAME…]" for a start and
-// "[secret:…NAME]" for an end ("[secret]" when the name is not known).
-// Values are kept in memory only, per owner (a session), until dropped.
+// FragmentSet hides, in any text, the pieces of typed secrets: wherever the
+// first MinFragment characters of a secret stand, they and the rest of the
+// word they are in become "[secret:NAME…]"; wherever its last MinFragment
+// characters stand, the word up to and including them becomes
+// "[secret:…NAME]"; the whole value becomes "[secret:NAME]" ("[secret]" when
+// the name is not known). Values are kept in memory only, per owner (a
+// session), until dropped.
+//
+// How much is hidden around a piece depends on the text alone, never on how
+// far the text goes on agreeing with the secret. An agent can put any text
+// in front of the masker (a page it wrote, a script result, a title), so a
+// label that covered exactly the agreeing characters would answer "is the
+// next character X?" and give a typed secret away one character at a time.
+// A word here ends at white space, a control character, an unescaped double
+// quote, or the end of the text. What the labels can still confirm is a
+// guess of the first or the last MinFragment characters, and of the whole
+// value; nothing in between. The price: text that follows a piece in the
+// same word is hidden with it, and of a secret that itself holds white space
+// or a double quote, a piece shown by a page is hidden only up to there.
 //
 // A piece is found in every spelling the vault masks whole values in
 // (vault.SpellingsOf): raw, JSON and \u escapes, HTML entities, Go quoting,
@@ -35,8 +50,8 @@ const MinFragment = 4
 //
 // Masking is one pass over the text whatever the number of values and
 // spellings: each spelling's first and last four characters are looked up at
-// every position (a two-byte filter, then a four-byte index), and a hit is
-// extended one encoded character at a time.
+// every position (a two-byte filter, then a four-byte index); a hit is then
+// compared with the whole value, and otherwise widened to its word.
 type FragmentSet struct {
 	mu     sync.RWMutex
 	owners map[string]map[string]string // owner -> value -> name
@@ -124,26 +139,11 @@ func (f *FragmentSet) Contains(s string) bool {
 	f.mu.RLock()
 	ix := f.idx
 	f.mu.RUnlock()
-	return ix != nil && len(outsideLabels(s, ix.ranges(s), false)) > 0
+	return ix != nil && len(outsideLabels(s, ix.ranges(s))) > 0
 }
 
 // Mask replaces every piece of a remembered value in s with its label.
-func (f *FragmentSet) Mask(s string) string { return f.mask(s, false) }
-
-// MaskCut is MaskBytes for text cut short just before an ellipsis (see MaskTail of the vault's
-// maskers): a label cut short at its end is left as it is too.
-func (f *FragmentSet) MaskCut(b []byte) []byte {
-	if f.Empty() || len(b) < MinFragment {
-		return b
-	}
-	s := string(b)
-	if out := f.mask(s, true); out != s {
-		return []byte(out)
-	}
-	return b
-}
-
-func (f *FragmentSet) mask(s string, cut bool) string {
+func (f *FragmentSet) Mask(s string) string {
 	if f == nil || len(s) < MinFragment {
 		return s
 	}
@@ -153,7 +153,7 @@ func (f *FragmentSet) mask(s string, cut bool) string {
 	if ix == nil {
 		return s
 	}
-	rs := outsideLabels(s, ix.ranges(s), cut)
+	rs := outsideLabels(s, ix.ranges(s))
 	if len(rs) == 0 {
 		return s
 	}
@@ -315,7 +315,48 @@ func isB64(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_'
 }
 
-// extend grows a hit of p at i as far as the value goes.
+// wordBreak reports whether the character c, at s[i:], ends a word: white
+// space, a control character, or a double quote that is not escaped by a
+// backslash (so a label stays inside the JSON or HTML string it is in).
+func wordBreak(s string, i int, c rune) bool {
+	if c == '"' {
+		n := 0
+		for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+			n++
+		}
+		return n%2 == 0
+	}
+	return unicode.IsSpace(c) || unicode.IsControl(c)
+}
+
+// wordEnd returns the end of the word that s[pos:] continues.
+func wordEnd(s string, pos int) int {
+	for pos < len(s) {
+		c, w := utf8.DecodeRuneInString(s[pos:])
+		if wordBreak(s, pos, c) {
+			break
+		}
+		pos += w
+	}
+	return pos
+}
+
+// wordStart returns the start of the word that s[:pos] ends.
+func wordStart(s string, pos int) int {
+	for pos > 0 {
+		c, w := utf8.DecodeLastRuneInString(s[:pos])
+		if wordBreak(s, pos-w, c) {
+			break
+		}
+		pos -= w
+	}
+	return pos
+}
+
+// extend turns a hit of p at i into the run to hide: exactly the value when
+// the text holds all of it, otherwise the hit widened to the end (a start)
+// or the beginning (an end) of its word. See FragmentSet for why the run
+// never follows the value further than the hit itself.
 func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
 	switch p.kind {
 	case unitStart:
@@ -324,7 +365,10 @@ func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
 			pos += len(p.units[k])
 			k++
 		}
-		return fragRange{start: i, end: pos, name: p.name, whole: k == len(p.units), top: true}, true
+		if k == len(p.units) {
+			return fragRange{start: i, end: pos, name: p.name, whole: true, top: true}, true
+		}
+		return fragRange{start: i, end: wordEnd(s, i+len(p.pat)), name: p.name, top: true}, true
 	case unitEnd:
 		st, end, k := i, i+len(p.pat), MinFragment
 		n := len(p.units)
@@ -332,7 +376,10 @@ func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
 			st -= len(p.units[n-k-1])
 			k++
 		}
-		return fragRange{start: st, end: end, name: p.name, whole: k == n}, true
+		if k == n {
+			return fragRange{start: st, end: end, name: p.name, whole: true}, true
+		}
+		return fragRange{start: wordStart(s, i), end: end, name: p.name}, true
 	case b64Start:
 		pos, j := i+len(p.pat), len(p.pat)
 		for pos < len(s) && j < len(p.enc) && s[pos] == p.enc[j] {
@@ -342,15 +389,13 @@ func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
 		if j < p.need {
 			return fragRange{}, false
 		}
-		whole := j == len(p.enc)
-		// The last character of a shorter text's encoding mixes in padding bits.
-		if !whole && pos+1 < len(s) && isB64(s[pos]) && s[pos+1] == '=' {
-			pos++
+		if j == len(p.enc) {
+			for n := 0; n < 2 && pos < len(s) && s[pos] == '='; n++ {
+				pos++
+			}
+			return fragRange{start: i, end: pos, name: p.name, whole: true, top: true}, true
 		}
-		for n := 0; n < 2 && pos < len(s) && s[pos] == '='; n++ {
-			pos++
-		}
-		return fragRange{start: i, end: pos, name: p.name, whole: whole, top: true}, true
+		return fragRange{start: i, end: wordEnd(s, i+p.need), name: p.name, top: true}, true
 	case b64End:
 		st, end, covered := i, i+len(p.pat), len(p.pat)
 		for n := 0; n < 2 && end < len(s) && s[end] == '='; n++ {
@@ -360,18 +405,19 @@ func (p *fragPattern) extend(s string, i int) (fragRange, bool) {
 			st -= 4
 			covered += 4
 		}
-		return fragRange{start: st, end: end, name: p.name, whole: p.full && covered == len(p.enc)}, true
+		if p.full && covered == len(p.enc) {
+			return fragRange{start: st, end: end, name: p.name, whole: true}, true
+		}
+		return fragRange{start: wordStart(s, i), end: end, name: p.name}, true
 	}
 	return fragRange{}, false
 }
 
 // outsideLabels drops the parts of rs that fall inside a label already in s, so a label is
 // never cut up. Only the labels the maskers write count ("[secret]", "[secret:NAME]",
-// "[secret:NAME…]", "[secret:…NAME]", "[redacted]", NAME a canonical secret name), and the
-// same cut short at the end of s when cut is set (a clipped line is masked up to its ellipsis,
-// which may be a label's own): text a page shaped like a label around other characters is
-// masked as usual.
-func outsideLabels(s string, rs []fragRange, cut bool) []fragRange {
+// "[secret:NAME…]", "[secret:…NAME]", "[redacted]", NAME a canonical secret name): text a page
+// shaped like a label around other characters is masked as usual.
+func outsideLabels(s string, rs []fragRange) []fragRange {
 	if len(rs) == 0 {
 		return rs
 	}
@@ -383,7 +429,7 @@ func outsideLabels(s string, rs []fragRange, cut bool) []fragRange {
 				break
 			}
 			a := i + j
-			if e, ok := labelAt(s, a); ok && (cut || e < len(s) || strings.HasSuffix(s, "]")) {
+			if e, ok := labelAt(s, a); ok && (e < len(s) || strings.HasSuffix(s, "]")) {
 				spans = append(spans, [2]int{a, e})
 				i = e
 				continue

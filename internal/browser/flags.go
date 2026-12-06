@@ -345,15 +345,18 @@ func splitSwitch(arg string) (name, value string, ok bool) {
 	return name, value, true
 }
 
-// LookupFlag returns the never-add rule an argument violates, if any. Switch names are compared
-// case-sensitively, as Chrome does on macOS and Linux; listed values case-insensitively.
+// LookupFlag returns the never-add rule an argument violates, if any. Switch names and listed
+// values are compared without regard to case: Chrome lower-cases switch names on Windows (so
+// --No-Sandbox is --no-sandbox there) and reads them as written on macOS and Linux, where a
+// switch in another case does nothing; refusing it everywhere costs nothing and leaves no way
+// around the list.
 func LookupFlag(arg string) (FlagRule, bool) {
 	name, value, ok := splitSwitch(arg)
 	if !ok {
 		return FlagRule{}, false
 	}
 	for _, r := range neverAdd {
-		if r.Name != name {
+		if !strings.EqualFold(r.Name, name) {
 			continue
 		}
 		if len(r.Values) == 0 {

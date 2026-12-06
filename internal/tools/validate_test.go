@@ -146,3 +146,33 @@ func TestDecode(t *testing.T) {
 		t.Errorf("empty args: %+v %v", p, err)
 	}
 }
+
+// A member named twice is refused wherever it sits, before any reader has to choose between
+// the two values; everything else passes.
+func TestCheckMembers(t *testing.T) {
+	for args, want := range map[string]string{
+		`{"text":"a","text":null}`:                                     `"text"`,
+		`{"action":7,"action":"run"}`:                                  `"action"`,
+		`{"steps":[{"tool":"fill","args":{"value":"a","value":"b"}}]}`: `"steps[0].args.value"`,
+		`{"fields":{"#a":"x","#b":{"k":1,"k":2}}}`:                     `"fields.#b.k"`,
+		`[{"a":1},{"a":1,"a":2}]`:                                      `"[1].a"`,
+		`{"a":[[{"b":1,"c":2,"b":3}]]}`:                                `"a[0][0].b"`,
+	} {
+		err := CheckMembers(json.RawMessage(args))
+		if action.CodeOf(err) != CodeInvalidParams || !strings.Contains(err.Error(), want+" is given twice") {
+			t.Errorf("%s: %v; want %s given twice", args, err, want)
+		}
+	}
+	for _, args := range []string{``, `null`, `{}`, `{"a":1,"A":2}`, `{"a":{"x":1},"b":{"x":1}}`, `{"a":["x","x"],"b":"a"}`,
+		`[{"a":1},{"a":1}]`, `{"a":"a","b":"a"}`, `{"a":`, `not json`, `{"a":{"b":[1,{"c":null}]},"c":null}`} {
+		if err := CheckMembers(json.RawMessage(args)); err != nil {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+	// Every tool refuses such arguments, and with the same error.
+	spec, _ := Default().Lookup("dialog")
+	err := spec.Validate(json.RawMessage(`{"action":"accept","text":"a","text":null}`))
+	if action.CodeOf(err) != CodeInvalidParams || !strings.Contains(err.Error(), "given twice") {
+		t.Errorf("Validate: %v", err)
+	}
+}

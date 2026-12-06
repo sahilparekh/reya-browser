@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -123,11 +124,16 @@ func pathString(path []string) string {
 // guardPlaceholders wraps a handler with checkPlaceholders.
 func (a *Agent) guardPlaceholders(tool string, h tools.Handler) tools.Handler {
 	return func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+		// Arguments reach a handler validated: one JSON object, each member named once. Should
+		// they not decode here all the same, the call is refused rather than run unchecked.
 		var args map[string]any
-		if json.Unmarshal(c.Args, &args) == nil {
-			if err := checkPlaceholders(tool, args); err != nil {
-				return a.fail(ctx, c, err)
+		if t := bytes.TrimSpace(c.Args); len(t) > 0 && string(t) != "null" {
+			if err := json.Unmarshal(t, &args); err != nil {
+				return a.fail(ctx, c, invalid("the arguments could not be read", "Send one JSON object."))
 			}
+		}
+		if err := checkPlaceholders(tool, args); err != nil {
+			return a.fail(ctx, c, err)
 		}
 		return h(ctx, c)
 	}

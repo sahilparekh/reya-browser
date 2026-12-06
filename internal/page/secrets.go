@@ -123,17 +123,30 @@ func (p *Page) secretField(k snapshot.NodeKey) bool {
 
 // scrubTree removes known secrets from a captured tree: a node whose value
 // holds one is masked like a password, and every other text (names, link
-// targets, attributes, the title) has them replaced.
+// targets, attributes, the title) has them replaced. The output masker runs
+// on every text here, while it is still whole: the renderer shortens long
+// names, values and titles afterwards, and a value cut in two there could no
+// longer be recognised.
 func (p *Page) scrubTree(t *snapshot.Tree) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
+	mask := p.o.Mask
+	if mask == nil && len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
 		return
 	}
 	contains := func(s string) bool {
 		return containsAny(s, p.secretOrder) || containsAny(s, p.fragments) || p.frags.Contains(s)
 	}
-	clean := func(s string) string { return p.fragLocked(p.scrubLocked(s)) }
+	clean := func(s string) string {
+		if s == "" {
+			return s
+		}
+		s = p.scrubLocked(s)
+		if mask != nil {
+			s = mask(s)
+		}
+		return p.fragLocked(s)
+	}
 	t.Title, t.URL = clean(t.Title), clean(t.URL)
 	t.Walk(func(n *snapshot.Node) {
 		if !n.Password && (p.secrets[n.Key] || contains(n.Value)) {

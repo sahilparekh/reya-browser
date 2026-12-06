@@ -17,9 +17,6 @@ import (
 // into a type or fill action must not silently type the real value.
 func Marker(name string) string { return "[secret:" + name + "]" }
 
-// tailMarker replaces a truncated trailing prefix of a value (see MaskTail).
-func tailMarker(name string) string { return "[secret:" + name + "…]" }
-
 // Masker replaces stored secret values, and their common encodings, in text that
 // flows back to agents, logs and files. Implementations are safe for concurrent use.
 type Masker interface {
@@ -32,9 +29,6 @@ type Masker interface {
 	// MaskJSON walks a decoded JSON value (maps, slices, strings; map keys too) and
 	// returns a masked copy. Other values are encoded, masked and decoded as JSON.
 	MaskJSON(v any) any
-	// MaskTail is MaskBytes for a buffer cut at a size cap: a trailing prefix (at
-	// least 6 bytes) of a value is also replaced, by "[secret:NAME…]".
-	MaskTail(b []byte) []byte
 	// NewStream returns a writer that masks what is written to it, across write
 	// boundaries, before passing it on to w. Close it to flush the held-back tail.
 	NewStream(w io.Writer) *Stream
@@ -254,24 +248,6 @@ func (t *MaskTable) MaskString(s string) string {
 	return string(r.out)
 }
 
-// MaskTail implements Masker.
-func (t *MaskTable) MaskTail(b []byte) []byte {
-	if t.patterns == 0 || len(b) == 0 {
-		return b
-	}
-	sw := &sweep{}
-	r := t.run(b, 0, true, sw, false)
-	tail := max(r.scan.tailStart, sw.regEnd)
-	if r.scan.tailPat < 0 || len(b)-r.scan.tailStart < minTailLen || tail >= len(b) {
-		return r.out
-	}
-	// The output ends with b[tail:], unmasked: replace it.
-	keep := len(r.out) - (len(b) - tail)
-	res := make([]byte, 0, keep+32)
-	res = append(res, r.out[:keep]...)
-	return append(res, tailMarker(t.names[r.scan.tailPat])...)
-}
-
 // MaskJSON implements Masker.
 func (t *MaskTable) MaskJSON(v any) any { return maskJSON(t, v) }
 
@@ -428,7 +404,7 @@ func maskEntries(name string, kind Kind, pt []byte) []MaskEntry {
 		return []MaskEntry{{Name: name, Value: u}, {Name: name, Value: p}, {Name: name, Value: up}}
 	case KindTOTPSeed:
 		out := []MaskEntry{{Name: name, Value: bytes.Clone(pt)}}
-		if seed := totpSeedParam(pt); seed != nil {
+		for _, seed := range totpSeedParams(pt) {
 			out = append(out, MaskEntry{Name: name, Value: seed})
 		}
 		return out
@@ -436,19 +412,23 @@ func maskEntries(name string, kind Kind, pt []byte) []MaskEntry {
 	return []MaskEntry{{Name: name, Value: bytes.Clone(pt)}}
 }
 
-// totpSeedParam extracts the secret= query parameter of an otpauth URL.
-func totpSeedParam(u []byte) []byte {
+// totpSeedParams extracts the secret= query parameters of an otpauth URL. The parameter's name
+// is matched without regard to case, as the code generator reads it: a seed stored as
+// "Secret=..." makes codes, so its bare seed is masked too. A URL that gives the parameter more
+// than once has every value masked (the generator uses the last).
+func totpSeedParams(u []byte) [][]byte {
 	s := string(u)
 	i := strings.IndexByte(s, '?')
 	if i < 0 {
 		return nil
 	}
+	var out [][]byte
 	for _, kv := range strings.Split(s[i+1:], "&") {
-		if v, ok := strings.CutPrefix(kv, "secret="); ok && v != "" {
-			return []byte(v)
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "secret") && v != "" {
+			out = append(out, []byte(v))
 		}
 	}
-	return nil
+	return out
 }
 
 // tableLocked returns the mask table for the current state, rebuilding it when the
@@ -527,7 +507,6 @@ type liveMasker struct{ v *Vault }
 func (m liveMasker) MaskString(s string) string    { return m.v.table().MaskString(s) }
 func (m liveMasker) MaskBytes(b []byte) []byte     { return m.v.table().MaskBytes(b) }
 func (m liveMasker) Mask(b []byte) ([]byte, []Hit) { return m.v.table().Mask(b) }
-func (m liveMasker) MaskTail(b []byte) []byte      { return m.v.table().MaskTail(b) }
 func (m liveMasker) MaskJSON(x any) any            { return maskJSON(m.v.table(), x) }
 func (m liveMasker) NewStream(w io.Writer) *Stream {
 	return &Stream{w: w, table: m.v.table}

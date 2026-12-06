@@ -386,7 +386,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	case f.MaxLength > 0 && len([]rune(got)) == f.MaxLength && strings.HasPrefix(expect, got):
 		return action.TypeVerifyFailed(h.desc(), shown, f.MaxLength)
 	case got != "" && alnum(got) == alnum(expect):
-		r.AddNotice("value_reformatted", fmt.Sprintf("the page reformatted the text to %q", clip(shown, 60)), map[string]any{"value": shown})
+		r.AddNotice("value_reformatted", fmt.Sprintf("the page reformatted the text to %q", p.clip(shown, 60)), map[string]any{"value": shown})
 	default:
 		return action.TypeVerifyFailed(h.desc(), shown, 0)
 	}

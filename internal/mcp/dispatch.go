@@ -44,6 +44,10 @@ func (d *Dispatcher) disabled(tool string, batch bool) *tools.Result {
 		"ask the user to enable it in the mcp.tools setting"))
 }
 
+// Disabled is the TOOL_DISABLED answer for a tool this dispatcher does not serve (see Enabled),
+// for the routes that serve a tool's data without calling it.
+func (d *Dispatcher) Disabled(tool string) *tools.Result { return d.disabled(tool, false) }
+
 // Guard checks a call before it runs; a non-nil result refuses it. It sees every call the
 // dispatcher runs, the calls a tool makes through it (a replay script's steps) and each step
 // of a batch as a call of its own tool.
@@ -101,7 +105,8 @@ func (d *Dispatcher) Tools() []tools.MCPTool {
 
 // Dispatch runs one call: a known tool the filter turns off is refused with TOOL_DISABLED (an
 // unknown name falls through to the registry, which answers UNKNOWN_TOOL), missing or null
-// arguments become {}, and the caller rides on the context. progress may be nil.
+// arguments become {}, arguments that name a member twice are refused before any check reads
+// them (see tools.CheckMembers), and the caller rides on the context. progress may be nil.
 func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool string, args json.RawMessage,
 	progress func(progress, total float64, message string)) *tools.Result {
 	if !d.Enabled(tool) {
@@ -111,6 +116,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 	}
 	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
 		args = json.RawMessage("{}")
+	}
+	if err := tools.CheckMembers(args); err != nil {
+		return tools.ErrorResult(err)
 	}
 	if res := d.checkBatch(tool, args); res != nil {
 		return res
@@ -134,7 +142,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 
 // checkBatch applies the tool filter and the guard to each step of a batch: a batch runs its
 // steps' tools itself, so a filter that turns a tool off must refuse it inside a batch too.
-// Arguments that do not decode are left to the batch tool to refuse.
+// Arguments that do not decode cannot be checked, so they are refused here: with the batch tool's
+// own words when it refuses them too, and in any case.
 func (d *Dispatcher) checkBatch(tool string, args json.RawMessage) *tools.Result {
 	if tool != "batch" || (d.enabled == nil && d.guard == nil) {
 		return nil
@@ -146,7 +155,13 @@ func (d *Dispatcher) checkBatch(tool string, args json.RawMessage) *tools.Result
 		} `json:"steps"`
 	}
 	if json.Unmarshal(args, &p) != nil {
-		return nil
+		if spec, ok := d.reg.Lookup(tool); ok {
+			if err := spec.Validate(args); err != nil {
+				return tools.ErrorResult(err)
+			}
+		}
+		return tools.ErrorResult(action.New(tools.CodeInvalidParams, "the batch's steps could not be read",
+			`send {"steps":[{"tool":"…","args":{…}}]}`))
 	}
 	for _, st := range p.Steps {
 		if !d.Enabled(st.Tool) {

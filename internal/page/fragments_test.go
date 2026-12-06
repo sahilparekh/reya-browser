@@ -1,6 +1,7 @@
 package page
 
 import (
+	"encoding/base64"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -15,7 +16,8 @@ func TestFragmentSetMasksStartsAndEnds(t *testing.T) {
 		{"ends in: " + v[len(v)-4:] + ".", "ends in: [secret]."},
 		{"typed " + v[:5] + " so far", "typed [secret] so far"},
 		{"whole " + v + " here", "whole [secret] here"},
-		{"check?v=" + v[:9] + "&v=" + v[:10], "check?v=[secret]&v=[secret]"},
+		{"check?v=" + v[:9] + "&v=" + v[:10], "check?v=[secret]"}, // a start hides the rest of its word
+		{`{"v":"` + v[:9] + `","w":"` + v[:10] + `"}`, `{"v":"[secret]","w":"[secret]"}`},
 		{"middle " + v[5:15] + " only", "middle " + v[5:15] + " only"}, // neither a start nor an end
 		{"short " + v[:3] + " and " + v[len(v)-3:], "short " + v[:3] + " and " + v[len(v)-3:]},
 		{"encoded " + "Qx7-Lm4-Rt9-Wz2-Kp5-Vb8%21", "encoded [secret]"},
@@ -37,9 +39,10 @@ func TestFragmentSetMasksStartsAndEnds(t *testing.T) {
 func TestFragmentSetWholeCharacters(t *testing.T) {
 	f := NewFragmentSet()
 	f.Add("", "", "abcdé€xyz")
-	// The text has the first bytes of "é" but another character: the match ends before it.
-	got := f.Mask("abcdè")
-	if got != "[secret]è" {
+	// The text has the first bytes of "é" but another character: it is not taken for the whole
+	// value, and the label ends at a character boundary (the end of the word).
+	got := f.Mask("abcdè next")
+	if got != "[secret] next" {
 		t.Errorf("got %q", got)
 	}
 	if got := f.Mask("€xyz!"); got != "[secret]!" {
@@ -95,15 +98,14 @@ func TestFragmentSetLabels(t *testing.T) {
 }
 
 // Labels the maskers wrote are left whole, even when a value starts or ends like them; text a
-// page shaped like a label around a piece of the value is masked as usual; a label cut short
-// at the end of a clipped line is left as it is in the clipped pass only.
+// page shaped like a label around a piece of the value is masked as usual.
 func TestFragmentSetLabelsLeftWhole(t *testing.T) {
 	f := NewFragmentSet()
 	f.Add("s1", "PW", "secret:TOKEN-77x")
 	f.Add("s1", "AB", "redacted]-Zq9")
 	for _, in := range []string{
 		"a [secret:TOKEN] b", "a [secret:TOKEN…] b", "a [secret:…TOKEN] b", "a [secret] b",
-		"[secret:TOKEN]", "x=[redacted]", "x=[redacted]; y=[secret:PW…]",
+		"[secret:TOKEN]", "x=[redacted]", "x=[redacted] y=[secret:PW…]",
 	} {
 		if got := f.Mask(in); got != in {
 			t.Errorf("Mask(%q) = %q", in, got)
@@ -119,10 +121,51 @@ func TestFragmentSetLabelsLeftWhole(t *testing.T) {
 			t.Errorf("Mask(%q) left it as it is", in)
 		}
 	}
-	if got := string(f.MaskCut([]byte("title [secret:TOKEN"))); got != "title [secret:TOKEN" {
-		t.Errorf("MaskCut cut a label: %q", got)
-	}
 	if got := f.Mask("title [secret:TOKEN"); got == "title [secret:TOKEN" {
 		t.Errorf("Mask left a start shaped like a cut label: %q", got)
+	}
+}
+
+// The labels must not tell how far a text agrees with a typed secret beyond its first or last
+// four characters: an agent that can put text in front of the masker (a page it wrote, a script
+// result) would otherwise learn the value one character at a time, by asking whether the label
+// swallowed its guess of the next character.
+func TestFragmentSetLabelsDoNotFollowTheValue(t *testing.T) {
+	const v = "Qx7-Lm4-Rt9-Wz2-Kp5-Vb8!"
+	f := NewFragmentSet()
+	f.Add("s1", "PW", v)
+	shape := func(masked, guess string) string { return strings.ReplaceAll(masked, guess, "<guess>") }
+	// Starts: a right and a wrong guess of the next characters are masked alike, whatever
+	// follows the guess.
+	for n := MinFragment; n < len(v)-1; n++ {
+		right, wrong := v[:n+1], v[:n]+"~"
+		for _, after := range []string{"", "|", " tail", "\"", "\n", "zz zz"} {
+			a, b := f.Mask("x "+right+after), f.Mask("x "+wrong+after)
+			if shape(a, right) != shape(b, wrong) {
+				t.Fatalf("start of %d: %q and %q are told apart: %q, %q", n, right+after, wrong+after, a, b)
+			}
+			if strings.Contains(a, v[:MinFragment]) || strings.Contains(b, v[:MinFragment]) {
+				t.Fatalf("start of %d left in clear: %q, %q", n, a, b)
+			}
+		}
+	}
+	// Ends, the same from the other side.
+	for n := MinFragment; n < len(v)-1; n++ {
+		right, wrong := v[len(v)-n-1:], "~"+v[len(v)-n:]
+		for _, before := range []string{"", "|", "head ", "\"", "zz zz"} {
+			a, b := f.Mask(before+right+" x"), f.Mask(before+wrong+" x")
+			if shape(a, right) != shape(b, wrong) {
+				t.Fatalf("end of %d: %q and %q are told apart: %q, %q", n, before+right, before+wrong, a, b)
+			}
+		}
+	}
+	// The same through an encoded spelling: the base64 of a start.
+	enc := base64.StdEncoding.EncodeToString
+	for n := 8; n < len(v)-3; n++ {
+		right, wrong := enc([]byte(v[:n])), enc([]byte(v[:n-1]+"~"))
+		a, b := f.Mask("x "+right+" y"), f.Mask("x "+wrong+" y")
+		if want := "x [secret:PW…] y"; a != want || b != want {
+			t.Fatalf("base64 start of %d told apart: %q, %q", n, a, b)
+		}
 	}
 }

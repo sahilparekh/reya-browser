@@ -258,8 +258,9 @@ func TestVaultSourceWithoutVault(t *testing.T) {
 	}
 }
 
-// A value cut short before an ellipsis by a lower layer is hidden from its first characters on,
-// for each source and for both together.
+// Whole values are hidden for each source and for both together. The start of a value before an
+// ellipsis is ordinary text: the masker cannot tell a value some layer cut short from a guess an
+// agent wrote before an ellipsis of its own, and hiding it would confirm the guess.
 func TestMaskClipped(t *testing.T) {
 	v := scratchVault(t)
 	domains := []string{"app.test"}
@@ -278,11 +279,11 @@ func TestMaskClipped(t *testing.T) {
 			}
 			in := "# Title " + val[:9] + "… · url\nline two " + val + " and " + val[:7] + "…"
 			out := s.MaskClipped(in)
-			if strings.Contains(out, val[:7]) {
-				t.Errorf("%s: %q -> %q", name, in, out)
+			if strings.Contains(out, val) || !strings.Contains(out, "\nline two [secret:") {
+				t.Errorf("%s: whole value: %q -> %q", name, in, out)
 			}
-			if !strings.Contains(out, "\nline two [secret:") || !strings.HasPrefix(out, "# Title [secret:") {
-				t.Errorf("%s: shape %q", name, out)
+			if !strings.HasPrefix(out, "# Title "+val[:9]+"… · url\n") || !strings.HasSuffix(out, " and "+val[:7]+"…") {
+				t.Errorf("%s: a start before an ellipsis was told apart from other text: %q -> %q", name, in, out)
 			}
 		}
 		if got := s.MaskClipped("plain… text"); got != "plain… text" {

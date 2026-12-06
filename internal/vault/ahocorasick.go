@@ -32,7 +32,7 @@ type acMatcher struct {
 	long     []int32 // the first longer pattern whose trie prefix ends here, or -1 (more via longNext)
 	match    []int32 // this state if it is terminal, else the nearest terminal state on the failure chain, or -1
 	dict     []int32 // the nearest terminal state on the failure chain (excluding self), or -1
-	rep      []int32 // some pattern whose prefix this state is (for tail masking)
+	rep      []int32 // some pattern whose prefix this state is
 	denseRow []int32 // index into dense, or -1
 	// dense holds rows of 256 transitions. An entry e >= 0 is the dense row of a
 	// target state that has no match (the common case, followed without any other
@@ -321,7 +321,8 @@ type scanResult struct {
 	frontier int
 	state    int32
 	// tailStart/tailPat: the earliest partial occurrence that runs off the end of
-	// the text, for tail masking (tailPat -1 when there is none).
+	// the text (tailPat -1 when there is none). Nothing is masked on it: hiding the
+	// start of a value would tell whoever wrote the text that a value starts so.
 	tailStart int
 	tailPat   int32
 }
