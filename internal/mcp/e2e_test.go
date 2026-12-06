@@ -431,15 +431,22 @@ func TestEndToEndAgentFlows(t *testing.T) {
 	if !strings.Contains(text, "Export CSV") {
 		t.Errorf("read links:\n%s", text)
 	}
-	// A secret was typed on app.test in this session: eval stays refused on the site, and works
-	// on another one.
+	// A secret was typed on app.test in this session: eval stays refused on the site (and in the
+	// tab that showed it, wherever it goes). That tab also showed an evil.test frame and the idp.test
+	// popup, so those sites are covered too, even in a new tab. Another session is not affected.
 	if text, isErr := e.call("eval", map[string]any{"expression": "document.title"}); !isErr || !strings.Contains(text, "SECRET_EVALUATE_BLOCKED") {
 		t.Errorf("eval on the site a secret was typed on:\n%s", text)
 	}
-	e.must("open", map[string]any{"url": url("evil.test", "/e2e/login")})
-	if text = e.must("eval", map[string]any{"expression": "location.hostname"}); !strings.Contains(text, "evil.test") {
+	e.must("tabs", map[string]any{"action": "new", "url": url("evil.test", "/e2e/login")})
+	if text, isErr := e.call("eval", map[string]any{"expression": "location.hostname"}); !isErr || !strings.Contains(text, "SECRET_EVALUATE_BLOCKED") {
+		t.Errorf("eval on a site a covered tab showed in a frame:\n%s", text)
+	}
+	e.must("session", map[string]any{"action": "create", "name": "other"})
+	e.must("open", map[string]any{"url": url("evil.test", "/e2e/login"), "session": "other"})
+	if text = e.must("eval", map[string]any{"expression": "location.hostname", "session": "other"}); !strings.Contains(text, "evil.test") {
 		t.Errorf("eval:\n%s", text)
 	}
+	e.must("session", map[string]any{"action": "close", "name": "other"})
 	e.must("events", map[string]any{"since": 0})
 	text = e.must("session", map[string]any{"action": "list"})
 	if !strings.Contains(text, "default") || !strings.Contains(text, "headless") {
@@ -497,8 +504,10 @@ func TestEndToEndBatchAndRefusals(t *testing.T) {
 	if strings.Contains(text, `"step":4`) {
 		t.Errorf("the batch went on after a refused secret, although secrets always stop it:\n%s", text)
 	}
-	if got := e.must("eval", map[string]any{"expression": "document.querySelector('input[name=password]').value.length"}); !strings.Contains(got, "0") {
-		t.Errorf("something was typed on the other site:\n%s", got)
+	// The tab held the secret on app.test, so it stays covered on the other site: script is
+	// refused there (what was typed is checked by the post below).
+	if got, isErr := e.call("eval", map[string]any{"expression": "document.querySelector('input[name=password]').value.length"}); !isErr || !strings.Contains(got, "SECRET_EVALUATE_BLOCKED") {
+		t.Errorf("eval in the covered tab on the other site:\n%s", got)
 	}
 	if posts := e.posted.get("evil.test"); len(posts) != 0 {
 		t.Errorf("the other site received a post")

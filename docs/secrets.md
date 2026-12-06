@@ -12,6 +12,14 @@ field; the service replaces the placeholder with the real value inside the brows
 when the field's page is on a site the secret allows. Every value the service knows is then hidden again in
 everything that flows back to the agent.
 
+**If you store high-value secrets, turn `eval` off.** Masking recognises a value only in the forms it knows, and
+script the agent runs in a page (the `eval` tool) can read a typed value and return it reversed, sliced or encoded.
+The service refuses `eval` on every tab and site that has touched a typed secret (see
+[Once a secret is typed](#once-a-secret-is-typed)), but it can follow a value only as far as the browser shows it
+where it goes (see [the limits](#what-never-reaches-the-model)). If losing a secret would be serious, take the tool
+away: set `mcp.tools` (or `REYA_BROWSER_MCP_TOOLS`, or `reya-browser mcp --tools`) to the list of tools your agents
+need without `eval`, and give API keys a `--tools` list without it.
+
 Values come from one of two places, chosen by `secrets.source`:
 
 | `secrets.source` | where values come from |
@@ -244,35 +252,70 @@ Typed text that holds a stored value in clear, on a site the secret does not all
 ### Once a secret is typed
 
 A value typed into a page does not stay in the field it was typed into. A form sent with GET puts it in the next
-page's address; pages keep drafts of their forms in session or local storage, IndexedDB, cookies or `window.name`;
-servers echo it back on later pages. Script on any page of the site could read it there and return it reversed,
-sliced or encoded, past the masking. So the rule is about the site and the session, not the page:
+page's address, and that page's address in the `Referer` of what it loads; pages keep drafts in session or local
+storage, IndexedDB, cookies or `window.name`, and `window.name` belongs to the tab, not the site: it goes with the
+tab to the next site it shows. A page can hand the value to its frames and to the windows it opened, send it to
+other sites, or write it into a download; servers echo it back. Script could read it in any of those places and
+return it in a form masking does not recognise. So with `secrets.eval_guard = "site"` (the default), from the
+moment a secret is typed, `eval` and the other means listed below are usable only on tabs and sites that have
+never touched it in this session (or, with a kept profile, in its earlier sessions).
 
-- **Which sites.** A site holds a secret from the moment a secret is typed on it: into a field by `fill` or
-  `act type`, as a one-time code, or as the answer to a prompt in `dialog`. Every site of the field's frame chain
-  counts (a sign-in frame of `idp.example` inside a page of `app.example` makes both hold it). A site also holds it
-  from the moment the session is seen to send a stored value to it (a request whose address, fragment included, or
-  body holds one in a form masking recognises, as a GET form or a redirect to another site does), or a tab is
-  found showing one in its address, title or history state when a guard is checked. A site is a registrable
-  domain: `app.example.com`, `login.example.com` and `example.com` are one site, since they share cookies set for
-  the domain and can reach each other's documents. A frame whose site cannot be told makes every site hold the secret.
-- **What is refused.** On every tab that is on such a site or can reach one (a frame of it in the tab, or a tab
-  linked to it by an opener, in either direction), for the rest of the session: `eval`
-  (`SECRET_EVALUATE_BLOCKED`), the selectors and replay lookups described in
-  [Questions about the page](#questions-about-the-page), mock and modify routes answering the tab's requests or
-  any request to the site (the request fails instead), and moving text out with the keyboard or the mouse (see
-  [Copy, paste and drag](#copy-paste-and-drag)). When the tab's sites cannot be read, it is refused too. Text
-  conditions (`text=`, `role=…[name=…]`, `wait` for text, title or URL) always compare masked text.
-- **What still works there:** `snapshot`, `read` (below), refs from a snapshot, `role=` and `text=` targets,
-  `click`, `fill`, `act type`, `wait`, screenshots. A tab on another site, that no tab of the site opened and that
-  no tab of the site was opened from, is not affected.
-- **For how long.** Until the session ends. A kept profile stores the sites beside it (`secret-sites.json`, readable
-  by its owner only; it holds sites, never a value), and its later sessions start with them, because the site's
-  storage may still hold what it kept. See and clear them with
-  `reya-browser profile secret-sites PROFILE [--clear SITE…]` while no session uses the profile (no agent tool or
-  route reaches it); clear a site only once its stored data is gone, or if you accept the risk. A copy of the
-  profile (`profile` tool, `clone`) takes the file along; deleting the profile removes it. A throwaway profile's storage is deleted with it, and so are its sites. If the file cannot
-  be read, sessions on the profile refuse to start until it is cleared (`--clear '*'`).
+**What touched means.** A site is a registrable domain: `app.example.com`, `login.example.com` and `example.com`
+are one site, since they share cookies set for the domain and can reach each other's documents. A site has touched
+a secret:
+
+- when a secret is typed on it: into a field by `fill` or `act type`, as a one-time code, or as the answer to a
+  prompt in `dialog`. Every site of the field's frame chain counts (a sign-in frame of `idp.example` inside a page
+  of `app.example` makes both touched);
+- when the session is seen to send a stored value to it, in a form masking recognises: in a request's address
+  (fragment included), in a request header (`Referer`, `Cookie`, `Authorization` or any other, as sent and
+  percent-decoded), in a request body, in a WebSocket's address or handshake, or in a message sent over a
+  WebSocket. Each hop of a redirect is a request of its own, so a redirect whose `Location` carries a value to
+  another site touches that site. Navigations, the requests of frames and workers, and subresources all count;
+- when it is shown in a covered tab (below), in the tab's own page or in a frame, at any moment after the tab was
+  covered: the window and the page around a frame can hand that document anything, and it can keep it in its
+  site's storage. A third-party frame in a covered tab (a payment form, a CAPTCHA, a sign-in widget) therefore
+  makes its provider's site touched for the session;
+- when a tab is found showing a stored value in its address, title or history state.
+
+A frame whose site cannot be told makes every site touched. A tab is covered:
+
+- from the moment a secret is typed in it;
+- when it shows a touched site, in its own page or in a frame, at any moment after the site was touched (so a tab
+  that was on the site then is covered too);
+- when it is linked by an opener to a covered tab, in either direction, at any time: the window that opened it,
+  the popups it opened and those it opens later, through tabs that have closed since, and whether or not the link
+  was cut later (`noopener`, a navigation), since window references and `window.name` outlive the documents that
+  made them;
+- when the browser puts another page in a covered tab's place (a prerendered page it activates): the new tab
+  carries on from the old one;
+- when it appeared after a tab of the session was covered and where it came from cannot be told: neither the agent
+  nor a tab of the session opened it (a tab a person opened, or a page the browser swapped in that cannot be
+  traced). It may be a covered tab under another name.
+
+A covered tab stays covered wherever it goes, until it closes. A tab the agent opens with `tabs`
+(`action: "new"`) is not covered unless it shows a touched site.
+
+**What is refused.** For the rest of the session, on every covered tab and on every tab that is on a touched site
+or linked by an opener to a tab on one: `eval` (`SECRET_EVALUATE_BLOCKED`), the selectors and replay lookups
+described in [Questions about the page](#questions-about-the-page), mock and modify routes answering the tab's
+requests or any request to a touched site (the request fails instead), and moving text out with the keyboard or
+the mouse (see [Copy, paste and drag](#copy-paste-and-drag)). When a tab's sites cannot be read, it is refused too.
+Text conditions (`text=`, `role=…[name=…]`, `wait` for text, title or URL) always compare masked text. In the
+whole session, files it downloaded are no longer accepted for upload (see [Files](#files)).
+
+**What still works there:** `snapshot`, `read` (below), refs from a snapshot, `role=` and `text=` targets,
+`click`, `fill`, `act type`, `wait`, screenshots. A new tab on a site that has not touched a secret is not affected.
+
+**For how long.** Covered tabs, until they close (and at most as long as the session's browser; when it is
+restarted, a tab of the new browser that cannot be traced counts as covered). Touched sites, until the session
+ends. A kept profile stores its touched sites beside it (`secret-sites.json`, readable by its owner only; it holds
+sites, never a value), and its later sessions start with them, because the site's storage may still hold what it
+kept. See and clear them with `reya-browser profile secret-sites PROFILE [--clear SITE…]` while no session uses the
+profile (no agent tool or route reaches it); clear a site only once its stored data is gone, or if you accept the
+risk. A copy of the profile (`profile` tool, `clone`) takes the file along; deleting the profile removes it. A
+throwaway profile's storage is deleted with it, and so are its sites. If the file cannot be read, sessions on the
+profile refuse to start until it is cleared (`--clear '*'`).
 
 `read` keeps a narrower rule, because it cannot be made to transform a value: it returns the page's text in one of
 a few fixed conversions (markdown, text, HTML), masked whole, and runs nothing the agent wrote. It is refused (with
@@ -292,16 +335,34 @@ any other selector.
 **The operator's opt-out.** `secrets.eval_guard = "document"` (or `REYA_BROWSER_SECRETS_EVAL_GUARD=document`) brings
 back the older rule for `eval`, selectors, routes, copy, cut and drag: refused only while the tab can reach a page
 or history entry that holds the secret (the `read` rule above), allowed again once the tab shows another entry or
-a fresh visit of the page. It gives up everything the site kept: the next page of a GET form, the site's storage,
-cookies, `window.name` and pages the server echoes the value into, in this session and in later sessions of a kept
-profile, are all open to script, which can return the value in a form masking does not recognise. The sites are
-still recorded and stored, and paste stays refused as below. Only the operator can set it (configuration file,
-environment or flag); no tool argument changes it.
+a fresh visit of the page. It relaxes the whole family together: touched sites and covered tabs no longer refuse
+anything, and the session's downloads stay upload sources. It gives up everything the site and the window kept:
+the next page of a GET form, the site's storage, cookies, `window.name` (in the same tab on another site too),
+pages the server echoes the value into and files a page saved, in this session and in later sessions of a kept
+profile, are all open to script, which can return the value in a form masking does not recognise. Touched sites
+and covered tabs are still recorded (and the sites stored), and paste stays refused as below. Only the operator can
+set it (configuration file, environment or flag); no tool argument changes it.
+
+### Files
+
+A page's own script can write what a form holds into a download (a settings export, say), and a file given to a
+page is readable by script there. So:
+
+- Once a session holds a secret (it typed one, or its kept profile carries touched sites), no file in the session's
+  download folder is accepted for upload (`fill` or `act` on a file input, a file chooser answered with `dialog`),
+  wherever `downloads.dir` puts that folder; the refusal is `UPLOAD_PATH_NOT_ALLOWED`. Before that, the session's
+  own download folder is an upload source, as its upload folder is.
+- Files in the data directory (profiles, the vault, recordings, HAR and other exports, other sessions' folders), in
+  other sessions' download folders, in the application's configuration, cache, run-time and log folders, and the
+  token and vault key files are never accepted, even inside `uploads.allowed_roots`.
+- `downloads` tells the agent a download's name, size, state and path, never its content. No tool reads a local
+  file back to the agent, and `file:` addresses cannot be opened.
 
 ### Copy, paste and drag
 
-Text moved through the clipboard or by dragging is not typed text, so the site rules never see it: a value copied
-from a field on one site and pasted on another would be readable there by `eval`. So:
+Text moved through the clipboard or by dragging is not typed text, so the site rules never see it, any more than
+they see a file a page saves (see [Files](#files)): a value copied from a field on one site and pasted on another
+would be readable there by `eval`. So:
 
 - On a tab where `eval` is refused (above), copy and cut chords in `act press` (and in `batch` steps and replays)
   are refused with `SECRET_EVALUATE_BLOCKED`, in every spelling: Control or Meta with C or X (with any other
@@ -428,12 +489,19 @@ The limits, which the rules above do not close:
   way.
 - A site that displays a typed value back as text in a form masking does not recognise (reversed, hashed, split by
   markup it does not join, or partly) shows it in snapshots and `read`, though no agent script can make it do so.
-- A value the site sends on in a form masking does not recognise (hashed, encrypted, or inside a request body the
-  browser does not report, such as a large upload), or that its servers pass to another site, does not make the
-  receiving site hold the secret: script there is allowed.
+  That includes a site a covered tab goes to: its own script can read what the window holds (`window.name`) and
+  show it transformed. The rule refuses the agent's script there, not the site's own; open a new tab for other
+  sites rather than moving a tab that held a secret.
+- What the service does not see does not make a site touched, and script there is allowed: a value sent in a form
+  masking does not recognise (hashed, encrypted, encoded some other way, split over several requests); a request
+  body the browser does not report (a large or streamed upload); traffic the browser does not report to the service
+  at all (WebRTC data channels and media, WebTransport, requests the browser makes on its own behalf); and a value a
+  site's servers pass on to another site's servers.
 - A site that never received a typed value but displays a stored one (a settings page showing an API key) is open
   to `eval`, and to CSS attribute selectors and XPath that test guesses (see
   [Questions about the page](#questions-about-the-page)).
+- A file a page saved stays in the session's download folder. Uploads of it are refused, but any program that can
+  read that folder can read it: a person, or an agent that also has a shell or file tools of its own.
 - With `secrets.eval_guard = "document"`, everything listed under the opt-out above.
 - In a session with a window, the person's own clipboard and, on Linux, the desktop's primary selection are shared
   with other programs.

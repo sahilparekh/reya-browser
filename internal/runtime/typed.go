@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/sahilparekh/reya-browser/internal/action"
@@ -70,18 +71,16 @@ func (rt *Session) noteTyped(sites map[string]bool) {
 // held one.
 func (rt *Session) holdsTyped() bool { return rt.typedHere.Load() || !rt.typed.empty() }
 
-// observeRequest is the recorder's request hook: a request whose address or body holds a known
-// value takes the value to the request's site, which then holds the secret. Only sessions that
-// typed a secret look.
+// observeRequest is the recorder's request hook: a request whose address, headers (Referer,
+// Cookie, Authorization, the page's own) or body holds a known value takes the value to the
+// request's site, which then holds the secret; so does a WebSocket's address, handshake or a
+// message sent over it. Redirect hops are requests of their own, so a redirect whose Location
+// carries a value covers the site it leads to. Only sessions that typed a secret look.
 func (rt *Session) observeRequest(q network.RequestSeen) {
 	if !rt.holdsTyped() {
 		return
 	}
-	held := rt.svc.Mask(q.URL) != q.URL
-	if !held && len(q.Body) > 0 {
-		held = !bytes.Equal(rt.svc.MaskBytes(q.Body), q.Body)
-	}
-	if !held {
+	if !rt.requestHolds(q) {
 		return
 	}
 	if s, ok := siteOf(q.URL); ok && s != "" {
@@ -89,21 +88,53 @@ func (rt *Session) observeRequest(q network.RequestSeen) {
 	}
 }
 
-// noteHeldTabs marks the sites of tabs whose address or title holds a known value, and of the
-// tabs linked to tab whose history state does (read in an isolated world, which the page cannot
-// see). It returns false when such a state could not be read.
+// requestHolds reports whether a request carries a known value in a form masking recognises.
+// Header values are checked as sent and percent-decoded.
+func (rt *Session) requestHolds(q network.RequestSeen) bool {
+	holds := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		if rt.svc.Mask(s) != s {
+			return true
+		}
+		if d, err := url.QueryUnescape(s); err == nil && d != s && rt.svc.Mask(d) != d {
+			return true
+		}
+		if d, err := url.PathUnescape(s); err == nil && d != s && rt.svc.Mask(d) != d {
+			return true
+		}
+		return false
+	}
+	if holds(q.URL) {
+		return true
+	}
+	for _, h := range q.Headers {
+		if holds(h.Value) {
+			return true
+		}
+	}
+	return len(q.Body) > 0 && !bytes.Equal(rt.svc.MaskBytes(q.Body), q.Body)
+}
+
+// noteHeldTabs covers the tabs whose address or title holds a known value, and the tabs ever
+// linked to tab whose history state does (read in an isolated world, which the page cannot see),
+// with their sites. It returns false when such a state could not be read.
 func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 	rt := b.rt
+	held := map[string]string{}
+	defer func() { b.coverTabs(held) }()
 	for _, t := range b.Tabs.List().Tabs {
 		if rt.svc.Mask(t.URL) == t.URL && rt.svc.Mask(t.Title) == t.Title {
 			continue
 		}
+		held[t.ID] = "it showed a secret in its address or title"
 		if s, ok := siteOf(t.URL); ok && s != "" {
 			rt.typed.addWhy(map[string]bool{s: true}, nil, "a tab showed a secret in its address or title")
 		}
 	}
 	ok := true
-	for _, t := range b.linkedTabs(tab) {
+	for _, t := range b.coverGroup(tab) {
 		st, err := b.historyState(ctx, t)
 		if err != nil {
 			ok = false
@@ -112,6 +143,7 @@ func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 		if st == "" || rt.svc.Mask(st) == st {
 			continue
 		}
+		held[t] = "it kept a secret in its history state"
 		if u := b.tabURL(t); u != "" {
 			if s, sok := siteOf(u); sok && s != "" {
 				rt.typed.addWhy(map[string]bool{s: true}, nil, "a tab kept a secret in its history state")
@@ -172,42 +204,19 @@ func (b *Browser) historyState(ctx context.Context, tab string) (string, error) 
 
 var errBlocked = errors.New("the page could not be read")
 
-// typedGuard is the site rule of the evaluate guard: it refuses script on a tab that is on a
-// site that held a secret in this session (or in an earlier session of its kept profile), or
-// that can reach one. Unsure means refused.
+// typedGuard is the site rule of the evaluate guard: it refuses script on a covered tab (one
+// that has held a secret, cover.go), and on a tab that is on, or linked by an opener to a tab on,
+// a site that held a secret in this session (or in an earlier session of its kept profile).
+// Unsure means refused.
 func (b *Browser) typedGuard(ctx context.Context, tab string) error {
 	rt := b.rt
-	if !rt.holdsTyped() {
+	if !rt.holdsTyped() && !b.anyCovered() {
 		return nil
 	}
 	if !b.noteHeldTabs(ctx, tab) {
 		return siteBlocked("")
 	}
-	if rt.typed.empty() {
-		return nil
-	}
-	groups := b.openerGroups()
-	g, known := groups[tab]
-	if !known {
-		return siteBlocked("")
-	}
-	sites := map[string]bool{}
-	for t, gt := range groups {
-		if gt != g {
-			continue
-		}
-		s, ok := b.tabSitesWithin(ctx, t, guardReadTimeout)
-		if !ok {
-			return siteBlocked("")
-		}
-		for x := range s {
-			sites[x] = true
-		}
-	}
-	if h := rt.typed.hit(sites); h != "" {
-		return siteBlocked(h)
-	}
-	return nil
+	return b.coverAtGuard(ctx, tab)
 }
 
 // siteBlocked is the refusal of the site rule for site ("" when the tab's sites could not be
@@ -220,12 +229,12 @@ func siteBlocked(site string) error {
 	case "*":
 		why = "a secret was typed in this session on a site that could not be told, so scripts are refused on every tab for the rest of the session"
 	default:
-		why = "a secret was typed on " + site + " in this session (or an earlier session of this profile), and this tab is on that site or can reach it (a frame of it, or a tab linked by an opener), so scripts are refused here for the rest of the session"
+		why = "a secret reached " + site + " in this session (or an earlier session of this profile), and this tab is on that site or linked to a tab on it (a frame of it, or a tab linked by an opener), so scripts are refused here for the rest of the session"
 	}
 	return action.New(vault.CodeEvaluateBlocked, why,
-		"The block lasts for the session because a secret was typed on this site; the site's pages and storage may keep the value. "+
+		"The block lasts for the session because the site's pages and storage may keep the value. "+
 			"Here, snapshot, read (once no field holds the secret), refs from a snapshot, role= and text= targets, click, fill and wait still work. "+
-			"For scripts, use a tab on another site that this tab did not open, or a new session.")
+			"For scripts, open a new tab with tabs(action=new) on a site no secret has reached, or use a new session.")
 }
 
 // ClipboardGuard is the page engine's guard for input that moves text through the clipboard or
@@ -295,9 +304,8 @@ func (s *Service) loadTyped(rt *Session, b *profile.Binding) (func(), error) {
 	rt.typedStore.mu.Lock()
 	rt.typedStore.b = b
 	rt.typedStore.mu.Unlock()
-	rt.typed.setChanged(func() { rt.saveTyped() })
+	rt.typed.setChanged(rt.typedChanged)
 	return func() {
-		rt.typed.setChanged(nil)
 		rt.typedStore.mu.Lock()
 		rt.typedStore.b = nil
 		rt.typedStore.mu.Unlock()

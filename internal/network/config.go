@@ -181,19 +181,24 @@ type Config struct {
 	// document request (redirect hops included), after the recorder stored it
 	// and outside its lock. It must not block.
 	OnDocument func(DocumentResponse)
-	// OnRequest, if set, is called with every request a target of the session is about to send
-	// (redirect hops included), unredacted and unmasked, outside the recorder's lock. It must not
-	// block, and must not keep or pass on what it is given.
+	// OnRequest, if set, is called with everything a target of the session is seen to send (see
+	// RequestSeen), unredacted and unmasked, outside the recorder's lock. It must not block, and
+	// must not keep or pass on what it is given.
 	OnRequest func(RequestSeen)
 	// Private, if set, reports whether what is captured now is private to a person (a private
 	// pause): such entries are marked and hidden from agents.
 	Private func() bool
 }
 
-// RequestSeen is a request as the browser announced it, before any redaction or masking.
+// RequestSeen is a request as the browser announced it, before any redaction or masking: a
+// request (redirect hops included), the headers the network stack added to one (cookies and the
+// like, told separately, with URL its scheme and host alone), a WebSocket's address and handshake
+// headers, or a message sent over a WebSocket (in Body).
 type RequestSeen struct {
 	// URL is the full address, fragment included.
 	URL string
+	// Headers are the request headers as sent, unredacted.
+	Headers []Header
 	// Body is the request body as far as the browser reported it.
 	Body []byte
 	// BodyUnknown is set when the request has a body the browser did not report (or reported in

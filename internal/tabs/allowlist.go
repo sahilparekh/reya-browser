@@ -34,11 +34,22 @@ type UploadPolicy struct {
 	// reads, are written. It is a root.
 	StagingDir string
 	// DownloadDir is the session's download directory, so a downloaded file
-	// can be uploaded again. It is a root.
+	// can be uploaded again. It is a root (Guard may still refuse its files).
 	DownloadDir string
 	// DataDir is the application's data directory. Nothing inside it is
-	// allowed except sessions/<name>/uploads and sessions/<name>/downloads.
+	// allowed except StagingDir and DownloadDir, wherever those are.
 	DataDir string
+	// DownloadsRoot is the folder every session's download folder is made
+	// in. Nothing inside it is allowed except DownloadDir: another session's
+	// downloads are not this session's to send.
+	DownloadsRoot string
+	// Refused are folders of the application whose files are never sent,
+	// even inside a root: its logs, settings, cache and run-time files, and
+	// what else it writes outside the data directory.
+	Refused []string
+	// Guard, if set, is asked about every file that passed the rules above,
+	// by its real path; an error refuses it.
+	Guard func(real string) error
 	// Home is the user's home directory, for the folders of the home that
 	// are refused (other programs' settings, keys and credentials). Empty
 	// means os.UserHomeDir.
@@ -181,6 +192,11 @@ func (p UploadPolicy) open(path string) (*os.File, CheckedFile, error) {
 	if !ok {
 		return nil, CheckedFile{}, notAllowed(why)
 	}
+	if p.Guard != nil {
+		if err := p.Guard(real); err != nil {
+			return nil, CheckedFile{}, err
+		}
+	}
 	fi, err := os.Lstat(real)
 	if err != nil {
 		return nil, CheckedFile{}, action.New(CodeUploadNotFound, clean+" cannot be read", "Check the path.")
@@ -286,14 +302,22 @@ func (p UploadPolicy) allowedPlace(real string) (string, string, bool) {
 			}
 		}
 	}
-	if p.DataDir != "" && within(real, p.DataDir) {
-		rel, err := relTo(real, p.DataDir)
-		if err != nil {
+	// Inside the data folder (profiles, the vault, recordings, exports, other sessions' files),
+	// the downloads folder and the application's other folders, only this session's own upload
+	// and download folders are places files may come from: by those folders' paths, not by how
+	// the data folder is laid out.
+	own := (p.StagingDir != "" && within(real, p.StagingDir)) || (p.DownloadDir != "" && within(real, p.DownloadDir))
+	if !own {
+		if p.DataDir != "" && within(real, p.DataDir) {
 			return "", "is in the application's data folder", false
 		}
-		parts := strings.Split(rel, string(filepath.Separator))
-		if len(parts) < 4 || parts[0] != "sessions" || (parts[2] != "uploads" && parts[2] != "downloads") {
-			return "", "is in the application's data folder", false
+		if p.DownloadsRoot != "" && within(real, p.DownloadsRoot) {
+			return "", "is in another session's download folder", false
+		}
+		for _, d := range p.Refused {
+			if d != "" && within(real, d) {
+				return "", "is in a folder of the application's own (" + d + ")", false
+			}
 		}
 	}
 	if !p.AllowHidden {
@@ -357,6 +381,10 @@ func (p UploadPolicy) rootOf(real string) (string, []string, bool) {
 	}
 	return "", nil, false
 }
+
+// Within reports whether the real path path is dir or inside it, by whole path elements, with
+// dir resolved through links and folders compared by identity (see relTo).
+func Within(path, dir string) bool { return dir != "" && within(path, dir) }
 
 // within reports whether path is dir or inside it.
 func within(path, dir string) bool {

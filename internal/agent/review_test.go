@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	reviewPass = "Rev1ew-Host-Secret-Value-4821"
+	reviewPass = "Rev1ew-Host-Secret-Value-Qz7k"
 	reviewPIN  = "73104429"
 )
 
@@ -134,13 +134,13 @@ func TestReviewResultMaskingCoversEveryField(t *testing.T) {
 		Notices:   []tools.Notice{{Type: "n", Text: reviewPass}},
 		Snapshot:  &tools.Snapshot{Text: "textbox " + reviewPass},
 		Artifacts: []tools.Artifact{{Path: "/tmp/" + reviewPass}},
-		Data: map[string]any{reviewPass: []any{map[string]any{"deep": "a" + reviewPass + "b"}, "b64:" + "UmV2MWV3LUhvc3QtU2VjcmV0LVZhbHVlLTQ4MjE="},
-			"url": "https://app.test/?p=Rev1ew-Host-Secret-Value-4821", "pct": "Rev1ew%2DHost%2DSecret%2DValue%2D4821"},
+		Data: map[string]any{reviewPass: []any{map[string]any{"deep": "a" + reviewPass + "b"}, "b64:" + "UmV2MWV3LUhvc3QtU2VjcmV0LVZhbHVlLVF6N2s="},
+			"url": "https://app.test/?p=Rev1ew-Host-Secret-Value-Qz7k", "pct": "Rev1ew%2DHost%2DSecret%2DValue%2DQz7k"},
 	}
 	a.maskResult(r)
 	for _, mode := range []tools.Mode{tools.ModeText, tools.ModeJSON} {
 		out := a.Render(r, mode)
-		if strings.Contains(out, reviewPass) || strings.Contains(out, "UmV2MWV3LUhvc3QtU2VjcmV0LVZhbHVlLTQ4MjE") {
+		if strings.Contains(out, reviewPass) || strings.Contains(out, "UmV2MWV3LUhvc3QtU2VjcmV0LVZhbHVlLVF6N2s") {
 			t.Errorf("mode %v shows the secret:\n%s", mode, out)
 		}
 	}

@@ -35,8 +35,9 @@ const (
 	// CodeSecretRefused: dialog text named a secret that cannot be used
 	// there.
 	CodeSecretRefused action.Code = "AUTH_SECRET_REFUSED"
-	// CodeUploadPathNotAllowed: a file is outside every upload root, or on
-	// the always-denied list.
+	// CodeUploadPathNotAllowed: a file is outside every upload root, on the
+	// always-denied list, or one the session downloaded after it typed a
+	// secret.
 	CodeUploadPathNotAllowed action.Code = "UPLOAD_PATH_NOT_ALLOWED"
 	// CodeUploadNotFound: a file does not exist.
 	CodeUploadNotFound action.Code = "UPLOAD_NOT_FOUND"

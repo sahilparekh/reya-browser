@@ -197,7 +197,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_AUTH_REJECTED` | 200 | after acting on the hint | The server rejected the credentials we answered an auth challenge with. | vault |
 | `SECRET_DOCUMENT_SCRIPTED` | 200 | after acting on the hint | A secret is not typed into a page that agent-supplied script ran on (or that such a page can reach), since that script may be waiting to copy it. | action |
 | `SECRET_DOMAIN_DENIED` | 200 | after acting on the hint | The target frame's origin is not in the secret's domains. | vault |
-| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret was typed on the site this session (or a page holds one now). | vault |
+| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now). | vault |
 | `SECRET_EXISTS` | 200 | after acting on the hint | The name belongs to a secret that exists already; a request only ever creates a new one. | runtime |
 | `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not. | vault |
 | `SECRET_INSECURE_ORIGIN` | 200 | after acting on the hint | An http: origin and the pattern did not opt in to http. | vault |
@@ -256,7 +256,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `UPLOAD_NOT_A_FILE` | 200 | after acting on the hint | A path is a directory, device, socket or pipe. | tabs |
 | `UPLOAD_NOT_FOUND` | 200 | after acting on the hint | A file does not exist. | tabs |
 | `UPLOAD_NO_CHOOSER` | 200 | after acting on the hint | The element is not a file input and clicking it opened no file chooser. | tabs |
-| `UPLOAD_PATH_NOT_ALLOWED` | 200 | after acting on the hint | A file is outside every upload root, or on the always-denied list. | tabs |
+| `UPLOAD_PATH_NOT_ALLOWED` | 200 | after acting on the hint | A file is outside every upload root, on the always-denied list, or one the session downloaded after it typed a secret. | tabs |
 | `UPLOAD_TOO_LARGE` | 200 | after acting on the hint | The files are larger than the limit. | tabs |
 | `UPLOAD_TOO_MANY` | 200 | after acting on the hint | More files than the input (or the limit) accepts. | tabs |
 | `UPLOAD_UNSUPPORTED_PICKER` | 200 | after acting on the hint | The page opened a file picker that is not tied to an &lt;input type=file&gt; (the File System Access API). | tabs |

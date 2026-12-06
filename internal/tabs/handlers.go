@@ -241,11 +241,22 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 	}
 	rms = append(rms, on(page.FrameNavigated.Method, func(ev cdp.Event) {
 		if p, ok := decode[page.EventFrameNavigated](ev.Params); ok && p.Frame != nil {
+			u := p.Frame.URL + p.Frame.URLFragment
+			var tab string
 			t.locked(func() {
 				t.faultPoint("frameNavigated")
-				t.frameLocked(p.Frame.ID, p.Frame.ParentID, p.Frame.URL+p.Frame.URLFragment, id)
+				t.frameLocked(p.Frame.ID, p.Frame.ParentID, u, id)
+				tab = t.ownerTabLocked(p.Frame.ID)
+				if isPage && t.byTarget[id] == nil && t.prerender[id] != nil && tab != "" && t.preOwner[id] == "" {
+					// A page prerendered for a tab: if it is activated, it becomes a tab of its
+					// own that carries on from this one.
+					t.preOwner[id] = tab
+				}
 				t.notifyLocked()
 			})
+			if f := t.o.OnFrame; f != nil {
+				f(tab, u)
+			}
 		}
 	}))
 	if !isPage {

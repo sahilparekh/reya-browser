@@ -171,6 +171,13 @@ type Options struct {
 	// Mask, if set, is applied to page text in notices (dialog messages,
 	// prompt input).
 	Mask func(string) string
+	// OnFrame, if set, is told of every document a frame commits: a tab's
+	// own page, a frame inside it, a cross-site frame under it, and a page
+	// prerendered for it. tab is the tab the frame belongs to ("" when that
+	// cannot be told); url is the frame's address. It is called outside the
+	// tracker's lock, on the goroutine that delivered the event, and must
+	// not block for long.
+	OnFrame func(tab, url string)
 	// Logger receives diagnostics. Nil discards them.
 	Logger *slog.Logger
 }

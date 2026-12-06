@@ -3470,7 +3470,7 @@
     {
       "code": "SECRET_EVALUATE_BLOCKED",
       "http_status": 200,
-      "meaning": "Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret was typed on the site this session (or a page holds one now).",
+      "meaning": "Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).",
       "packages": [
         "vault"
       ]
@@ -3943,7 +3943,7 @@
     {
       "code": "UPLOAD_PATH_NOT_ALLOWED",
       "http_status": 200,
-      "meaning": "A file is outside every upload root, or on the always-denied list.",
+      "meaning": "A file is outside every upload root, on the always-denied list, or one the session downloaded after it typed a secret.",
       "packages": [
         "tabs"
       ]
@@ -4829,7 +4829,7 @@
       "env": [
         "REYA_BROWSER_UPLOADS_ALLOWED_ROOTS"
       ],
-      "doc": "Directories (a leading ~ means the home directory) files may be uploaded from, besides each session's own upload and download folders."
+      "doc": "Directories (a leading ~ means the home directory) files may be uploaded from, besides each session's own upload folder and its own download folder (the download folder only while the session has typed no secret and its profile carries no sites a secret reached, with secrets.eval_guard = site). Files in the data directory, in other sessions' download folders and in the application's other folders are refused even inside these."
     },
     {
       "key": "downloads.dir",
@@ -4919,7 +4919,7 @@
       "env": [
         "REYA_BROWSER_SECRETS_EVAL_GUARD"
       ],
-      "doc": "How long script (eval) stays refused once a secret was typed. site (the default): once a secret has been typed on a site, eval is refused for the rest of the session on every tab that is on that site or can reach it (its frames, and the tabs linked to it by an opener), and copy, cut and drag of selected text are refused there too. A site counts by its registrable domain (example.com covers app.example.com). With a kept profile the sites are stored beside it and apply to its later sessions, until an operator clears them with `reya-browser profile secret-sites`. document: the older, weaker rule. Eval is refused only while a tab can reach the page, or the history entry, a secret was typed into, and is allowed again once the tab shows another one. It gives up protection against everything the site kept: a form sent with GET puts the value in the next page's address, and pages commonly keep what was typed in session or local storage, IndexedDB, cookies or window.name, or echo it back from the server. Script on the next page of the site, or in a later session of a kept profile, can then read the value and return it in a form masking does not recognise."
+      "doc": "How long script (eval) stays refused once a secret was typed. site (the default): once a secret has been typed, eval, selectors that test what elements hold, mock and modify routes, and copy, cut and drag of selected text are refused for the rest of the session on every tab and site that has touched it: the sites it was typed on or sent to (in an address, a header or a body), every site shown in a tab that held it, and every tab that held it (it was typed there, or the tab showed such a site) wherever that tab goes afterwards, with every tab linked to it by an opener. The session's own downloads stop being upload sources. A site counts by its registrable domain (example.com covers app.example.com). With a kept profile the sites are stored beside it and apply to its later sessions, until an operator clears them with `reya-browser profile secret-sites`. document: the older, weaker rule. Eval is refused only while a tab can reach the page, or the history entry, a secret was typed into, and is allowed again once the tab shows another one; the session's downloads stay upload sources. It gives up protection against everything the site and the window kept: a form sent with GET puts the value in the next page's address, pages commonly keep what was typed in session or local storage, IndexedDB, cookies or window.name (which follows the tab to other sites), or echo it back from the server, and a page can write it into a download. Script on the next page, on another site the tab goes to, or in a later session of a kept profile, can then read the value and return it in a form masking does not recognise."
     },
     {
       "key": "mcp.tools",

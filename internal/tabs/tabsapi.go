@@ -119,6 +119,68 @@ func (t *Tracker) infoLocked(r *tabRec) TabInfo {
 	return i
 }
 
+// TabLine is where a tab came from, as far as the tracker knows, for a tab
+// open or closed.
+type TabLine struct {
+	ID string
+	// Opener is the tab that opened it ("" for none known).
+	Opener string
+	// Inferred is set when Opener was guessed from timing.
+	Inferred bool
+	// Origin is who opened it (OriginAgent, OriginPage, OriginUser,
+	// OriginFedCM).
+	Origin string
+	// Pred is the tab this one carries on from: it was a page prerendered
+	// for Pred, and the browser swapped it in ("" for none).
+	Pred    string
+	Closed  bool
+	Created time.Time
+	// Pending is set while the agent's own Open calls run and it is not yet
+	// known whether this tab is one of them (Origin is not final).
+	Pending bool
+}
+
+// Lineage returns every tab the tracker has seen, open and closed, oldest
+// first.
+func (t *Tracker) Lineage() []TabLine {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	recs := make([]*tabRec, 0, len(t.tabs))
+	for _, r := range t.tabs {
+		recs = append(recs, r)
+	}
+	slices.SortFunc(recs, func(a, b *tabRec) int { return a.created.Compare(b.created) })
+	out := make([]TabLine, len(recs))
+	for i, r := range recs {
+		out[i] = TabLine{ID: r.id, Opener: r.opener, Inferred: r.heuristic, Origin: r.origin, Pred: r.pred, Closed: r.closed, Created: r.created, Pending: r.holdAgent}
+	}
+	return out
+}
+
+// FrameURLs returns, for every open tab, the addresses of its frames as last
+// reported (its own page first), from memory: it asks the browser nothing.
+func (t *Tracker) FrameURLs() map[string][]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string][]string{}
+	for _, r := range t.tabs {
+		if !r.closed {
+			out[r.id] = []string{t.rawURLLocked(r)}
+		}
+	}
+	for id, n := range t.frames {
+		if n.url == "" {
+			continue
+		}
+		if tab := t.ownerTabLocked(id); tab != "" {
+			if _, open := out[tab]; open {
+				out[tab] = append(out[tab], n.url)
+			}
+		}
+	}
+	return out
+}
+
 // Tab returns one open tab.
 func (t *Tracker) Tab(id string) (TabInfo, error) {
 	t.mu.Lock()

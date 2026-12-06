@@ -1,6 +1,7 @@
 package tabs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,12 +37,15 @@ func TestUploadAllowList(t *testing.T) {
 	outside := mk(filepath.Join(sibling, "x.txt"), "x")
 	big := mk(filepath.Join(root, "big.bin"), strings.Repeat("z", 100))
 	inData := mk(filepath.Join(data, "vault.json"), "{}")
-	sessDL := mk(filepath.Join(data, "sessions", "s1", "downloads", "r.csv"), "x")
+	sessDL := mk(filepath.Join(data, "downloads", "s1", "r.csv"), "x")
+	otherDL := mk(filepath.Join(data, "downloads", "s2", "r.csv"), "x")
+	layoutDL := mk(filepath.Join(data, "sessions", "s1", "downloads", "r.csv"), "x")
 	linkOut := filepath.Join(root, "escape.txt")
 	permtest.Symlink(t, outside, linkOut)
 	linkIn := filepath.Join(sibling, "into-root.txt")
 	permtest.Symlink(t, ok, linkIn)
-	pol := UploadPolicy{Roots: []string{root, filepath.Join(data, "sessions", "s1", "downloads"), data}, DataDir: data, MaxBytes: 50}
+	pol := UploadPolicy{Roots: []string{root, data}, DownloadDir: filepath.Join(data, "downloads", "s1"),
+		DownloadsRoot: filepath.Join(data, "downloads"), DataDir: data, MaxBytes: 50}
 
 	// On Windows a path must be spelled inside a root before anything is resolved, so a link from
 	// outside into a root is refused there.
@@ -59,6 +63,8 @@ func TestUploadAllowList(t *testing.T) {
 		{"NFD name", nfd, ""},
 		{"symlink into the root", linkIn, intoRootWant},
 		{"session download", sessDL, ""},
+		{"another session's download", otherDL, string(CodeUploadPathNotAllowed)},
+		{"a folder named like a session's, not its own", layoutDL, string(CodeUploadPathNotAllowed)},
 		{"relative", "doc.txt", string(CodeUploadPathNotAllowed)},
 		{"empty", "", string(CodeUploadPathNotAllowed)},
 		{"directory", filepath.Join(root, "sub"), string(CodeUploadNotAFile)},
@@ -157,4 +163,49 @@ func systemFile() string {
 		return filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "etc", "hosts")
 	}
 	return "/etc/hosts"
+}
+
+// The session's own download folder is a place files may come from wherever it is, even inside
+// the data folder; the guard can still refuse its files, and the application's own folders are
+// refused inside any root.
+func TestUploadOwnFoldersAndGuard(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(p string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dl := filepath.Join(base, "dl", "s1")
+	logs := filepath.Join(base, "home", "logs")
+	file := mk(filepath.Join(dl, "export.json"))
+	logFile := mk(filepath.Join(logs, "service.log"))
+	tok := mk(filepath.Join(base, "home", "tok"))
+	pol := UploadPolicy{Roots: []string{dl, filepath.Join(base, "home")}, DownloadDir: dl, DownloadsRoot: filepath.Join(base, "dl"),
+		Refused: []string{logs, tok}}
+	if _, err := pol.Check(file); err != nil {
+		t.Errorf("own download: %v", err)
+	}
+	for _, p := range []string{logFile, tok} {
+		if _, err := pol.Check(p); code(err) != CodeUploadPathNotAllowed {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	refused := errors.New("refused")
+	pol.Guard = func(real string) error {
+		if Within(real, dl) {
+			return refused
+		}
+		return nil
+	}
+	if _, err := pol.Check(file); !errors.Is(err, refused) {
+		t.Errorf("guarded download: %v", err)
+	}
 }

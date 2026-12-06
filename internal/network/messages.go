@@ -111,6 +111,9 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	if !decode(ev, &p) || p.RequestID == "" {
 		return
 	}
+	if f := r.cfg.OnRequest; f != nil {
+		defer f(RequestSeen{URL: p.URL}) // runs after the unlock below
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.flights[p.RequestID] != nil {
@@ -127,7 +130,7 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	e.Initiator = r.initiatorLocked(p.Initiator)
 	e.WS = &WSInfo{}
 	e.RespBody = &BodyRef{State: BodyEmpty}
-	fl := &flight{id: p.RequestID, hops: []*Entry{e}, targets: map[target.SessionID]bool{ts.t.ID(): true}}
+	fl := &flight{id: p.RequestID, hops: []*Entry{e}, targets: map[target.SessionID]bool{ts.t.ID(): true}, dest: destOf(p.URL)}
 	r.flights[p.RequestID] = fl
 	r.touchLocked(e)
 	r.st.byType[e.Type]++
@@ -155,15 +158,27 @@ func (r *Recorder) onWSHandshakeRequest(ts *targetState, ev cdp.Event) {
 	if !decode(ev, &p) {
 		return
 	}
+	rawHs := parseHeaders(p.Request.Headers)
+	var seen *RequestSeen
+	if f := r.cfg.OnRequest; f != nil {
+		defer func() { // runs after the unlock below
+			if seen != nil {
+				f(*seen)
+			}
+		}()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.wsEntryLocked(p.RequestID)
 	if e == nil || e.Type != "websocket" {
 		return
 	}
+	if r.cfg.OnRequest != nil {
+		seen = &RequestSeen{URL: r.flights[p.RequestID].dest, Headers: rawHs}
+	}
 	e.T0 = p.Timestamp
 	e.Start = wallTime(p.WallTime, e.Start)
-	hs, n := r.redactHeaders(parseHeaders(p.Request.Headers), &e.Clipped)
+	hs, n := r.redactHeaders(rawHs, &e.Clipped)
 	e.ReqHeaders = hs
 	e.Redactions += n
 	r.touchLocked(e)
@@ -213,9 +228,16 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 	msg := Message{TS: r.now(), Dir: dir, Op: int(p.Response.Opcode)}
 	data := p.Response.PayloadData
 	n := 0
+	var sent []byte // what a message sent carried, for OnRequest
+	if dir == "send" && msg.Op != 2 {
+		sent = []byte(data)
+	}
 	if msg.Op == 2 {
 		msg.Len = base64.StdEncoding.DecodedLen(len(data))
 		if raw, err := base64.StdEncoding.DecodeString(data); err == nil {
+			if dir == "send" {
+				sent = raw
+			}
 			msg.Len = len(raw)
 			var masked []byte
 			masked, n = r.red.Body("application/octet-stream", "", raw)
@@ -238,11 +260,22 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 		data, msg.Truncated = truncateUTF8(data, r.lim.WSFrameBytes), true
 	}
 	msg.Data = data
+	var seen *RequestSeen
+	if f := r.cfg.OnRequest; f != nil && dir == "send" {
+		defer func() { // runs after the unlock below
+			if seen != nil {
+				f(*seen)
+			}
+		}()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.wsEntryLocked(p.RequestID)
 	if e == nil || e.WS == nil {
 		return
+	}
+	if r.cfg.OnRequest != nil && dir == "send" {
+		seen = &RequestSeen{URL: r.flights[p.RequestID].dest, Body: sent}
 	}
 	if dir == "send" {
 		e.WS.Sent++

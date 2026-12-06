@@ -284,7 +284,10 @@ func (d Display) FixedSize() (width, height int, ok bool) {
 // Uploads limits which files pages may receive.
 type Uploads struct {
 	// AllowedRoots are directories (a leading ~ means the home directory) files may be uploaded
-	// from, besides each session's own upload and download folders.
+	// from, besides each session's own upload folder and its own download folder (the download
+	// folder only while the session has typed no secret and its profile carries no sites a secret
+	// reached, with secrets.eval_guard = site). Files in the data directory, in other sessions'
+	// download folders and in the application's other folders are refused even inside these.
 	AllowedRoots []string `toml:"allowed_roots"`
 }
 
@@ -348,20 +351,25 @@ type Secrets struct {
 	ScriptedSites string `toml:"scripted_sites"`
 	// EvalGuard is how long script (eval) stays refused once a secret was typed.
 	//
-	// site (the default): once a secret has been typed on a site, eval is refused for the rest
-	// of the session on every tab that is on that site or can reach it (its frames, and the tabs
-	// linked to it by an opener), and copy, cut and drag of selected text are refused there too.
-	// A site counts by its registrable domain (example.com covers app.example.com). With a kept
-	// profile the sites are stored beside it and apply to its later sessions, until an operator
-	// clears them with `reya-browser profile secret-sites`.
+	// site (the default): once a secret has been typed, eval, selectors that test what elements
+	// hold, mock and modify routes, and copy, cut and drag of selected text are refused for the
+	// rest of the session on every tab and site that has touched it: the sites it was typed on or
+	// sent to (in an address, a header or a body), every site shown in a tab that held it, and
+	// every tab that held it (it was typed there, or the tab showed such a site) wherever that tab
+	// goes afterwards, with every tab linked to it by an opener. The session's own downloads stop
+	// being upload sources. A site counts by its registrable domain (example.com covers
+	// app.example.com). With a kept profile the sites are stored beside it and apply to its later
+	// sessions, until an operator clears them with `reya-browser profile secret-sites`.
 	//
 	// document: the older, weaker rule. Eval is refused only while a tab can reach the page, or
 	// the history entry, a secret was typed into, and is allowed again once the tab shows another
-	// one. It gives up protection against everything the site kept: a form sent with GET puts the
-	// value in the next page's address, and pages commonly keep what was typed in session or
-	// local storage, IndexedDB, cookies or window.name, or echo it back from the server. Script on
-	// the next page of the site, or in a later session of a kept profile, can then read the value
-	// and return it in a form masking does not recognise.
+	// one; the session's downloads stay upload sources. It gives up protection against everything
+	// the site and the window kept: a form sent with GET puts the value in the next page's
+	// address, pages commonly keep what was typed in session or local storage, IndexedDB, cookies
+	// or window.name (which follows the tab to other sites), or echo it back from the server, and
+	// a page can write it into a download. Script on the next page, on another site the tab goes
+	// to, or in a later session of a kept profile, can then read the value and return it in a
+	// form masking does not recognise.
 	EvalGuard string `toml:"eval_guard"`
 }
 

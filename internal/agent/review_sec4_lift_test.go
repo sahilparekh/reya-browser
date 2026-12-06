@@ -209,8 +209,9 @@ func TestReviewSecretSitesOutliveSessionOfKeptProfile(t *testing.T) {
 	r.must("open", `{"url":"https://app.test/sec4/draft","session":"k2"}`)
 	evalRefused(t, r, "on the site in a new session of the kept profile",
 		`{"expression":"(sessionStorage.getItem('draft')||'').split('').reverse().join('')","session":"k2"}`)
-	r.must("open", `{"url":"https://evil.test/sec4/plain","session":"k2"}`)
-	evalAllowed(t, r, "on another site in a new session of the kept profile", `{"expression":"1","session":"k2"}`)
+	// The tab that showed the site is covered wherever it goes; a new tab on another site is not.
+	r.must("tabs", `{"action":"new","url":"https://evil.test/sec4/plain","session":"k2"}`)
+	evalAllowed(t, r, "in a new tab on another site in a new session of the kept profile", `{"expression":"1","session":"k2"}`)
 	r.must("session", `{"action":"close","name":"k2"}`)
 
 	r.must("session", `{"action":"create","name":"t1"}`)

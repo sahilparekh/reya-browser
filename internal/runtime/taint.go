@@ -547,7 +547,7 @@ func (b *Browser) changeMarks(ctx context.Context, c network.Change) (m pending,
 		}
 		if typed {
 			// The site rule (typed.go): content the agent wrote is script on that site.
-			if rt.typed.hit(map[string]bool{reqSite: true}) != "" {
+			if rt.typed.hit(map[string]bool{reqSite: true}) != "" || b.tabCovered(c.Tab) {
 				return m, "", false
 			}
 			linked, ok := b.linkedSites(ctx, c.Tab)
@@ -699,6 +699,8 @@ func (b *Browser) recordHeld(tab string, origins []string) {
 	} else {
 		b.rt.noteTyped(sites)
 	}
+	// The tab holds it too, wherever it goes from here (cover.go).
+	b.coverTabs(map[string]string{tab: "a secret was typed in it"})
 	l := b.knownLoader(tab)
 	b.guard.mu.Lock()
 	defer b.guard.mu.Unlock()

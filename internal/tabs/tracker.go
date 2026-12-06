@@ -90,6 +90,7 @@ type tabRec struct {
 	openURL    string // the URL window.open asked for
 	matched    bool   // a window.open was matched to this tab
 	open       *windowOpen
+	pred       string // the tab whose prerendered page this tab is (see preOwner)
 	downloads  []string
 	burst      []string // the tabs of a burst this tab completed
 
@@ -154,6 +155,7 @@ type Tracker struct {
 
 	destroyed    map[target.ID]bool
 	prerender    map[target.ID]*targets.Target
+	preOwner     map[target.ID]string // prerendered page → the tab it was prerendered for
 	frameParent  map[cdproto.FrameID]target.ID
 	frames       map[cdproto.FrameID]*frameNode
 	lastInput    inputMark
@@ -223,7 +225,7 @@ func New(conn *cdp.Conn, m *targets.Manager, o Options) *Tracker {
 		tabs:    map[string]*tabRec{}, byTarget: map[target.ID]*tabRec{},
 		follow:    !o.NoFollow,
 		destroyed: map[target.ID]bool{}, frames: map[cdproto.FrameID]*frameNode{}, snaps: map[string][]string{},
-		prerender: map[target.ID]*targets.Target{}, frameParent: map[cdproto.FrameID]target.ID{},
+		prerender: map[target.ID]*targets.Target{}, preOwner: map[target.ID]string{}, frameParent: map[cdproto.FrameID]target.ID{},
 		agentClosing: map[target.ID]bool{}, removers: map[target.ID][]func(){},
 		watched: map[target.ID]bool{}, setUp: map[target.ID]bool{},
 		pending: map[string]*pendingDialog{}, dialogSeq: map[string]int{},
@@ -827,6 +829,8 @@ func (t *Tracker) registerLocked(tg *targets.Target) []Notice {
 		return nil
 	}
 	delete(t.prerender, tg.ID())
+	pred := t.preOwner[tg.ID()]
+	delete(t.preOwner, tg.ID())
 	if skipPage(info.URL) {
 		return nil
 	}
@@ -835,7 +839,7 @@ func (t *Tracker) registerLocked(tg *targets.Target) []Notice {
 	t.tabEpoch++
 	rec := &tabRec{
 		id: fmt.Sprintf("t%d", t.nextTab), target: tg.ID(), tg: tg, kind: KindTab, origin: OriginUser,
-		created: now, url: info.URL, title: info.Title, lastActive: time.Time{},
+		created: now, url: info.URL, title: info.Title, lastActive: time.Time{}, pred: pred,
 	}
 	t.tabs[rec.id] = rec
 	t.byTarget[rec.target] = rec
@@ -1268,6 +1272,7 @@ func (t *Tracker) onDestroyed(id target.ID, by string) {
 // handler removers and the notices to publish.
 func (t *Tracker) destroyedLocked(id target.ID, by string) (rms []func(), out []Notice) {
 	delete(t.prerender, id)
+	delete(t.preOwner, id)
 	delete(t.frameParent, cdproto.FrameID(id))
 	rms = t.removers[id]
 	delete(t.removers, id)

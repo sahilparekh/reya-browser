@@ -55,6 +55,9 @@ type Session struct {
 	typed      taintSet
 	typedHere  atomic.Bool
 	typedStore marks
+	// coverAt is when a tab of the session was first covered (cover.go); zero for never.
+	coverMu sync.Mutex
+	coverAt time.Time
 	// routeHold is set from the start of a cleaning until the session next types a secret or
 	// the agent runs script again: no new mock or modify route is accepted meanwhile (see
 	// scripted.go).
@@ -128,6 +131,7 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
 		BeforeChange: rt.beforeChange})
 	var cmask console.Masker = svc.masker
+	rt.typed.setChanged(rt.typedChanged)
 	rt.Console = console.New(console.Config{
 		Session: rt.id, Bus: svc.bus, Masker: cmask, Redactor: rt.redactor,
 		RequestRef: rt.Recorder.RequestRef, Logger: svc.log, Private: rt.private,
@@ -178,8 +182,9 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	if err != nil {
 		return action.Wrap(err, session.CodeConfigInvalid, "cannot create the session's upload folder", "Check the data directory's permissions.")
 	}
-	// Pages may receive files from the session's own upload and download folders, and from the
-	// roots a person configured.
+	// Pages may receive files from the session's own upload and download folders (the download
+	// folder only until the session holds a secret, uploadGuard), and from the roots a person
+	// configured.
 	roots := []string{staging}
 	if rt.downloadDir != "" {
 		roots = append(roots, rt.downloadDir)
@@ -197,7 +202,8 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 			Alert: dialogAnswer(d.Alert), Confirm: dialogAnswer(d.Confirm), Prompt: dialogAnswer(d.Prompt),
 			BeforeUnload: dialogAnswer(d.BeforeUnload), AskTimeout: d.AskTimeout.Std(),
 		},
-		Uploads:     tabs.UploadPolicy{Roots: roots, StagingDir: staging, DataDir: rt.svc.o.Dirs.Data},
+		Uploads: tabs.UploadPolicy{Roots: roots, StagingDir: staging, DataDir: rt.svc.o.Dirs.Data,
+			DownloadsRoot: cfg.Downloads.Dir, Refused: rt.svc.ownFolders(), Guard: rt.uploadGuard},
 		DownloadDir: rt.downloadDir,
 		// Each session's tabs open in its own window. The browser cannot be told which window
 		// later tabs belong in: an agent tab opened while the session still has tabs opens in
@@ -209,8 +215,15 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 		Mask:        rt.svc.Mask,
 		Logger:      rt.svc.log,
 	}
+	var bp atomic.Pointer[Browser]
+	to.OnFrame = func(tab, u string) {
+		if b := bp.Load(); b != nil {
+			b.onFrame(tab, u)
+		}
+	}
 	tr := tabs.New(inst.Browser.Conn(), inst.Targets, to)
 	b := &Browser{rt: rt, inst: inst, Tabs: tr, pages: map[string]*pageEntry{}}
+	bp.Store(b)
 	inst.Targets.AddHook(observeHook(rt, inst.Targets, tr))
 	rt.setupDOM(inst, b)
 	// The persona reaches every page, frame and worker before it runs a script.
@@ -328,6 +341,7 @@ type Browser struct {
 	startErr  error
 
 	guard evalGuard
+	cover coverState
 
 	mu     sync.Mutex
 	pages  map[string]*pageEntry

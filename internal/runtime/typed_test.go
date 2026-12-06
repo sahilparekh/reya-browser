@@ -180,3 +180,25 @@ func TestSecretSitesThrowaway(t *testing.T) {
 		t.Errorf("sites = %v", got)
 	}
 }
+
+// A known value in a request header (as sent or percent-encoded), or in a message sent over a
+// WebSocket, takes the secret to the receiving site.
+func TestObserveRequestMarksSiteByHeaders(t *testing.T) {
+	rt := &Session{svc: typedService(t)}
+	rt.noteTyped(map[string]bool{"app.test": true})
+	q := url.QueryEscape(typedValue)
+	for _, rs := range []network.RequestSeen{
+		{URL: "https://ref.test/img.gif", Headers: []network.Header{{Name: "Referer", Value: "https://app.test/r?k=" + q}}},
+		{URL: "https://cookie.test/", Headers: []network.Header{{Name: "Cookie", Value: "draft=" + q}}},
+		{URL: "https://auth.test/api", Headers: []network.Header{{Name: "Authorization", Value: "Bearer " + typedValue}}},
+		{URL: "https://custom.test/api", Headers: []network.Header{{Name: "X-Data", Value: typedValue}}},
+		{URL: "wss://socket.test", Body: []byte(`{"k":"` + typedValue + `"}`)},
+		{URL: "https://plain.test/api", Headers: []network.Header{{Name: "X-Data", Value: "nothing"}}},
+	} {
+		rt.observeRequest(rs)
+	}
+	got, all := rt.typed.list()
+	if want := []string{"app.test", "auth.test", "cookie.test", "custom.test", "ref.test", "socket.test"}; all || !slices.Equal(got, want) {
+		t.Errorf("sites = %v (all %v), want %v", got, all, want)
+	}
+}

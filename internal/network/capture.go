@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -220,6 +221,9 @@ type flight struct {
 	respWait []*Entry    // hops whose response promised an ExtraInfo
 	targets  map[target.SessionID]bool
 	done     bool
+	// dest is the scheme and host the newest hop goes to, unredacted, for OnRequest alone: it
+	// is never shown.
+	dest string
 }
 
 type extraReq struct {
@@ -237,6 +241,9 @@ type extraResp struct {
 type orphan struct {
 	req  []extraReq
 	resp []extraResp
+	// seen are request ExtraInfo headers as sent (unredacted), for OnRequest once the request
+	// is known. Only set when OnRequest is.
+	seen [][]Header
 }
 
 // size estimates the bytes an orphan holds.
@@ -247,6 +254,9 @@ func (o *orphan) size() int64 {
 	}
 	for _, x := range o.resp {
 		n += headersSize(x.headers)
+	}
+	for _, hs := range o.seen {
+		n += headersSize(hs)
 	}
 	return n
 }
@@ -411,8 +421,14 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	sid := ts.t.ID()
+	var seen []RequestSeen
 	if f := r.cfg.OnRequest; f != nil {
-		defer f(requestSeen(p.Request)) // runs after the unlock below
+		seen = append(seen, requestSeen(p.Request))
+		defer func() { // runs after the unlock below
+			for _, rs := range seen {
+				f(rs)
+			}
+		}()
 	}
 	var doc *DocumentResponse
 	defer func() { r.reportDocument(doc) }() // runs after the unlock below
@@ -461,10 +477,14 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		r.flights[p.RequestID] = fl
 		if o, ok := r.orphans.get(p.RequestID); ok {
 			fl.reqQ, fl.respQ = o.req, o.resp
+			for _, hs := range o.seen {
+				seen = append(seen, RequestSeen{URL: p.Request.URL, Headers: hs})
+			}
 			r.orphans.delete(p.RequestID)
 		}
 	}
 	fl.targets[sid] = true
+	fl.dest = destOf(p.Request.URL)
 
 	e := r.newEntryLocked()
 	e.CDPRequestID = p.RequestID
@@ -629,14 +649,27 @@ func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
 		return
 	}
 	var clipped bool
-	hs, n := r.redactHeaders(parseHeaders(p.Headers), &clipped)
+	rawHs := parseHeaders(p.Headers)
+	hs, n := r.redactHeaders(rawHs, &clipped)
 	x := extraReq{headers: hs, n: n}
+	f := r.cfg.OnRequest
+	var seen *RequestSeen
+	if f != nil {
+		defer func() { // runs after the unlock below
+			if seen != nil {
+				f(*seen)
+			}
+		}()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		return
 	}
 	if fl := r.flightLocked(p.RequestID); fl != nil {
+		if f != nil {
+			seen = &RequestSeen{URL: fl.dest, Headers: rawHs}
+		}
 		fl.reqQ = append(fl.reqQ, x)
 		r.pairLocked(fl)
 		return
@@ -647,6 +680,9 @@ func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
 	}
 	if len(o.req) < 32 {
 		o.req = append(o.req, x)
+		if f != nil {
+			o.seen = append(o.seen, rawHs)
+		}
 	}
 	r.orphans.putSized(p.RequestID, o, o.size())
 }
@@ -748,10 +784,11 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 	r.reportDocument(doc)
 }
 
-// requestSeen is what OnRequest is told of a request: its address with the fragment, and the
-// body as far as the browser reported it.
+// requestSeen is what OnRequest is told of a request: its address with the fragment, its headers
+// as the page set them, and the body as far as the browser reported it.
 func requestSeen(q cdpRequest) RequestSeen {
-	rs := RequestSeen{URL: q.URL + q.URLFragment, BodyUnknown: q.HasPostData && len(q.PostDataEntries) == 0}
+	rs := RequestSeen{URL: q.URL + q.URLFragment, Headers: parseHeaders(q.Headers),
+		BodyUnknown: q.HasPostData && len(q.PostDataEntries) == 0}
 	var body []byte
 	for _, e := range q.PostDataEntries {
 		b, err := base64.StdEncoding.DecodeString(e.Bytes)
@@ -763,6 +800,15 @@ func requestSeen(q cdpRequest) RequestSeen {
 	}
 	rs.Body = body
 	return rs
+}
+
+// destOf returns the scheme and host of an address ("" when it has none).
+func destOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // documentLocked returns e as a main-frame document response of a tab, or nil.
