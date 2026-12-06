@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -60,80 +61,191 @@ func (s *ToolSpec) Validate(args json.RawMessage) error {
 // differ: a generic decode keeps the last value, a typed decode keeps an earlier one when the
 // last is null. A check that read the arguments one way and a tool that read them the other way
 // would not be looking at the same call, so such arguments are refused where they come in,
-// before anything else reads them. Text that is not JSON is left to the caller's own decoding
-// to report.
+// before anything else reads them. Names are compared as encoding/json decodes them, so "a" and
+// "a" are the same name. Text that is not JSON is left to the caller's own decoding to
+// report.
+//
+// It is one pass over the bytes that allocates only for names written with escapes and for
+// objects with many members: arguments can be large (a batch of many steps), and every transport
+// runs this before anything else.
 func CheckMembers(args json.RawMessage) error {
-	type frame struct {
-		keys map[string]bool // nil for an array
-		name string          // where the frame sits: a member name or an index
-		n    int             // array: elements seen
-		key  string          // object: the member whose value comes next ("" before a name)
-		want bool            // object: the next token is a member name
+	var c memberScan
+	return c.scan(args)
+}
+
+// manyMembers is how many names an object holds before they are kept in a map rather than
+// searched one by one.
+const manyMembers = 16
+
+// memberFrame is one open object or array.
+type memberFrame struct {
+	obj     bool
+	wantKey bool     // object: the next string is a member name
+	key     []byte   // object: the current member's name
+	n       int      // array: elements started
+	names   [][]byte // object: the names so far
+	set     map[string]struct{}
+}
+
+type memberScan struct {
+	stack []memberFrame
+}
+
+func (c *memberScan) scan(b []byte) error {
+	for i := 0; i < len(b); {
+		switch ch := b[i]; ch {
+		case ' ', '\t', '\n', '\r', ':':
+			i++
+		case ',':
+			if top := c.top(); top != nil && top.obj {
+				top.wantKey = true
+			}
+			i++
+		case '{', '[':
+			c.value()
+			c.push(ch == '{')
+			i++
+		case '}', ']':
+			if len(c.stack) > 0 {
+				c.stack = c.stack[:len(c.stack)-1]
+			}
+			i++
+		case '"':
+			end, escaped, ascii := stringEnd(b, i)
+			if end < 0 {
+				return nil // unterminated: not JSON
+			}
+			top := c.top()
+			if top == nil || !top.obj || !top.wantKey {
+				c.value()
+				i = end + 1
+				continue
+			}
+			name := b[i+1 : end]
+			if escaped || (!ascii && !utf8.Valid(name)) {
+				// Decode the name exactly as encoding/json does (escapes, surrogate pairs, and
+				// U+FFFD for invalid UTF-8 or a lone surrogate).
+				var s string
+				if json.Unmarshal(b[i:end+1], &s) != nil {
+					return nil
+				}
+				name = []byte(s)
+			}
+			if top.seen(name) {
+				return c.twice(name)
+			}
+			top.key, top.wantKey = name, false
+			i = end + 1
+		default:
+			// A number or a literal; anything else is not JSON, which the decoder reports.
+			c.value()
+			for i < len(b) && !isDelim(b[i]) {
+				i++
+			}
+		}
 	}
-	var stack []*frame
-	path := func(last string) string {
-		var b strings.Builder
-		for _, f := range stack[1:] {
-			if b.Len() > 0 && !strings.HasPrefix(f.name, "[") {
+	return nil
+}
+
+func isDelim(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', ',', ':', '{', '}', '[', ']', '"':
+		return true
+	}
+	return false
+}
+
+// stringEnd returns the index of the quote that closes the string opening at b[i], or -1, and
+// whether the string holds an escape or a byte outside ASCII.
+func stringEnd(b []byte, i int) (end int, escaped, ascii bool) {
+	ascii = true
+	for j := i + 1; j < len(b); j++ {
+		switch ch := b[j]; {
+		case ch == '"':
+			return j, escaped, ascii
+		case ch == '\\':
+			escaped = true
+			j++
+		case ch >= utf8.RuneSelf:
+			ascii = false
+		}
+	}
+	return -1, escaped, ascii
+}
+
+func (c *memberScan) top() *memberFrame {
+	if len(c.stack) == 0 {
+		return nil
+	}
+	return &c.stack[len(c.stack)-1]
+}
+
+// value notes that a value starts in the innermost open frame.
+func (c *memberScan) value() {
+	if top := c.top(); top != nil && !top.obj {
+		top.n++
+	}
+}
+
+// push opens an object or array, reusing the storage of a closed frame at the same depth.
+func (c *memberScan) push(obj bool) {
+	if len(c.stack) < cap(c.stack) {
+		c.stack = c.stack[:len(c.stack)+1]
+		f := &c.stack[len(c.stack)-1]
+		*f = memberFrame{obj: obj, wantKey: obj, names: f.names[:0]}
+		return
+	}
+	c.stack = append(c.stack, memberFrame{obj: obj, wantKey: obj})
+}
+
+// seen reports whether the object already has a member named name, and records it.
+func (f *memberFrame) seen(name []byte) bool {
+	if f.set != nil {
+		if _, ok := f.set[string(name)]; ok {
+			return true
+		}
+		f.set[string(name)] = struct{}{}
+		return false
+	}
+	for _, n := range f.names {
+		if bytes.Equal(n, name) {
+			return true
+		}
+	}
+	f.names = append(f.names, name)
+	if len(f.names) > manyMembers {
+		f.set = make(map[string]struct{}, 2*len(f.names))
+		for _, n := range f.names {
+			f.set[string(n)] = struct{}{}
+		}
+	}
+	return false
+}
+
+// twice is the error for a name the innermost object already has, naming where it sits.
+func (c *memberScan) twice(name []byte) error {
+	var b strings.Builder
+	for i := 1; i < len(c.stack); i++ {
+		parent := &c.stack[i-1]
+		if parent.obj {
+			if b.Len() > 0 {
 				b.WriteByte('.')
 			}
-			b.WriteString(f.name)
-		}
-		if b.Len() > 0 {
-			b.WriteByte('.')
-		}
-		b.WriteString(last)
-		return b.String()
-	}
-	// where names the value that starts now, for the frame it opens.
-	where := func() string {
-		if len(stack) == 0 {
-			return ""
-		}
-		top := stack[len(stack)-1]
-		if top.keys == nil {
-			top.n++
-			return "[" + strconv.Itoa(top.n-1) + "]"
-		}
-		top.want = true
-		return top.key
-	}
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.UseNumber()
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil // the end, or not JSON
-		}
-		if len(stack) > 0 {
-			if top := stack[len(stack)-1]; top.keys != nil && top.want {
-				if k, ok := tok.(string); ok {
-					if top.keys[k] {
-						r := []rune(k)
-						if len(r) > 60 {
-							k = string(r[:60])
-						}
-						return action.New(CodeInvalidParams, fmt.Sprintf("the param %q is given twice", path(k)),
-							"give each param once: a repeated name has no single meaning, so the call is refused")
-					}
-					top.keys[k], top.key, top.want = true, k, false
-					continue
-				}
-			}
-		}
-		switch tok {
-		case json.Delim('{'):
-			stack = append(stack, &frame{keys: map[string]bool{}, name: where(), want: true})
-		case json.Delim('['):
-			stack = append(stack, &frame{name: where()})
-		case json.Delim('}'), json.Delim(']'):
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
-			}
-		default:
-			where()
+			b.Write(parent.key)
+		} else {
+			b.WriteString("[" + strconv.Itoa(parent.n-1) + "]")
 		}
 	}
+	if b.Len() > 0 {
+		b.WriteByte('.')
+	}
+	k := string(name)
+	if r := []rune(k); len(r) > 60 {
+		k = string(r[:60])
+	}
+	b.WriteString(k)
+	return action.New(CodeInvalidParams, fmt.Sprintf("the param %q is given twice", b.String()),
+		"give each param once: a repeated name has no single meaning, so the call is refused")
 }
 
 // parseArgs decodes the argument object. Empty input and null mean {}. A member named twice is

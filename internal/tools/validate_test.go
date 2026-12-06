@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +175,71 @@ func TestCheckMembers(t *testing.T) {
 	err := spec.Validate(json.RawMessage(`{"action":"accept","text":"a","text":null}`))
 	if action.CodeOf(err) != CodeInvalidParams || !strings.Contains(err.Error(), "given twice") {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+// Names are compared as encoding/json decodes them: an escape, a surrogate pair, or an invalid
+// byte that decodes to U+FFFD names the same member as its plain spelling.
+func TestCheckMembersDecodedNames(t *testing.T) {
+	for args, want := range map[string]string{
+		`{"a":1,"\u0061":2}`:                     `"a"`,
+		`{"\u0061":1,"a":2}`:                     `"a"`,
+		`{"x":{"t\u0065xt":1,"te\u0078t":2}}`:    `"x.text"`,
+		`{"\ud83d\ude00":1,"😀":2}`:               `"😀"`,
+		`{"\ud800":1,"\udbff":2}`:                "\"\ufffd\"",
+		"{\"\xff\":1,\"\\ufffd\":2}":             "\"\ufffd\"",
+		`{"a\/b":1,"a/b":2}`:                     `"a/b"`,
+		`{"q\"":1,"q\u0022":2}`:                  `"q\""`,
+		`{"k\u0000":{"a":[{"b":1,"\u0062":2}]}}`: `"k\x00.a[0].b"`,
+	} {
+		err := CheckMembers(json.RawMessage(args))
+		if action.CodeOf(err) != CodeInvalidParams || !strings.Contains(err.Error(), want+" is given twice") {
+			t.Errorf("%s: %v; want %s given twice", args, err, want)
+		}
+	}
+	for _, args := range []string{`{"a":1,"\u0041":2}`, `{"\ud83d\ude00":1,"\ud83d\ude01":2}`, `{"a\\":1,"a":2}`,
+		`{"a":"\"a\":","b":"{\"a\":1}"}`, `["a","a",{"a":1},{"a":1}]`} {
+		if err := CheckMembers(json.RawMessage(args)); err != nil {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+}
+
+// Depth and size do not matter: a name given twice deep inside nesting or after many other
+// members is found, and long arguments are checked in one pass that barely allocates.
+func TestCheckMembersDeepAndWide(t *testing.T) {
+	deep := strings.Repeat(`[`, 20000) + `{"a":1,"b":{},"a":2}` + strings.Repeat(`]`, 20000)
+	if err := CheckMembers(json.RawMessage(deep)); action.CodeOf(err) != CodeInvalidParams {
+		t.Errorf("deep: %v", err)
+	}
+	nested := strings.Repeat(`{"o":`, 5000) + `{"z":1,"z":2}` + strings.Repeat(`}`, 5000)
+	err := CheckMembers(json.RawMessage(nested))
+	if action.CodeOf(err) != CodeInvalidParams || !strings.HasSuffix(strings.Split(err.Error(), " is given")[0], `o.o.z"`) {
+		t.Errorf("nested: %v", err)
+	}
+	if err := CheckMembers(json.RawMessage(strings.Repeat(`[{"a":`, 100000))); err != nil {
+		t.Errorf("unclosed: %v", err)
+	}
+	var wide strings.Builder
+	wide.WriteString(`{`)
+	for i := range 1000 {
+		fmt.Fprintf(&wide, `"k%d":%d,`, i, i)
+	}
+	for _, dup := range []string{"k3", "k999", "k20"} {
+		if err := CheckMembers(json.RawMessage(wide.String() + `"` + dup + `":0}`)); action.CodeOf(err) != CodeInvalidParams ||
+			!strings.Contains(err.Error(), `"`+dup+`" is given twice`) {
+			t.Errorf("wide %s: %v", dup, err)
+		}
+	}
+	if err := CheckMembers(json.RawMessage(wide.String() + `"last":0}`)); err != nil {
+		t.Errorf("wide: %v", err)
+	}
+	// Siblings do not share names, however many members an earlier sibling had.
+	if err := CheckMembers(json.RawMessage(`[` + wide.String() + `"x":0},{"k3":1,"x":2}]`)); err != nil {
+		t.Errorf("siblings: %v", err)
+	}
+	many := []byte(`{"steps":[` + strings.TrimSuffix(strings.Repeat(`{"tool":"click","args":{"target":"@e1"}},`, 100000), ",") + `]}`)
+	if n := testing.AllocsPerRun(3, func() { _ = CheckMembers(many) }); n > 50 {
+		t.Errorf("checking 100000 steps made %v allocations, want at most 50", n)
 	}
 }
