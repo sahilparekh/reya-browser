@@ -24,9 +24,11 @@ type Host struct {
 	// does.
 	Arch string `json:"arch"`
 	// OSVersion is the system's version: the product version on macOS
-	// (26.6.2), the kernel release on Linux (6.8.0). Empty when unknown. On
-	// macOS the browser reports it as its platform version; on Linux a real
-	// browser reports none, so it is not presented there.
+	// (26.6.2), the kernel release on Linux (6.8.0), and on Windows the
+	// Universal API contract version Chrome reports there (15.0.0 on
+	// Windows 11), not the kernel's 10.0.<build>. Empty when unknown. On
+	// macOS and Windows the browser reports it as its platform version; on
+	// Linux a real browser reports none, so it is not presented there.
 	OSVersion string `json:"os_version,omitempty"`
 }
 

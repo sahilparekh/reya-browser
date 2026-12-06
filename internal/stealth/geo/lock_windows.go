@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/sahilparekh/reya-browser/internal/osperm"
 )
 
 // lockDir takes an exclusive lock on path, so two processes sharing a cache
-// directory do not fetch at once. It polls until ctx ends.
+// directory do not fetch at once. It polls until ctx ends. The byte locked
+// lies far past the file's end (osperm.LockOverlapped), so the lock keeps no
+// one from reading the file.
 func lockDir(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -20,11 +24,10 @@ func lockDir(ctx context.Context, path string) (func(), error) {
 	}
 	h := windows.Handle(f.Fd())
 	for {
-		ol := new(windows.Overlapped)
-		err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ol)
+		err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, osperm.LockOverlapped())
 		if err == nil {
 			return func() {
-				_ = windows.UnlockFileEx(h, 0, 1, 0, new(windows.Overlapped))
+				_ = windows.UnlockFileEx(h, 0, 1, 0, osperm.LockOverlapped())
 				_ = f.Close()
 			}, nil
 		}

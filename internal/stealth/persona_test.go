@@ -278,11 +278,14 @@ func TestRelocate(t *testing.T) {
 		!p.UpdatedAt.Equal(later) || !p.CreatedAt.Equal(testNow) {
 		t.Errorf("%+v", p)
 	}
+	// A zone no database knows is refused wherever a database can be read (the system's, or
+	// Go's own as on Windows), and a refused relocation changes nothing.
 	before := mustMarshal(t, p)
-	if err := p.Relocate(Geo{Timezone: "Nowhere/Land"}, later); err == nil && systemZones().root != "" {
+	err := p.Relocate(Geo{Timezone: "Nowhere/Land"}, later)
+	switch {
+	case err == nil && (systemZones().root != "" || goTZData()):
 		t.Error("bad zone accepted")
-	}
-	if mustMarshal(t, p) != before {
+	case err != nil && mustMarshal(t, p) != before:
 		t.Error("a failed relocation changed the persona")
 	}
 	pinned := derive(t, macHost, DeriveOptions{Seed: 5, Geo: berlinGe, Pinned: true})

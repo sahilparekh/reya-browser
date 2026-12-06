@@ -2,6 +2,7 @@ package stealth
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,50 @@ func TestAttached(t *testing.T) {
 	}
 	if c := id.Calls("worker"); len(c) != 0 {
 		t.Errorf("worker calls %v", methods(c))
+	}
+}
+
+// Chrome on Windows takes no time zone from TZ, so the persona's zone goes
+// per page and frame in both modes and TZ is not set.
+func TestLaunchWindowsTimezone(t *testing.T) {
+	win := Host{OS: OSWindows, Arch: "amd64", OSVersion: "15.0.0"}
+	p := derive(t, win, DeriveOptions{Seed: 1, Geo: berlinGe})
+	for _, headless := range []bool{false, true} {
+		id := identity(t, p, Runtime{Host: win, Headless: headless})
+		if l := id.Launch(); slices.ContainsFunc(l.Env, func(e string) bool { return strings.HasPrefix(e, "TZ=") }) {
+			t.Errorf("headless=%v: env %v", headless, l.Env)
+		}
+		calls := id.Calls("page")
+		i := slices.Index(methods(calls), emulation.CommandSetTimezoneOverride)
+		if i < 0 {
+			t.Fatalf("headless=%v: page calls %v", headless, methods(calls))
+		}
+		if tz := calls[i].Params.(emulation.SetTimezoneOverrideParams).TimezoneID; tz != "Europe/Berlin" {
+			t.Errorf("headless=%v: zone %q", headless, tz)
+		}
+		if !slices.Contains(methods(id.Calls("iframe")), emulation.CommandSetTimezoneOverride) {
+			t.Errorf("headless=%v: iframe calls %v", headless, methods(id.Calls("iframe")))
+		}
+	}
+	// No zone, no override.
+	bare := derive(t, win, DeriveOptions{Seed: 1})
+	if slices.Contains(methods(identity(t, bare, Runtime{Host: win}).Calls("page")), emulation.CommandSetTimezoneOverride) {
+		t.Error("override without a zone")
+	}
+}
+
+// A second page in a renderer process that already has the zone is told so;
+// that leaves the wanted state in place.
+func TestHarmlessOverride(t *testing.T) {
+	already := errors.New("Timezone override is already in effect")
+	for _, m := range []string{emulation.CommandSetTimezoneOverride, emulation.CommandSetLocaleOverride} {
+		if !harmless(m, already) {
+			t.Errorf("%s: not harmless", m)
+		}
+	}
+	if harmless(emulation.CommandSetTimezoneOverride, errors.New("Invalid timezone ID")) ||
+		harmless(emulation.CommandSetUserAgentOverride, already) {
+		t.Error("harmless too broad")
 	}
 }
 

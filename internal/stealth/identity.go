@@ -132,7 +132,14 @@ func NewIdentity(p *Persona, rt Runtime) (*Identity, error) {
 		// the only way.
 		id.localeOverride = icuLocale(ChromeUILocale(p.Locale))
 	}
-	if p.Timezone != "" && rt.Attached {
+	if p.Timezone != "" && (rt.Attached || tzEnvIgnored(rt.Host.OS)) {
+		// Chrome on Windows ignores TZ: ICU detects the zone there from the
+		// system alone (uprv_tzname reads TZ only outside Win32), and no
+		// switch sets it. The per-target override is then the way, in both
+		// modes. It is per renderer process, so the dedicated, shared and
+		// service workers that share a page's or frame's process see it too;
+		// a worker alone in a process no page or frame has prepared keeps
+		// the host's zone.
 		id.timezoneOverride = p.Timezone
 	}
 	return id, nil
@@ -215,7 +222,7 @@ type Launch struct {
 // worker, including service workers that start before anything can attach:
 //
 //   - time zone: TZ in the environment (honoured on macOS and Linux for
-//     pages and all workers);
+//     pages and all workers; Windows ignores it, see NewIdentity);
 //   - language list: the intl.accept_languages preference (navigator.languages
 //     and Accept-Language everywhere);
 //   - interface and Intl locale: --lang plus LANG/LANGUAGE on Linux and
@@ -250,7 +257,7 @@ func (id *Identity) Launch() Launch {
 	if rt.Attached {
 		return l
 	}
-	if p.Timezone != "" {
+	if p.Timezone != "" && !tzEnvIgnored(rt.Host.OS) {
 		l.Env = append(l.Env, "TZ="+p.Timezone)
 	}
 	if p.Locale != "" {
@@ -340,7 +347,8 @@ const HookName = "stealth-identity"
 // Hook returns the init hook for package targets. It runs at
 // targets.PriorityStealth on every page, frame and worker while the target is
 // still paused, so its calls take effect before the target runs a script. In
-// headful mode with a launched browser it sends nothing.
+// headful mode with a launched browser it sends nothing but the time zone on
+// Windows.
 func (id *Identity) Hook() targets.Hook {
 	return targets.Hook{Name: HookName, Priority: targets.PriorityStealth, Types: HookTypes,
 		Run: func(ctx context.Context, t *targets.Target) error { return id.Apply(ctx, t.Session(), t.Type()) }}
@@ -356,7 +364,8 @@ type Call struct {
 const grantReason = "stealth persona"
 
 // Calls returns the calls Apply sends on a target of type typ, apart from the
-// once-per-browser screen check. Nothing for a launched headful browser.
+// once-per-browser screen check. Nothing for a launched headful browser,
+// apart from the time zone on Windows.
 func (id *Identity) Calls(typ string) []Call {
 	var calls []Call
 	id.uaMu.Lock()
@@ -501,11 +510,15 @@ func sentSince(a *cdp.AuditLog, sid, method string, after uint64) bool {
 }
 
 // harmless reports errors that leave the wanted state in place: the locale
-// override is per renderer process, and a second page in the same process
-// that sets the same value is told one is already in effect.
+// and time zone overrides are per renderer process, and a second page in the
+// same process that sets the same value is told one is already in effect.
 func harmless(method string, err error) bool {
-	return method == emulation.CommandSetLocaleOverride && strings.Contains(err.Error(), "already in effect")
+	return (method == emulation.CommandSetLocaleOverride || method == emulation.CommandSetTimezoneOverride) &&
+		strings.Contains(err.Error(), "already in effect")
 }
+
+// tzEnvIgnored reports an OS whose Chrome takes no time zone from TZ.
+func tzEnvIgnored(os string) bool { return os == OSWindows }
 
 // ensureScreen makes the headless virtual screen match the persona. While
 // another page is checking, it returns at once rather than wait: that page's

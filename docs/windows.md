@@ -69,6 +69,10 @@ created with an access list that admits only you, SYSTEM and Administrators, and
   as the rollback copy, as on other systems) and puts the new one in its place. Releases for Windows are `.zip`
   files. Copies installed by Scoop, WinGet or Chocolatey are not changed: the command prints the package manager's
   upgrade command instead.
+- **Time zone.** Chrome on Windows takes its time zone from the system only (it ignores `TZ`), so a persona's time
+  zone is set on each page and frame as it opens, which also reaches the workers that run in the same browser
+  process. A worker running alone in a process no page has prepared (a service worker woken by a push, say) keeps
+  this machine's zone. `doctor --stealth` says so in its notes.
 - **Displays.** Headed sessions open windows on your desktop. There is no virtual display: `display.mode` `virtual`
   is ignored with a warning, and Xvfb is never started.
 

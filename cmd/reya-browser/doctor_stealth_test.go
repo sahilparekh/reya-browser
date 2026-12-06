@@ -18,7 +18,7 @@ import (
 )
 
 // fakeStealthReport is a run with a check of each outcome. On Windows in headless mode
-// identity.platform-version is one of the suite's known limitations; automation.webdriver
+// identity.platform-version is a known limitation (fakeExpectedFailures); automation.webdriver
 // failing is not.
 func fakeStealthReport(unexpected bool) *detect.Report {
 	rep := &detect.Report{Mode: "headless", Browser: "Chrome/140.0.7339.80", OS: "windows",
@@ -39,10 +39,24 @@ func fakeStealthReport(unexpected bool) *detect.Report {
 	return rep
 }
 
+// fakeExpectedFailures makes identity.platform-version, headless on Windows, the one known
+// limitation for the rest of the test.
+func fakeExpectedFailures(t *testing.T) {
+	saved := expectedFailure
+	t.Cleanup(func() { expectedFailure = saved })
+	expectedFailure = func(mode, goos, id string) (string, bool) {
+		if mode == "headless" && goos == "windows" && id == "identity.platform-version" {
+			return "the headless identity presents an empty Windows platform version", true
+		}
+		return "", false
+	}
+}
+
 // The text report has one line per group with its counts, then each failed check with what was
 // observed and whether it is a known limitation; the exit status is 1 only for an unexpected
 // failure. --json carries the same verdicts and the suite's own report.
 func TestDoctorStealthRendering(t *testing.T) {
+	fakeExpectedFailures(t)
 	base := stealthReport{Version: version, Mode: "headless", Groups: []stealthGroup{}, Failures: []stealthFailure{},
 		Browser: stealthBrowser{Path: "/opt/chrome"}, Notes: []string{"proxy.default is set: ..."}}
 
@@ -125,6 +139,7 @@ func stealthTestEnv(t *testing.T, path string) doctorEnv {
 // browser, a browser that does not start, a run that times out. The run gets the browser
 // discovery found, headless unless --headed, and a temporary directory that is gone afterwards.
 func TestDoctorStealthExitCodes(t *testing.T) {
+	fakeExpectedFailures(t)
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("TMP", tmp) // os.TempDir on Windows

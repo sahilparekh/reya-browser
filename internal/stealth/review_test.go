@@ -231,8 +231,8 @@ func TestReviewPrefsKeepsNumbersAndRefusesScalarParent(t *testing.T) {
 	}
 }
 
-// Real Chrome: the time zone the persona puts in TZ must be the one pages
-// see. A name in the wrong case gets the offset right but Intl reports no
+// Real Chrome: the persona's time zone (in TZ, or per page on Windows, whose
+// Chrome ignores TZ) must be the one pages see. A name in the wrong case gets the offset right but Intl reports no
 // time zone name at all, and ICU on Linux ignores a TZ name with digits, so
 // both are refused; a canonical name, including a three-part one, is what
 // pages report.
@@ -260,7 +260,7 @@ func TestReviewChromeTimezoneSpellings(t *testing.T) {
 			views, _ := env.readProbe(t, s, "page")
 			v := views["page"]
 			if v.OffsetJan != c.offset || v.TZ != c.want {
-				t.Errorf("TZ=%s: page sees time zone %q (offset %d), want %s (%d)", c.tz, v.TZ, v.OffsetJan, c.want, c.offset)
+				t.Errorf("zone %s: page sees time zone %q (offset %d), want %s (%d)", c.tz, v.TZ, v.OffsetJan, c.want, c.offset)
 			}
 		})
 	}

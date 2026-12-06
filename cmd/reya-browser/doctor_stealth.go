@@ -211,6 +211,10 @@ func stealthNotes(cfg config.Config) []string {
 		notes = append(notes, "stealth.identity is off: sessions start without a persona, but this run applies one, "+
 			"so your sessions can look more automated than this report says")
 	}
+	if goruntime.GOOS == "windows" && cfg.Stealth.Identity {
+		notes = append(notes, "on Windows Chrome takes no time zone from the environment, so the persona's time zone is set "+
+			"per page and frame; a worker running alone in a browser process no page has prepared keeps this machine's zone")
+	}
 	if cfg.Proxy.Default != "" {
 		notes = append(notes, "proxy.default is set: this run does not use it (it reaches no network), "+
 			"so the proxy country's time zone and language are not applied")
@@ -254,6 +258,9 @@ func stealthDisplay(ctx context.Context, cfg config.Config, p *stealth.Persona, 
 	}, nil
 }
 
+// expectedFailure is detect.ExpectedFailure; a test may replace it.
+var expectedFailure = detect.ExpectedFailure
+
 // fillStealth counts the report's checks by group and lists its failures, each marked as a known
 // limitation when the suite expects it to fail in this mode on this OS.
 func fillStealth(rep stealthReport, dr *detect.Report) stealthReport {
@@ -274,7 +281,7 @@ func fillStealth(rep stealthReport, dr *detect.Report) stealthReport {
 			g.Pass++
 		case detect.Fail:
 			g.Fail++
-			reason, expected := detect.ExpectedFailure(dr.Mode, dr.OS, c.ID)
+			reason, expected := expectedFailure(dr.Mode, dr.OS, c.ID)
 			rep.Failures = append(rep.Failures, stealthFailure{ID: c.ID, Group: c.Group, Observed: c.Evidence, Note: c.Note,
 				Expected: expected, Reason: reason})
 			switch {

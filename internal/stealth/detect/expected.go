@@ -10,13 +10,6 @@ import "maps"
 var expectedFailures = map[string]map[string]string{
 	"headless": {},
 	"headed":   {},
-	// The headless identity takes the platform version from the host: the kernel release on
-	// Linux, nothing on Windows. A real browser reports the empty string on Linux and its
-	// Universal API contract version on Windows.
-	"headless/windows": {
-		"identity.platform-version": "the headless identity presents an empty Windows platform version; " +
-			"a real Windows Chrome reports its Universal API contract version",
-	},
 }
 
 // ExpectedFailures returns the checks that are known to fail in mode ("headless" or "headed") on
