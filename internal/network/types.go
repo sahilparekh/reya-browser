@@ -126,8 +126,9 @@ type Message struct {
 // Entry is one request hop. Redirects produce one entry per hop, linked by
 // RedirectedFrom and RedirectedTo.
 type Entry struct {
-	// Private marks a request captured while a person had the session under a private pause:
-	// agents' lists, details, bodies, waits and HAR exports leave it out.
+	// Private marks a request captured while a person had the session under a private pause,
+	// or while a secret was being typed (Config.Typing): agents' lists, details, bodies, waits
+	// and HAR exports leave it out.
 	Private bool `json:"-"`
 
 	ID     string `json:"id"`      // "r17", per session, increasing
@@ -191,6 +192,10 @@ type Entry struct {
 	bodyTarget target.SessionID // the target that finished the request; bodies are fetched there
 	reqTarget  target.SessionID // the target that sent the request; post data is fetched there
 	reqCT      string           // request Content-Type, before redaction (it carries no secrets)
+	typing     bool             // Private only because a secret was being typed (Config.Typing)
+	author     []string         // the places the request came from (requestPlaces), for Config.Guard
+	dest       string           // scheme and host the request went to, unredacted, for Config.Guard
+	blind      bool             // the request's body was not told whole with it (RequestSeen.BodyUnknown)
 	timingRaw  *cdpTiming       // the browser's timing, kept to finish Timing at loadingFinished
 }
 

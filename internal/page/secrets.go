@@ -1,7 +1,9 @@
 package page
 
 import (
+	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -18,14 +20,16 @@ const minScrub = 3
 
 // rememberSecret keeps a typed secret for the page's lifetime (in memory
 // only) so that it is scrubbed from everything returned to the agent,
-// whichever node shows it later.
-func (p *Page) rememberSecret(value, name string) {
+// whichever node shows it later. kind is the Segment.Kind it was typed with.
+func (p *Page) rememberSecret(value, name, kind string) {
 	if value == "" {
 		return
 	}
-	p.frags.Add("", name, value)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if kind == SecretCode {
+		p.secretCodes[value] = true
+	}
 	if old, ok := p.secretVals[value]; ok {
 		if old == "" && name != "" {
 			p.secretVals[value] = name
@@ -38,38 +42,23 @@ func (p *Page) rememberSecret(value, name string) {
 	sort.SliceStable(p.secretOrder, func(i, j int) bool { return len(p.secretOrder[i]) > len(p.secretOrder[j]) })
 }
 
-// rememberFragment keeps a piece of a secret (in memory only, for the
-// page's lifetime) to be scrubbed from everything returned; pieces shorter
-// than minScrub are not kept.
-func (p *Page) rememberFragment(value string) {
-	if len(value) < minScrub {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, f := range p.fragments {
-		if f == value {
-			return
-		}
-	}
-	p.fragments = append(p.fragments, value)
-	sort.SliceStable(p.fragments, func(i, j int) bool { return len(p.fragments[i]) > len(p.fragments[j]) })
-}
-
-// scrub replaces every known secret in s, then every fragment.
+// scrub replaces every known secret in s. Only whole values are replaced: nothing here looks
+// for part of one, so no output depends on how a text begins or ends.
 func (p *Page) scrub(s string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.fragLocked(p.scrubLocked(s))
+	return p.scrubLocked(nil, s)
 }
 
-// scrubLocked replaces the whole secrets.
-func (p *Page) scrubLocked(s string) string {
+// scrubLocked replaces the whole secrets typed in this page in text read from the documents
+// at from (none: the page the tab shows). A value is replaced only where its secret may be
+// shown as a label (ownLocked).
+func (p *Page) scrubLocked(from []string, s string) string {
 	if s == "" {
 		return s
 	}
 	for _, v := range p.secretOrder {
-		if len(v) < minScrub || !strings.Contains(s, v) {
+		if len(v) < minScrub || !strings.Contains(s, v) || !p.ownLocked(from, v) {
 			continue
 		}
 		label := "[secret]"
@@ -81,20 +70,26 @@ func (p *Page) scrubLocked(s string) string {
 	return s
 }
 
-// fragLocked replaces the fragments. Text holding one goes through the
-// output masker first (when there is one), so a whole value the masker
-// knows is hidden by it before a fragment cuts it up.
-func (p *Page) fragLocked(s string) string {
-	if s == "" || (!containsAny(s, p.fragments) && !p.frags.Contains(s)) {
+// ownLocked reports whether the typed value v is replaced by its label in text read from the
+// documents at from: always for a one-time code and for a value typed under no name, and
+// otherwise where Options.OwnFrom says so.
+func (p *Page) ownLocked(from []string, v string) bool {
+	name := p.secretVals[v]
+	if p.o.OwnFrom == nil || name == "" || p.secretCodes[v] {
+		return true
+	}
+	return p.o.OwnFrom(from, name)
+}
+
+// showLocked is everything the page hides in a text read from the documents at from (none:
+// the page the tab shows). The output masker reads the text first, as the page has it: it
+// judges a value by the place it was found in, which it could not do for one already
+// replaced. Then the values typed in this page are replaced where they may be (scrubLocked).
+func (p *Page) showLocked(from []string, s string) string {
+	if s == "" {
 		return s
 	}
-	if m := p.o.Mask; m != nil {
-		s = m(s)
-	}
-	for _, v := range p.fragments {
-		s = strings.ReplaceAll(s, v, "[secret]")
-	}
-	return p.frags.Mask(s)
+	return p.scrubLocked(from, p.maskFromLocked(from, s))
 }
 
 func containsAny(s string, vals []string) bool {
@@ -106,14 +101,28 @@ func containsAny(s string, vals []string) bool {
 	return false
 }
 
-// hasSecret reports whether s contains a known secret or fragment.
+// holdsLocked reports whether s contains a secret typed in this page that is replaced by its
+// label in text read from the documents at from (ownLocked).
+func (p *Page) holdsLocked(from []string, s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, v := range p.secretOrder {
+		if strings.Contains(s, v) && p.ownLocked(from, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSecret reports whether s contains a known secret.
 func (p *Page) hasSecret(s string) bool {
 	if s == "" {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return containsAny(s, p.secretOrder) || containsAny(s, p.fragments) || p.frags.Contains(s)
+	return containsAny(s, p.secretOrder)
 }
 
 // secretField reports whether a secret was typed into the field.
@@ -141,22 +150,17 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	mask := p.o.Mask
-	if mask == nil && !locked && len(p.secrets) == 0 && len(p.secretOrder) == 0 && len(p.fragments) == 0 {
+	if mask == nil && !locked && len(p.secrets) == 0 && len(p.secretOrder) == 0 {
 		return
 	}
-	contains := func(s string) bool {
-		return containsAny(s, p.secretOrder) || containsAny(s, p.fragments) || p.frags.Contains(s)
-	}
-	clean := func(s string) string {
-		if s == "" {
-			return s
-		}
-		s = p.scrubLocked(s)
-		if mask != nil {
-			s = mask(s)
-		}
-		return p.fragLocked(s)
-	}
+	// Every text is masked with the address of the document it was read from, as the capture
+	// read it (docPlaces): a frame of another site is that site's to write.
+	at := docPlaces(t)
+	clean := p.showLocked
+	// A value typed in this page hides the field or the element that holds it where the value
+	// would be replaced by its label; elsewhere what holds it is left to the masker, like any
+	// other text of that place.
+	contains := p.holdsLocked
 	// Fields first, on the text as the page has it: which are hidden, and what they held.
 	var hidden []hiddenField
 	inside := map[*snapshot.Node]bool{} // nodes inside a field already looked at
@@ -168,7 +172,7 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 		if !field {
 			// An element that is not a field but has a value (a select, a slider), or that a
 			// secret was typed through (the wrapper of a field): its value is not printed.
-			if !n.Password && (p.secrets[n.Key] || contains(n.Value)) {
+			if !n.Password && (p.secrets[n.Key] || contains(at(n), n.Value)) {
 				n.Password = true
 				n.ValueLen = len(n.Value)
 				if n.ValueLen == 0 && p.secrets[n.Key] {
@@ -178,7 +182,7 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 			}
 			return
 		}
-		hide := n.Password || p.secrets[n.Key] || contains(text)
+		hide := n.Password || p.secrets[n.Key] || contains(at(n), text)
 		if !hide && locked && strings.TrimSpace(text) != "" {
 			known, ok := p.sd.clean[n.Key]
 			hide = !ok || !sameText(known, text, rich)
@@ -198,17 +202,166 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 		hidden = append(hidden, hiddenField{n: n, text: text})
 	})
 	hiddenNames(t, hidden)
-	t.Title, t.URL = clean(t.Title), clean(t.URL)
+	top := at(t.Root)
+	t.Title, t.URL = clean(top, t.Title), clean(top, t.URL)
 	t.Walk(func(n *snapshot.Node) {
-		n.Name, n.Value, n.URL = clean(n.Name), clean(n.Value), clean(n.URL)
+		from := at(n)
+		n.Name, n.Value, n.URL = clean(from, n.Name), clean(from, n.Value), clean(from, n.URL)
 		for k, v := range n.Attrs {
-			n.Attrs[k] = clean(v)
+			n.Attrs[k] = clean(from, v)
 		}
 		if n.Frame != nil {
-			n.Frame.URL = clean(n.Frame.URL)
+			// The address a frame shows is the frame's own as much as its owner's.
+			if ownAddress(n.Frame.URL) {
+				from = append(slices.Clone(from), n.Frame.URL)
+			}
+			n.Frame.URL = clean(from, n.Frame.URL)
 		}
 	})
-	hideSplitText(t, clean)
+	hideSplitTextFrom(t, at, clean)
+}
+
+// maskFromLocked is the output masker for text read from the documents at from (see
+// Options.MaskFrom); with no address it is Options.Mask.
+func (p *Page) maskFromLocked(from []string, s string) string {
+	if len(from) > 0 && p.o.MaskFrom != nil {
+		return p.o.MaskFrom(from, s)
+	}
+	if p.o.Mask != nil {
+		return p.o.Mask(s)
+	}
+	return s
+}
+
+// unknownFrom is the address of a document that is not the tab's own page and whose place
+// cannot be told.
+const unknownFrom = "unknown:"
+
+// aboveFrom marks, among the addresses a text is masked with, one the text was not read from:
+// that of a document which holds the frame it was read in, at any depth. Such a document can
+// send the frame anywhere, so what the frame shows may be its words (see Options.MaskFrom).
+const aboveFrom = "above:"
+
+// MaskFrom is Mask for text read from the documents at from (see Options.MaskFrom): origins
+// or addresses, as ReadRawFrom tells them. A first one that is empty, or names no site, stands
+// for the page the tab shows.
+func (p *Page) MaskFrom(from []string, s string) string {
+	if strings.TrimSpace(s) == "" {
+		return s
+	}
+	var at []string
+	for i, f := range from {
+		rest, above := strings.CutPrefix(f, aboveFrom)
+		switch {
+		case above && !ownAddress(rest):
+			f = aboveFrom + unknownFrom
+		case above, ownAddress(f), f == unknownFrom:
+		case i == 0 && len(from) > 1:
+			f = "" // the page the tab shows, with documents above it
+		default:
+			continue
+		}
+		if !slices.Contains(at, f) {
+			at = append(at, f)
+		}
+	}
+	if len(at) == 1 && at[0] == "" {
+		at = nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.showLocked(at, s)
+}
+
+// maskUnknown is Mask for text read from a document that is not the tab's own page and whose
+// place cannot be told.
+func (p *Page) maskUnknown(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return s
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.showLocked([]string{unknownFrom}, s)
+}
+
+// ownAddress reports whether an address names the site its document comes from: an http(s)
+// address with a host. An empty or inline document (about:blank, about:srcdoc, data:) is
+// written by the documents around it.
+func ownAddress(u string) bool {
+	pu, err := url.Parse(strings.TrimSpace(u))
+	if err != nil || pu.Host == "" {
+		return false
+	}
+	switch strings.ToLower(pu.Scheme) {
+	case "http", "https":
+		return true
+	}
+	return false
+}
+
+// docPlaces returns, for the nodes of a captured tree, the addresses their text is judged by:
+// that of the node's own document, as the capture read it together with the text, and then,
+// marked as above it (aboveFrom), those of the documents that hold its frame, up to the page.
+// A document with no address of its own counts with the document of the frame it is in. For
+// a document of the tab's own page that leaves none, the answer is no address (the page the
+// tab shows); for one inside a frame of another site, the address as it is, which names no
+// site.
+func docPlaces(t *snapshot.Tree) func(*snapshot.Node) []string {
+	byKey := make(map[snapshot.DocKey]*snapshot.Doc, len(t.Docs))
+	byFrame := make(map[string]*snapshot.Doc, len(t.Docs))
+	root := ""
+	for i := range t.Docs {
+		d := &t.Docs[i]
+		byKey[snapshot.DocKey{FrameID: d.FrameID, LoaderID: d.LoaderID}] = d
+		byFrame[d.FrameID] = d
+		if i == 0 {
+			root = d.SessionID
+		}
+	}
+	memo := map[*snapshot.Doc][]string{}
+	of := func(d *snapshot.Doc) []string {
+		if v, ok := memo[d]; ok {
+			return v
+		}
+		var out []string
+		x := d
+		whole := false // the chain was followed up to the page
+		for range 64 {
+			if x == nil {
+				break
+			}
+			if ownAddress(x.URL) {
+				if len(out) == 0 {
+					out = []string{x.URL}
+				} else if v := aboveFrom + x.URL; !slices.Contains(out, v) {
+					out = append(out, v)
+				}
+			}
+			if x.ParentID == "" {
+				// A page with no address of its own, above a document that has one: who
+				// wrote that page is not told here.
+				whole = ownAddress(x.URL) || len(out) == 0 || x == d
+				break
+			}
+			x = byFrame[x.ParentID]
+		}
+		switch {
+		case len(out) == 0 && d.SessionID != root:
+			out = []string{unknownFrom}
+		case len(out) > 0 && !whole:
+			out = append(out, aboveFrom+unknownFrom)
+		}
+		memo[d] = out
+		return out
+	}
+	return func(n *snapshot.Node) []string {
+		for x := n; x != nil; x = x.Parent {
+			if d := byKey[x.Key.Doc()]; d != nil {
+				return of(d)
+			}
+		}
+		return nil
+	}
 }
 
 // hiddenField is a field scrubTree hid, with the text it held.
@@ -391,55 +544,131 @@ func replaceWord(s, x, with string) string {
 	return b.String()
 }
 
-// splitPiece is the longest text node (in runes) hideSplitText joins with its neighbours.
+// splitPiece is the longest text node (in runes) hideSplitText joins with its neighbours with
+// white space left out.
 const splitPiece = 4
 
-// hideSplitText hides a value a page shows split across text nodes of a few characters each: a
-// one-time code drawn one digit per slot (the usual code-input widget lays a transparent input
-// over a row of boxes), a card or key number previewed in groups. No text node holds the value,
-// so masking them one by one shows it. Runs of consecutive short text nodes, in document order,
-// are joined (as they are and with white space left out) and masked whole: when the join hides
-// more than its pieces do, the nodes show the masked join (see spreadMasked). This is the
-// masker's ordinary rule applied to the joined text (whole values, and the starts and ends of
-// typed ones), so it tells nothing the masker does not tell about any other text.
+// hideSplitText hides a value a page shows split across text nodes: a one-time code drawn one
+// digit per slot (the usual code-input widget lays a transparent input over a row of boxes), a
+// card or key number previewed in groups, a long token with <wbr> or a span between its parts
+// so that the browser may break the line. No text node holds the value, so masking them one by
+// one shows it. Consecutive text nodes, in document order, are joined and masked whole, as read
+// and screenshots do with the text of an element: when the join hides more than its pieces do,
+// the nodes show the masked join (see spreadMasked). Runs of nodes of a few characters each are
+// also joined with their white space left out (a code shown as "1 2 3 4"). This is the masker's
+// ordinary rule applied to the joined text (whole values only), so it tells nothing the masker
+// does not tell about any other text.
 //
 // Every comparison of an agent's text with page text (text=, a role's name, wait for text) is
 // made against a tree this has run on, so it sees what a snapshot shows (shownTextContains).
 func hideSplitText(t *snapshot.Tree, clean func(string) string) {
-	var run []*snapshot.Node
-	flush := func() {
-		if len(run) >= 2 {
-			hideRun(run, clean)
+	hideSplitTextFrom(t, func(*snapshot.Node) []string { return nil }, func(_ []string, s string) string { return clean(s) })
+}
+
+// hideSplitTextFrom is hideSplitText with a masker that is told where a text was read from:
+// at gives the addresses for a node (docPlaces), and a run is masked with those of all its
+// nodes.
+func hideSplitTextFrom(t *snapshot.Tree, at func(*snapshot.Node) []string, clean func(from []string, s string) string) {
+	joinRuns(t, at, clean, splitPiece, true)
+	joinRuns(t, at, clean, 0, false)
+}
+
+// runPlaces returns the addresses of the documents a run's nodes are in. A node with none
+// stands for the page the tab shows, which is told as an empty address when the run has
+// others.
+func runPlaces(run []*snapshot.Node, at func(*snapshot.Node) []string) []string {
+	var out []string
+	page := false
+	for _, n := range run {
+		from := at(n)
+		if len(from) == 0 {
+			page = true
+			continue
 		}
-		run = run[:0]
+		for _, f := range from {
+			if !slices.Contains(out, f) {
+				out = append(out, f)
+			}
+		}
+	}
+	if page && len(out) > 0 {
+		out = append(out, "")
+	}
+	return out
+}
+
+// Bounds of one joined run: its nodes, its bytes, and the nodes the next run starts with again,
+// so that a value across the cut is still seen whole.
+const (
+	runNodes   = 256
+	runBytes   = 1 << 20
+	runOverlap = 32
+)
+
+// joinRuns walks the tree's text nodes and hides each run of consecutive ones (see hideRun). A
+// node that is empty, already shows a label or, with piece > 0, is longer than piece runes ends
+// the run.
+func joinRuns(t *snapshot.Tree, at func(*snapshot.Node) []string, clean func(from []string, s string) string, piece int, bare bool) {
+	var run []*snapshot.Node
+	size := 0
+	flush := func(keep int) {
+		if len(run) >= 2 {
+			from := runPlaces(run, at)
+			hideRun(run, func(s string) string { return clean(from, s) }, bare)
+		}
+		if keep > 0 && len(run) > keep {
+			run = append(run[:0], run[len(run)-keep:]...)
+			size = 0
+			for _, n := range run {
+				size += len(n.Name)
+			}
+			return
+		}
+		run, size = run[:0], 0
 	}
 	t.Walk(func(n *snapshot.Node) {
 		if n.Role != "StaticText" {
 			return
 		}
 		s := strings.TrimSpace(n.Name)
-		if s == "" || utf8.RuneCountInString(s) > splitPiece || strings.Contains(s, "[secret") {
-			flush()
+		if s == "" || (piece > 0 && utf8.RuneCountInString(s) > piece) || strings.Contains(s, "[secret") {
+			flush(0)
 			return
 		}
-		if len(run) < 256 {
-			run = append(run, n)
+		if piece > 0 {
+			if len(run) < runNodes {
+				run = append(run, n)
+			}
+			return
 		}
+		if len(run) >= runNodes || size+len(n.Name) > runBytes {
+			flush(runOverlap)
+			if size+len(n.Name) > runBytes {
+				flush(0)
+			}
+		}
+		run = append(run, n)
+		size += len(n.Name)
 	})
-	flush()
+	flush(0)
 }
 
-// hideRun masks one run of short text nodes whole when that hides more than masking each did.
-func hideRun(run []*snapshot.Node, clean func(string) string) {
+// hideRun masks one run of text nodes whole when that hides more than masking each did: the
+// nodes as they are and, with bare, with their white space left out.
+func hideRun(run []*snapshot.Node, clean func(string) string, bare bool) {
 	raw := make([]string, len(run))
-	bare := make([]string, len(run))
+	stripped := make([]string, len(run))
 	labels := 0
 	for i, n := range run {
 		raw[i] = n.Name
-		bare[i] = strings.Join(strings.Fields(n.Name), "")
+		stripped[i] = strings.Join(strings.Fields(n.Name), "")
 		labels += strings.Count(clean(n.Name), "[secret")
 	}
-	for _, pieces := range [][]string{raw, bare} {
+	forms := [][]string{raw}
+	if bare {
+		forms = append(forms, stripped)
+	}
+	for _, pieces := range forms {
 		joined := strings.Join(pieces, "")
 		m := clean(joined)
 		if m == joined || strings.Count(m, "[secret") <= labels {
@@ -514,15 +743,16 @@ func shownTextContains(t *snapshot.Tree, want string) bool {
 // cleanResult applies the secret scrub and Options.Mask to every string in
 // a result, including Data and notice data (map keys too).
 func (p *Page) cleanResult(r *action.Result) {
-	// Whole secrets, then the output masker, then the fragments of
-	// secrets (which also mask first; masking twice changes nothing).
-	f := p.scrub
-	if m := p.o.Mask; m != nil {
-		f = func(s string) string {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			return p.fragLocked(m(p.scrubLocked(s)))
-		}
+	// The output masker, then the values typed in this page (masking twice changes nothing).
+	f := func(s string) string {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.showLocked(nil, s)
+	}
+	// The address and the title are the page's own: they are masked with the address itself.
+	if ownAddress(r.URL) && p.o.MaskFrom != nil {
+		at := []string{r.URL}
+		r.URL, r.Title = p.MaskFrom(at, r.URL), p.MaskFrom(at, r.Title)
 	}
 	r.URL, r.Title = f(r.URL), f(r.Title)
 	for i := range r.Notices {

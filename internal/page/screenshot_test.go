@@ -57,11 +57,11 @@ func TestTextMatches(t *testing.T) {
 	strs = append(strs, "typed "+secret)
 	doc.Nodes.InputValue = &domsnapshot.RareStringData{Index: []int64{10}, Value: []domsnapshot.StringIndex{domsnapshot.StringIndex(len(strs) - 1)}}
 	got := textMatches(doc, strs, mask)
-	// The start of a typed value is hidden on its own too (a fragment): the paragraph that
-	// joins the whole value is still flagged.
+	// A masker that also changes one of the pieces on its own: the paragraph that joins the
+	// whole value is still flagged, and so is the piece.
 	frag := func(s string) string { return strings.ReplaceAll(mask(s), "Sup3r-", "[frag]") }
 	if g := textMatches(doc, strs, frag); !slices.Contains(g, 3) || !slices.Contains(g, 4) {
-		t.Errorf("with fragments: %v", g)
+		t.Errorf("with a masker that changes a piece: %v", g)
 	}
 	ids := func(is ...int) []int { return is }
 	for _, want := range ids(3, 9, 10, 11) {

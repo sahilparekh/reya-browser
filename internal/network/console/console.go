@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
 	"github.com/chromedp/cdproto/target"
@@ -153,6 +154,14 @@ type Config struct {
 	// Private, if set, reports whether what is captured now is private to a person (a private
 	// pause): such lines are marked and hidden from agents.
 	Private func() bool
+	// Guard, if set, is asked about every captured event before it is stored, with the tab the
+	// target's lines belong to and the place they come from (the address of the document or
+	// worker the target runs; "" when not known), which from returns when the guard needs it. A
+	// true answer drops the event. It is called outside the capture's lock and must not block.
+	Guard func(tab string, from func() []string, raw []byte) bool
+	// Hide, if set, reports whether the lines of a tab are kept from agents from now on,
+	// whatever they hold. It is called with the capture's lock held.
+	Hide func(tab string) bool
 }
 
 // Capture records one session's console. Methods are safe for concurrent use.
@@ -182,7 +191,8 @@ type Capture struct {
 type tgt struct {
 	t      Target
 	tab    string
-	remove []func() // guarded by Capture.mu
+	where  func() []string // the places the target's lines come from (see AttachFrom)
+	remove []func()        // guarded by Capture.mu
 
 	dmu     sync.Mutex // serializes debug-domain changes on this target
 	debugOn bool       // guarded by dmu
@@ -250,10 +260,29 @@ const (
 // pages and frames (unless NoIssues), and the debug domains when debug mode
 // is on.
 func (c *Capture) Attach(ctx context.Context, t Target, tab string) error {
+	return c.AttachFrom(ctx, t, tab, nil)
+}
+
+// from is what Config.Guard is given: the place the target's lines come from.
+func (x *tgt) from() []string {
+	if x.where == nil {
+		return []string{""}
+	}
+	if at := x.where(); len(at) > 0 {
+		return at
+	}
+	return []string{""}
+}
+
+// AttachFrom is Attach with the places the target's lines come from: where returns the address
+// of the document (or worker) the target runs at the moment it is asked, "" when that is not
+// known, and after it the other places whose doing what that document does may be, as the
+// caller names them. Config.Guard is given them.
+func (c *Capture) AttachFrom(ctx context.Context, t Target, tab string, where func() []string) error {
 	if tab == "" && t.TargetType() == "service_worker" {
 		tab = "sw"
 	}
-	x := &tgt{t: t, tab: tab}
+	x := &tgt{t: t, tab: tab, where: where}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -266,11 +295,19 @@ func (c *Capture) Attach(ctx context.Context, t Target, tab string) error {
 	c.targets[t.ID()] = x
 	c.mu.Unlock()
 
+	on := func(fn func(*tgt, cdp.Event)) func(cdp.Event) {
+		return func(ev cdp.Event) {
+			if g := c.cfg.Guard; g != nil && len(ev.Params) > 0 && g(x.tab, x.from, ev.Params) {
+				return
+			}
+			fn(x, ev)
+		}
+	}
 	removes := []func(){
-		t.OnEvent(evLogEntry, func(ev cdp.Event) { c.onLog(x, ev) }),
-		t.OnEvent(evIssue, func(ev cdp.Event) { c.onIssue(x, ev) }),
-		t.OnEvent(evConsoleAPI, func(ev cdp.Event) { c.onConsoleAPI(x, ev) }),
-		t.OnEvent(evException, func(ev cdp.Event) { c.onException(x, ev) }),
+		t.OnEvent(evLogEntry, on(c.onLog)),
+		t.OnEvent(evIssue, on(c.onIssue)),
+		t.OnEvent(evConsoleAPI, on(c.onConsoleAPI)),
+		t.OnEvent(evException, on(c.onException)),
 	}
 	c.mu.Lock()
 	if c.closed {
@@ -701,6 +738,25 @@ type objectPreview struct {
 	} `json:"properties"`
 }
 
+// previewMax is the length (in UTF-16 units) the browser shortens a value in an object preview
+// to: a longer string is given as its first and last characters around an ellipsis, a longer
+// description as its start.
+const previewMax = 100
+
+// shortened stands for a preview value the browser may have shortened.
+const shortened = "(long value, not shown)"
+
+// previewValue returns a property's value from an object preview, or shortened when it is as
+// long as a value the browser cut. A value the browser cut is cut before anything here sees it
+// whole, so its start or its end could be the start or the end of a secret that masking, which
+// knows whole values only, would let through. The rule looks at the length alone.
+func previewValue(v string) string {
+	if len(utf16.Encode([]rune(v))) >= previewMax {
+		return shortened
+	}
+	return v
+}
+
 // formatArg prints a value from its value, description or preview only (no
 // further round trips).
 func formatArg(o remoteObject) string {
@@ -722,8 +778,8 @@ func formatArg(o remoteObject) string {
 		var parts []string
 		arr := o.Subtype == "array" || o.Preview.Subtype == "array"
 		for _, p := range o.Preview.Properties {
-			v := p.Value
-			if p.Type == "string" {
+			v := previewValue(p.Value)
+			if p.Type == "string" && v != shortened {
 				v = strconv.Quote(v)
 			}
 			if arr {
@@ -1017,7 +1073,7 @@ func (c *Capture) list(f *filter) Result {
 	// Masker learned after capture.
 	var matched []*Entry
 	for _, e := range c.entries[c.head:] {
-		if e.Private {
+		if e.Private || (c.cfg.Hide != nil && c.cfg.Hide(e.Tab)) {
 			continue
 		}
 		if f.q != "" || f.re != nil {
@@ -1085,7 +1141,7 @@ func (c *Capture) Notice(after uint64) (string, uint64) {
 	defer c.mu.Unlock()
 	var errs []*Entry
 	for _, e := range c.entries[c.head:] {
-		if e.Seq > after && e.Level == LevelError && !e.Private {
+		if e.Seq > after && e.Level == LevelError && !e.Private && (c.cfg.Hide == nil || !c.cfg.Hide(e.Tab)) {
 			errs = append(errs, e)
 		}
 	}

@@ -155,7 +155,7 @@ func (a *Agent) recBefore(ctx context.Context, c *tools.Call, rc *recCall, b *ru
 	}
 	tab := b.Tabs.ActiveTab()
 	rc.mu.Lock()
-	rc.tab, rc.urlBefore = tab, tabURL(b, tab)
+	rc.tab, rc.urlBefore = tab, shownURL(b, tab)
 	rc.mu.Unlock()
 	cfg := a.svc.RecordConfig()
 	if cfg.Locators && targetTools[rc.tool] {
@@ -184,7 +184,7 @@ func (a *Agent) recAfter(ctx context.Context, c *tools.Call, rc *recCall, b *run
 	}
 	tab := b.Tabs.ActiveTab()
 	rc.mu.Lock()
-	rc.tab, rc.urlAfter = tab, tabURL(b, tab)
+	rc.tab, rc.urlAfter = tab, shownURL(b, tab)
 	rc.mu.Unlock()
 	if t := a.svc.RecordConfig().ThumbsMode(); (t == "after" || t == "both") && a.wantsThumb(c) && ctx.Err() == nil {
 		img, note := a.thumb(ctx, b, tab)
@@ -265,7 +265,7 @@ func (a *Agent) recStepBegin(ctx context.Context, b *runtime.Browser, i int, st 
 		return ctx, s
 	}
 	s.tab = b.Tabs.ActiveTab()
-	s.urlBefore = tabURL(b, s.tab)
+	s.urlBefore = shownURL(b, s.tab)
 	if a.svc.RecordConfig().Locators && targetTools[st.Tool] {
 		ctx = page.WithTargetSink(ctx, a.stepSink(s))
 	}
@@ -284,7 +284,7 @@ func (a *Agent) recStepEnd(s *recStep, b *runtime.Browser, r *tools.Result) {
 		return
 	}
 	s.tab = b.Tabs.ActiveTab()
-	s.urlAfter = tabURL(b, s.tab)
+	s.urlAfter = shownURL(b, s.tab)
 }
 
 // logCall writes the entries of a finished call. It returns a notice for the agent when the

@@ -109,12 +109,13 @@ func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.E
 		if frame == "" {
 			frame = main
 		}
+		chain := t.frameChainLocked(frame, p.URL, tab)
 		d = &pendingDialog{
-			Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.Mask(p.Message),
-				DefaultPrompt: t.o.Mask(p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
+			Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.MaskAt(tab, p.URL, chain[1:], p.Message),
+				DefaultPrompt: t.o.MaskAt(tab, p.URL, chain[1:], p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
 			opened: time.Now(), session: s, frame: frame,
 		}
-		d.Frames = t.frameChainLocked(frame, p.URL, tab)
+		d.Frames = chain
 		if policy == PolicyAsk {
 			out = t.holdDialogLocked(d, "")
 			t.recordLocked(out)
@@ -247,7 +248,7 @@ func (t *Tracker) onDialogClosed(s *cdp.Session, p page.EventJavascriptDialogClo
 	}
 	t.emit(Notice{Type: EventDialogClosed, Tab: d.Tab,
 		Text: fmt.Sprintf("%s %s on %s was closed by the page", d.ID, d.Type, d.Tab),
-		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.Mask(p.UserInput)}})
+		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.MaskAt(d.Tab, d.URL, framesAbove(d.Frames), p.UserInput)}})
 }
 
 // SetDialogPolicy changes the JavaScript dialog policy for dialogs that
@@ -509,4 +510,12 @@ func (t *Tracker) answerJS(ctx context.Context, d *pendingDialog, req DialogRequ
 		return DialogResult{}, agentErr(err, CodeNoDialog, "answering "+d.ID+" failed", "dialog(action=list) shows whether it is still pending.")
 	}
 	return DialogResult{Action: req.Action}, nil
+}
+
+// framesAbove returns the frames above the first of a dialog's frame chain.
+func framesAbove(chain []string) []string {
+	if len(chain) < 2 {
+		return nil
+	}
+	return chain[1:]
 }

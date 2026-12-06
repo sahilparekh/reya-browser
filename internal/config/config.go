@@ -377,6 +377,14 @@ type Secrets struct {
 	// that replaces its whole value, and keys, typing, appending, undo and drops that would
 	// change part of it are refused.
 	EvalGuard string `toml:"eval_guard"`
+	// GuessLimit is how many strikes lock a secret. A strike is recorded when a secret's whole
+	// value is found outside the secret's own sites (the sites it is allowed on; for a secret
+	// allowed on every site, the sites it was typed on), or in the arguments of a tool call: the
+	// result is withheld or the call refused, and the count is kept across sessions and restarts. At the limit the secret can no longer be typed
+	// (SECRET_LOCKED) until an operator clears it with `reya-browser secret unlock NAME`. 0 turns
+	// locking off (strikes are still recorded): unsafe for short secrets, whose values can be
+	// found by guessing. User names and one-time codes never count.
+	GuessLimit int `toml:"guess_limit"`
 }
 
 // MCP configures the MCP server.
@@ -669,7 +677,7 @@ func Default(d Dirs) Config {
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
 			RedactHeaders: []string{}, RedactKeys: []string{}},
-		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto", EvalGuard: "site"},
+		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto", EvalGuard: "site", GuessLimit: 3},
 		MCP:       MCP{Tools: "all", MaxTokens: 3000},
 		Update:    Update{Check: true, Channel: "stable"},
 		Webhooks:  Webhooks{URLs: []string{}, Events: []string{}, Timeout: Duration(10 * time.Second), MaxAttempts: 8, QueueSize: 1000},
@@ -795,6 +803,9 @@ func (c *Config) Validate() error {
 	oneOf("secrets.scripted_sites", c.Secrets.ScriptedSites, "auto", "refuse", "off")
 	c.Secrets.EvalGuard = strings.ToLower(strings.TrimSpace(c.Secrets.EvalGuard))
 	oneOf("secrets.eval_guard", c.Secrets.EvalGuard, "site", "document")
+	if c.Secrets.GuessLimit < 0 || c.Secrets.GuessLimit > 1000 {
+		bad("secrets.guess_limit", "%d must be between 0 and 1000", c.Secrets.GuessLimit)
+	}
 	if c.MCP.MaxTokens < 1 || c.MCP.MaxTokens > MaxObservationTokens {
 		bad("mcp.max_tokens", "%d must be between 1 and %d", c.MCP.MaxTokens, MaxObservationTokens)
 	}

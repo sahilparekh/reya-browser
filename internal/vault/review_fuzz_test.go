@@ -37,7 +37,7 @@ func FuzzReviewMaskSecrets(f *testing.F) {
 		}
 		entries := []MaskEntry{{Name: "V1", Value: bytes.Clone(v1)}, {Name: "V2", Value: bytes.Clone(v2)}}
 		tbl := NewMaskTable(entries)
-		pats, names, short := compileForms(entries)
+		pats, names, short, _ := compileForms(entries)
 		want := tbl.MaskBytes(bytes.Clone(text))
 		if ref := referenceMask(pats, names, short, text); !bytes.Equal(ref, want) {
 			t.Fatalf("automaton (%d bytes) differs from the reference (%d bytes)", len(want), len(ref))

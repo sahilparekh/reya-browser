@@ -216,9 +216,11 @@ func TestReviewPacingSkipsSchemelessAddress(t *testing.T) {
 	}
 }
 
-// After a secret was typed, a wall notice says nothing of a piece of it the page shows in its
-// address: the notice, its evidence and its data go through the page's full scrub.
-func TestReviewWallNoticeHidesTypedFragment(t *testing.T) {
+// After a secret was typed, a wall notice goes through the page's scrub like every other text
+// of the page, and that scrub knows whole values only: a piece of the value in the address (put
+// there by the agent here) is reported as it was written, with no label and no strike. Nothing
+// reacts to part of a value.
+func TestReviewWallNoticeDoesNotReactToAPieceOfATypedSecret(t *testing.T) {
 	r := startRig(t)
 	readPages(r)
 	piece := reviewPass[:12]
@@ -237,17 +239,18 @@ func TestReviewWallNoticeHidesTypedFragment(t *testing.T) {
 		t.Fatalf("no wall notice:\n%s", text)
 	}
 	raw := fmt.Sprintf("%s %+v %+v", text, res.Notices, res.Data)
-	if strings.Contains(raw, piece) {
-		t.Errorf("the wall report shows %q, a piece of the typed secret:\n%s", piece, raw)
+	if !strings.Contains(raw, "/wall/"+piece+"/captcha") || strings.Contains(raw, "[secret") || strings.Contains(raw, "withheld") {
+		t.Errorf("the wall report reacted to %q, a piece of the typed secret:\n%s", piece, raw)
 	}
+	noStrikes(t, r, "an address that holds a piece of the value")
 	// The session's event log gets the same report.
 	evs, _, _ := r.svc.Bus().ReadSince(events.Filter{Session: events.AllSessions, Types: []string{runtime.EventWall}}, 0, 100)
 	if len(evs) == 0 {
 		t.Fatal("no wall event")
 	}
 	for _, e := range evs {
-		if strings.Contains(string(e.Data), piece) {
-			t.Errorf("the wall event shows %q, a piece of the typed secret: %s", piece, e.Data)
+		if !strings.Contains(string(e.Data), piece) || strings.Contains(string(e.Data), "[secret") {
+			t.Errorf("the wall event reacted to %q, a piece of the typed secret: %s", piece, e.Data)
 		}
 	}
 }

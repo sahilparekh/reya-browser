@@ -90,6 +90,7 @@ func TestRecordingRealBrowser(t *testing.T) {
 	})
 	r.must("open", `{"url":"https://app.test/agent-review/echo"}`)
 	r.must("fill", `{"target":"#pw","value":"<secret>VPASS</secret>"}`)
+	afterTyping()
 	r.must("click", `{"target":"#echo"}`)
 	r.must("batch", `{"steps":[{"tool":"fill","args":{"target":"#user","value":"ana"}},{"tool":"act","args":{"action":"type","target":"#c","text":"x<secret>VPASS</secret>"}},{"tool":"click","args":{"target":"#echo"}}]}`)
 	r.must("snapshot", `{}`)

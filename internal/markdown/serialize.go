@@ -52,7 +52,7 @@ const SerializeScript = `(function (el, maxChars, noEditable) {
   function escA(s) { return s.replace(/[&"<]/g, function (c) { return c === '&' ? '&amp;' : c === '"' ? '&quot;' : '&lt;'; }); }
   function push(s) {
     if (full) return;
-    if (len + s.length > maxChars) { out.push(s.slice(0, maxChars - len)); full = true; return; }
+    if (len + s.length > maxChars) { out.push(' '.repeat(maxChars - len)); full = true; return; }
     len += s.length; out.push(s);
   }
   function style(e) { try { return getComputedStyle(e); } catch (x) { return null; } }
@@ -86,7 +86,7 @@ const SerializeScript = `(function (el, maxChars, noEditable) {
       if (k === 'href' && (tag === 'A' || tag === 'AREA')) v = e.href || v;
       else if (k === 'src' && tag === 'IMG') v = e.currentSrc || e.src || v;
       if ((k === 'href' || k === 'src') && /^\s*data:/i.test(v)) v = 'data:';
-      if (v.length > 4096) v = v.slice(0, 4096);
+      if (v.length > 4096) v = '';
       s += ' ' + k + '="' + escA(v) + '"';
     }
     if (tag === 'INPUT') {

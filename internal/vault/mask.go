@@ -39,12 +39,17 @@ type Hit struct {
 	Name  string `json:"name"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
+	// Open is set for a value that identifies rather than proves (a user name): it is masked
+	// like any other, but finding it somewhere is not counted against the secret.
+	Open bool `json:"open,omitempty"`
 }
 
 // MaskEntry is one value to mask under a name. Value is never printed.
 type MaskEntry struct {
 	Name  string
 	Value []byte
+	// Open marks a value that identifies rather than proves (see Hit.Open).
+	Open bool
 }
 
 // String implements fmt.Stringer without the value.
@@ -68,6 +73,7 @@ type MaskTable struct {
 	m          *acMatcher
 	names      []string // pattern -> secret name
 	standalone []bool   // pattern -> only as a standalone token
+	open       []bool   // pattern -> every secret with this form is an open one
 	patterns   int
 }
 
@@ -77,8 +83,8 @@ var emptyTable = NewMaskTable(nil)
 // valueForms for the forms each value contributes). The caller may wipe the entry
 // values afterwards.
 func NewMaskTable(entries []MaskEntry) *MaskTable {
-	pats, names, standalone := compileForms(entries)
-	t := &MaskTable{names: names, standalone: standalone, patterns: len(pats)}
+	pats, names, standalone, open := compileForms(entries)
+	t := &MaskTable{names: names, standalone: standalone, open: open, patterns: len(pats)}
 	t.m = newACMatcher(pats)
 	for _, p := range pats {
 		wipe(p)
@@ -88,17 +94,27 @@ func NewMaskTable(entries []MaskEntry) *MaskTable {
 
 // compileForms expands entries into distinct patterns, each with the secret name and
 // whether it may only match as a standalone token. When two secrets share a form, a
-// substring form beats a standalone one, then the smaller name wins, so the result
-// does not depend on entry order.
-func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalone []bool) {
+// substring form beats a standalone one, then a secret that is not open beats an open
+// one, then the smaller name wins, so the result does not depend on entry order. A form
+// is open only when every secret that has it is.
+func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalone, open []bool) {
 	byForm := map[string]int{}
 	for _, e := range entries {
 		forms, short := valueForms(e.Value)
 		for _, f := range forms {
 			k := string(f)
 			if i, ok := byForm[k]; ok {
-				if (standalone[i] && !short) || (standalone[i] == short && e.Name < names[i]) {
-					names[i], standalone[i] = e.Name, short
+				switch {
+				case standalone[i] != short:
+					if !short {
+						names[i], standalone[i], open[i] = e.Name, short, e.Open
+					}
+				case open[i] != e.Open:
+					if !e.Open {
+						names[i], open[i] = e.Name, false
+					}
+				case e.Name < names[i]:
+					names[i] = e.Name
 				}
 				wipe(f)
 				continue
@@ -107,10 +123,11 @@ func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalon
 			pats = append(pats, f)
 			names = append(names, e.Name)
 			standalone = append(standalone, short)
+			open = append(open, e.Open)
 		}
 	}
 	clear(byForm)
-	return pats, names, standalone
+	return pats, names, standalone, open
 }
 
 // The table's describing methods have value receivers so that formatting a
@@ -198,7 +215,7 @@ func (t *MaskTable) run(text []byte, from int, final bool, sw *sweep, wantHits b
 					out = append(out, Marker(name)...)
 					sw.last = name
 					if wantHits {
-						res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end})
+						res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat]})
 					}
 				}
 				sw.regEnd, cur = c.end, c.end
@@ -209,7 +226,7 @@ func (t *MaskTable) run(text []byte, from int, final bool, sw *sweep, wantHits b
 		out = append(out, Marker(name)...)
 		sw.last, sw.regEnd, cur = name, c.end, c.end
 		if wantHits {
-			res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end})
+			res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat]})
 		}
 	}
 	if cur < res.safe {
@@ -225,6 +242,10 @@ func (t *MaskTable) Mask(b []byte) ([]byte, []Hit) {
 		return b, nil
 	}
 	r := t.run(b, 0, true, &sweep{}, true)
+	if eh := t.entityHits(b); len(eh) > 0 {
+		hits := append(r.hits, eh...)
+		return MaskUnion(b, hits), hits
+	}
 	return r.out, r.hits
 }
 
@@ -232,6 +253,10 @@ func (t *MaskTable) Mask(b []byte) ([]byte, []Hit) {
 func (t *MaskTable) MaskBytes(b []byte) []byte {
 	if t.patterns == 0 || len(b) == 0 {
 		return b
+	}
+	if hasCharRef(b) {
+		out, _ := t.Mask(b)
+		return out
 	}
 	return t.run(b, 0, true, &sweep{}, false).out
 }
@@ -241,11 +266,58 @@ func (t *MaskTable) MaskString(s string) string {
 	if t.patterns == 0 || len(s) == 0 {
 		return s
 	}
+	if strings.Contains(s, "&#") {
+		out, hits := t.Mask([]byte(s))
+		if len(hits) == 0 {
+			return s
+		}
+		return string(out)
+	}
 	r := t.run([]byte(s), 0, true, &sweep{}, false)
 	if !r.changed {
 		return s
 	}
 	return string(r.out)
+}
+
+// MaskUnion replaces the union of the hits in b, which may come from several tables:
+// overlapping occurrences form one region, replaced by the marker of each secret that
+// extends it (in order, without repeating a name), as one table does within itself.
+func MaskUnion(b []byte, sets ...[]Hit) []byte {
+	var all []Hit
+	for _, s := range sets {
+		all = append(all, s...)
+	}
+	if len(all) == 0 {
+		return b
+	}
+	slices.SortStableFunc(all, func(x, y Hit) int {
+		if x.Start != y.Start {
+			return x.Start - y.Start
+		}
+		return y.End - x.End
+	})
+	out := make([]byte, 0, len(b)+16*len(all))
+	cur, regEnd, last := 0, -1, ""
+	for _, h := range all {
+		if h.Start < 0 || h.End > len(b) || h.Start >= h.End {
+			continue
+		}
+		if h.Start < regEnd {
+			if h.End > regEnd {
+				if h.Name != last {
+					out = append(out, Marker(h.Name)...)
+					last = h.Name
+				}
+				regEnd, cur = h.End, h.End
+			}
+			continue
+		}
+		out = append(out, b[cur:h.Start]...)
+		out = append(out, Marker(h.Name)...)
+		last, regEnd, cur = h.Name, h.End, h.End
+	}
+	return append(out, b[cur:]...)
 }
 
 // MaskJSON implements Masker.
@@ -401,7 +473,9 @@ func maskEntries(name string, kind Kind, pt []byte) []MaskEntry {
 		}
 		up := make([]byte, 0, len(u)+1+len(p))
 		up = append(append(append(up, u...), ':'), p...)
-		return []MaskEntry{{Name: name, Value: u}, {Name: name, Value: p}, {Name: name, Value: up}}
+		return []MaskEntry{{Name: name, Value: u, Open: true}, {Name: name, Value: p}, {Name: name, Value: up}}
+	case KindUsername:
+		return []MaskEntry{{Name: name, Value: bytes.Clone(pt), Open: true}}
 	case KindTOTPSeed:
 		out := []MaskEntry{{Name: name, Value: bytes.Clone(pt)}}
 		for _, seed := range totpSeedParams(pt) {

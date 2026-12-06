@@ -52,7 +52,7 @@ shown again. Its flags:
 | `--kind` | `password` (default), `username`, `api_key`, `totp_seed`, `basic_auth` or `note` |
 | `--note` | a note shown to agents |
 | `--sessions` | comma-separated session names (or `profile:NAME`) that may use it; empty means any |
-| `--embed-origins` | comma-separated origins allowed to embed the login frame |
+| `--embed-origins` | comma-separated origins allowed to embed the login frame, or to open the login page in a window they keep a reference to |
 | `--stdin` | read the value from standard input instead of prompting |
 
 Names are UPPER_SNAKE (a name that cannot be normalised is refused with `SECRET_NAME_INVALID`).
@@ -69,7 +69,12 @@ reya-browser secret describe APP_PASSWORD
 
 Each secret lists the sites it may be typed on. A fill is allowed only when the frame that holds the field, and
 every frame above it, is on an allowed site; otherwise it is refused with `SECRET_DOMAIN_DENIED` or
-`SECRET_FRAME_DENIED`, and nothing is typed. Patterns:
+`SECRET_FRAME_DENIED`, and nothing is typed. A frame above the field may also be on one of the secret's embedding
+origins (`--embed-origins`). The same goes for windows: a stored secret is not typed in a tab that is linked by
+an opener to a window (one opened the other and a reference is kept) which shows, or showed while linked, a site
+that is neither allowed nor an embedding origin, because that window can send the tab anywhere; nor on a site
+that such a site sent a form with files in that tab (`SECRET_FRAME_DENIED`; see [Masking](#masking)). One-time
+codes are typed there all the same. Patterns:
 
 | pattern | matches |
 |---|---|
@@ -219,39 +224,208 @@ you answer.
 
 ## Masking
 
-Every value the service knows (vault values, host secrets, and values replaced in the last 24 hours) is replaced by
-`[secret:NAME]` in everything that goes back to an agent: tool results, snapshots, page text, network logs and
-HAR exports, console messages, events, errors, the action log, traces, DOM recordings, webhooks and logs. A value of
-at least 6 characters is matched in all upper case and all lower case too. Common encodings of a value are matched
-as well, for values of at least 8 characters: percent-encodings, base64 (padded or
-not, URL alphabet or not, alone or inside a longer blob), hex, JSON, `\u` and HTML escapes; the encodings software
+Every value the service knows (vault values, host secrets, and values replaced in the last 24 hours) is looked for
+in everything that goes back to an agent, to a file or to a log: tool results, snapshots, page text, network logs
+and HAR exports, console messages, events, errors, the action log, traces, DOM recordings, webhooks and logs. A
+value of at least 6 characters is matched in all upper case and all lower case too. Common encodings of a value are
+matched as well, for values of at least 8 characters: percent-encodings, base64 (padded or
+not, URL alphabet or not, alone or inside a longer blob), hex, JSON, `\u` and HTML escapes (numeric character
+references in any spelling: decimal or hexadecimal, either case, with leading zeros, with or without the
+semicolon); the encodings software
 stacks on one another (a percent-encoding percent-encoded again, JSON inside a JSON string, JSON or base64
 percent-encoded, base64 of a percent-encoding); and the value's bytes in UTF-16 and, for a value with accented
 characters, in windows-1252. Values shorter than 4 characters are never masked, and values of 4 or 5 characters
 only as standalone tokens, because shorter strings would hide ordinary text; do not store values that short.
 
-Only whole values are recognised. A part of a stored value that a page shows (a value cut short, "ends in 4821")
-is not masked, with one exception: for a secret typed in a session that is still open, the word that starts with
-the value's first four characters, or ends with its last four, is hidden too (`[secret:NAME…]`, `[secret:…NAME]`),
-together with the rest of that word. The labels never follow a value further than that. So what masking does to
-text the agent controls tells it only whether that text holds the whole value, or a word that starts with the value's
-first four characters or ends with its last four; it does not change with any other character of a guess, so masked
-output cannot be used to test guesses of a secret one character at a time. Text is masked whole before anything
-shortens it, so a cut never leaves the start of a value showing. The labels cover one word: a secret with white
-space in it (a passphrase) that a page shows cut short (a field's `maxlength`, a preview) is hidden only in the word
-around its first four characters, so the words after the first can show. Masking recognises a value only in these
-forms: a value with a character put inside it, or an end cut off, would be recognised by neither rule. So in every
-tab a typed secret may have reached, what text fields hold is hidden, and they cannot be edited (see
-[A field that holds a secret](#a-field-that-holds-a-secret)).
+What happens to a value that is found depends on where the text that holds it came from. Each text is judged by
+its own place, whatever tab or call it was found through: the page or the frame it was read from, the page that
+sent a request, the address a response came from, the page that wrote a console line.
 
-A page can show a value split over several text nodes, as the usual one-time-code widget does (one digit per box).
-Snapshots join runs of short text nodes (up to four characters each, with and without their white space) and mask
-the join, so a typed code drawn that way is hidden like any other text: the nodes the masked part covers show the
-label once and nothing else, and the short nodes around it keep their text. DOM recordings join the text of each
+- **On one of the secret's own sites**, the value is replaced by `[secret:NAME]`. A secret's own sites are the
+  sites it is allowed on: its `--domains` patterns, matched the way they are matched for typing (see
+  [Site rules](#site-rules): `app.example.com` does not cover `login.example.com`, `.example.com` covers both, and
+  plain http counts only where the pattern opted in). This is the ordinary case, the site showing back what it was
+  given: a settings page that repeats the value, the next page of a form, the sign-in request and what answers it
+  in the network log, a console line of the site's page. A request that a page of the secret's own site sends to
+  another site is that page's own doing and is labelled too. A second site within the secret's scope (the
+  application a sign-in page hands over to, when the scope names both) is one of its own sites like the first.
+  A tab that had held no secret comes under the rules for typed secrets when it is found showing one on the
+  secret's own site (see [Once a secret is typed](#once-a-secret-is-typed)); that happens without a strike only
+  when the agent has run no script there.
+- **A secret allowed on every site** (`--any-domain`, or a host secret with `any_domain`) has no list of sites, so
+  its own sites are the sites the service typed it on: in this session, or, with a kept profile, in earlier ones
+  (the profile's `secret-sites.json` keeps, for each site, the names typed there, never a value). An unrestricted
+  secret is labelled only on the sites it was typed on, and found anywhere else it is withheld and counted.
+- **Anywhere else**, the value is not labelled. That is: a tab and a site no secret reached; a tab that held a
+  secret and was then taken to a site outside the secret's scope; a frame of such a site inside a page of the
+  secret's own site; a site outside the scope that was sent the value (in an address, a form, a redirect) and
+  shows it, sends it on or sends it back; text whose place cannot be told. The whole result is withheld with
+  `SECRET_OUTPUT_WITHHELD`, an error that is the same whatever was found, under whatever name, wherever it stood;
+  the tab is closed and answers no more calls; the sites that are not the secret's own become sites a secret
+  reached, and tabs that show one later (in later sessions of a kept profile too) are closed the same way; the
+  tab's network and console entries are hidden, those already listed too; and a **strike** is recorded against the
+  secret (see [Guessing](#guessing)). One text of another site is enough: a page of the secret's own site with a
+  frame of another site whose text holds the value is withheld whole, and a page with such a frame that does not
+  hold it is shown as usual. A tab that can no longer be read when the value is found (it closed itself, or its
+  page stopped answering) is judged by the page it was last known to show, and is a strike when that is not known.
+  Conditions the agent writes about a tab's address or title (`wait`, the `until` of a login) are asked of the
+  same text, judged the same way.
+- **Who can send a page somewhere counts with it.** The address a text comes from says who serves the page, not
+  who chose what the page was asked for: a page can send the frames inside it to any address, and a window that
+  opened another window, or was opened by one, can do the same to it for as long as one keeps a reference to the
+  other. What the site then repeats of that address or form is the sender's text on the site's page. So a text
+  from the secret's own site is labelled only when the pages around its frame, and every site the windows linked
+  to its tab by an opener have shown while linked, are the secret's own sites too, or origins the secret may be
+  typed inside (`--embed-origins`). Otherwise it is withheld and counted like text of another site. A link that
+  opens a new tab the ordinary way (`target="_blank"`) keeps no reference and links nothing, and a tab the agent
+  opens with `tabs` (`action: "new"`) is linked to none. A page that sends its own tab on (a link, a form, a
+  redirect) is judged by what it asks for, as the request leaves: its address, its headers and its body are that
+  page's text. One thing the browser does not report with the request is the content of a form with files, or
+  of a body over 64 KiB (that one is read a moment later and judged then, the files never); when a page of another
+  site sends such a form to the secret's own site, what that site's pages show in that tab from then on may
+  repeat it, so they are judged with the sender as a place above them too, and so is what answered the request
+  in the network log. To keep an honest sign-in from ending in a strike, a stored secret is not typed at all in
+  a tab linked that way to a site outside its scope and its embedding origins, or on a site that was sent such a
+  form there: the call is refused with `SECRET_FRAME_DENIED` before anything is typed, and nothing is counted.
+  Open the sign-in page in a tab of its own, or have the operator add the other site to the secret's
+  `--embed-origins`.
+- **Traffic of a service worker or a shared worker** belongs to no tab. An entry of it that holds a stored value is
+  left out of the network log and the console, and never listed with a label: without a strike when the worker
+  runs on one of the secret's own sites (judged as a page there would be), with one otherwise. The page's own
+  request, which the worker answered, is listed as usual.
+- **In the arguments of a tool call**, in any argument of any tool (the steps of a `batch` too), the call is
+  refused before anything runs with `SECRET_INPUT_REFUSED`, which names neither the secret nor the argument, and a
+  strike is recorded. Type a stored value with its placeholder; a placeholder is not a value.
+- **In files only an operator reads** (HAR exports, traces, DOM recordings, the action log, logs, webhooks), the
+  value is replaced by `[secret:NAME]`. What was withheld from the agent, or dropped from the network and console
+  logs, is not in these files either.
+
+**List every site that shows the value.** A secret's scope should name every site that legitimately displays or
+receives it in its address: the sign-in site and the application behind it, an identity provider that repeats
+what was typed, a second domain the product uses. When the allowed site hands the value to a site outside the
+scope and that site shows it (a redirect that carries the value in the address of another site whose page prints
+its address, say), the result is withheld, the tab is closed and a strike is recorded, although nobody guessed
+anything: the service cannot tell that page from one written to test guesses.
+
+User names (`--kind username`, and the user name of a `basic_auth` secret) and one-time codes are replaced by
+`[secret:NAME]` everywhere and never withheld or counted: a user name is not a value to keep from guessing, and a
+code is spent when it is typed. A one-time code is masked only in the session that typed it, while it is open.
+
+Only whole values are recognised, and nothing reacts to part of one. A part of a value that a page shows (a value
+cut short, "ends in 4821", the first characters while it is typed) is not masked, and text that holds the start or
+the end of a value comes back exactly as it was written, whether or not it does. So nothing the service does to a
+text tells an agent anything about a value other than whether the whole value is in it. Text is masked whole
+before anything shortens it, so a cut never leaves the start of a value showing; where the text would have to be
+cut before it could be masked, it is left out instead (the text or an attribute of an element longer than 2,000
+characters in the action log's locators, an attribute longer than 4,096 characters in `read`, a value the browser
+shortened in the preview of a logged object, which the console shows as "(long value, not shown)"). The size, the
+place and the number of labels in a result follow from where whole values stood and from nothing else. A result
+that lists other tabs (their addresses and titles, their downloads) shows each as that tab's text may be shown,
+whatever tab the call was for. A value with a character
+put inside it, or an end cut off, is not recognised. So in every tab a typed secret may have reached, what text
+fields hold is hidden, and they cannot be edited (see [A field that holds a secret](#a-field-that-holds-a-secret)).
+
+**While a secret is typed**, and for one second after the call that typed it returns, what the session's pages
+send and log is kept from the agent: network entries, console lines and their events captured then are never
+listed (they are treated like what is captured under a private pause, and are left out of HAR exports too). A page
+that sends what a field holds on every key (search-as-you-type, validation, analytics) would otherwise show the
+starts of the value in the network log. The rule goes by time alone and compares nothing with the value. One kind
+of request stays in the network log: the one that loads a tab's own page, so a form sent the ordinary way by the
+call that typed (`fill` with `submit`) is listed, the value hidden in it as everywhere else. Its cost: any other request the
+page makes within that second, such as a sign-in a script sends at once (a `batch` that types and clicks, a
+replay), is not in the network log, and no network event of that second is in the event stream. Its limit: a page
+that sends the starts of a value later than that (requests queued one behind another on a slow connection), or
+that loads itself again on every key, is not covered by it.
+
+### Guessing
+
+Masking answers a question: "does this text hold the value?". That answer cannot be taken away without showing
+the value, so the service limits who can ask it and counts the times the answer was yes.
+
+A **strike** is recorded when a secret's whole value is found outside the secret's own sites (the result is
+withheld; see [Masking](#masking) for what counts as outside) or in the arguments of a tool call (the call is
+refused). Each strike is a row in the
+[secret-use log](#the-secret-use-log) and adds one to a count kept in the data directory
+(`secret-strikes.json`), which outlives sessions and restarts of the service. At `secrets.guess_limit` strikes
+(3 by default; `REYA_BROWSER_SECRETS_GUESS_LIMIT`) the secret is **locked**: typing it is refused with
+`SECRET_LOCKED` in every session until an operator clears the count. No tool reads, lowers or clears a count; if
+the count cannot be read, every secret is locked.
+
+```bash
+reya-browser secret strikes        # the counts, and which secrets are locked
+reya-browser secret unlock NAME    # clear one ('*' clears all)
+```
+
+`secrets.guess_limit = 0` turns locking off (strikes are still recorded). That is unsafe for short secrets.
+
+What a strike tells an agent is one bit: the value was somewhere in what that tab held, or in that call's
+arguments. It does not say where, because nothing of the tab is shown afterwards and the refusal repeats nothing.
+A guess that is wrong tells one bit too, and costs nothing. So the rule does not stop a search, it bounds it:
+
+- An agent that can list every possible value can find the value. It puts as many guesses as fit into one text
+  (some 10,000 in a result, up to a million in a page it serves itself and asks one yes-or-no question about) and
+  watches for the reaction. Every right answer is a strike, wherever the guesses were put: in a page of the agent's own site, in
+  a tab that held a secret and was taken there, in a frame, in a window that another window sent somewhere, in
+  the address of an `open`. A right answer in a page also closes the tab and costs the agent the site it asked
+  on. A search for a value drawn from N possibilities that may spend s right answers needs about s times the s-th
+  root of N calls, all but s of them wrong and free.
+- **A random value of 20 characters or more** (an API key, a generated password): 62^20 is about 10^35
+  possibilities. No number of calls gets anywhere. This is the case the feature protects.
+- **A random password of 12 characters**: 62^12 is about 3 × 10^21. Out of reach in the same way.
+- **A password of 12 characters that a person chose** is only as strong as the list it could be on. One among the
+  10^9 most common passwords is found with two strikes in about 60,000 calls (some 32,000 guesses a call, then
+  one guess a call), which is below the default limit, so the secret is not even locked; or with three strikes in
+  about 3,000 calls (a million guesses a call, then a thousand, then one), and the secret is locked as the
+  password is found.
+- **An 8-digit PIN**: 10^8 possibilities. Two strikes and about 20,000 calls (10,000 guesses a call, then one
+  guess a call) find it without locking the secret; three strikes and about 1,400 calls (some 215,000 guesses a
+  call, then 464, then one) find it as the secret is locked. The log shows each step. Locking stops the secret
+  from being typed; it does not undo what was learned, and it does not stop further guesses, which are recorded
+  too. **The service does not protect a value that can be listed**; it makes the search slow and loud.
+
+So: do not store a PIN, a short password or a single dictionary word and expect it to stay hidden from an agent
+that searches for it. `secret add` (and the host channel, in the service's log) warns in one line when a value is
+shorter than 12 characters or is one lowercase word; the warning never repeats the value. Short and common values
+can also lock themselves: an ordinary page on another site that happens to show "12345678" when that is a stored
+PIN is a strike. Use long random values, grant each secret every site that shows it and no other, open other
+sites in a new tab rather than in the tab a secret was typed in, and take `eval` away with `mcp.tools` if the
+secrets are worth it.
+
+What does not cause a strike: signing in and reading the page afterwards; a page of one of the secret's own sites
+that shows the value (a settings page, an echo), in the tab it was typed in or in another; a sign-in that goes on
+to a second site within the secret's scope, which shows or receives the value; the requests and console lines of
+those pages, which are listed with the value labelled; the value passing in a request from a page of the
+secret's own site to another site (that site becomes one the secret reached); a page of the secret's own site
+that holds a frame of another site which does not hold the value; user names and one-time codes; a session that
+types no secret reading pages that hold none of the stored values.
+
+What does cause one although nobody guessed: the allowed site handing the value to a site outside the secret's
+scope, which then shows it in its page or its address, sends it on, or sends it back in a response; a page of the
+secret's own site shown inside a page of a site that is neither in the scope nor among the secret's embedding
+origins, when its text or traffic holds the value; and a value turning up in a tab that is linked by an opener to
+a window of such a site, or on a site that such a site sent a form with files in that tab (typing a secret there
+is refused beforehand, so this takes a value the site shows by itself). Each closes the tab and is counted. Put the sites that legitimately show a secret into its scope, and
+the sites that legitimately hold or open its sign-in page into `--embed-origins`.
+
+Two searches stay free of strikes. One happens on the secret's own site: text that the allowed site itself
+displays and that the agent can write from outside the browser (a message, a comment, a document shared with the
+account); a label in such a text says which of its guesses is the value. The other happens before the value is
+stored: lists of candidates that a page sent or logged before a secret was added or provided are labelled when
+the logs are listed afterwards. See [What never reaches the model](#what-never-reaches-the-model).
+
+### Split text, bodies and screenshots
+
+A page can show a value split over several text nodes: a one-time code drawn one digit per box, a long key with
+`<wbr>` or a `<span>` between its groups so that a line can break. Snapshots join consecutive text nodes, whatever
+their length, and mask the join (runs of nodes of up to four characters also with their white space left out), so
+a value drawn that way is hidden like any other text: the nodes the masked part covers show the label once and
+nothing else, and the text around it stays. `read` and screenshots work on the text of the page and of each
+element and hide such a value too; DOM recordings join the text of each
 element the same way. Response and request bodies in UTF-16 (by byte order mark or declared charset) are decoded
 before they are masked; a text body that cannot be decoded, or that holds NUL bytes, is shown as binary. A request
 body the page compressed itself with gzip or deflate is decompressed before it is masked, and kept that way; one
-compressed in another format (Brotli, Zstandard) is binary. A binary body is described by its type and size and
+compressed in another format (Brotli, Zstandard) is binary, and one that decompresses to more than the service
+reads counts as carrying a secret to the site it goes to. A binary body is described by its type and size and
 never printed, and no digest of it is given: it would be computed from bytes no masking could read.
 
 The `network` tool shows an agent a request's address, its headers and, on request, the response body. Request
@@ -262,8 +436,9 @@ Screenshots are masked by covering text that holds a secret. Text a page draws i
 cannot be recognised and is not masked. When the service cannot compute the mask reliably it refuses the
 screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.
 
-Typed text that holds a stored value in clear, on a site the secret does not allow, is refused with
-`SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself.
+Typed text that holds a stored user name in clear, on a site the secret does not allow, is refused with
+`SECRET_PLAINTEXT_DENIED`. Any other stored value in what a call sends is refused wherever it would go
+(`SECRET_INPUT_REFUSED`, above): an agent cannot bypass the site rules by typing the value itself.
 
 ### A field that holds a secret
 
@@ -615,7 +790,7 @@ reya-browser profile unmark work '*'        # every site
 
 ## The secret-use log
 
-Every use, refusal, request and answer is written to an append-only log beside the vault, with the secret's name
+Every use, refusal, request, answer, strike, lock and unlock is written to an append-only log beside the vault, with the secret's name
 (never its value), the session, the site and the time. The log is a file of JSON lines readable and writable only by
 its owner (`0600`, rotated when it grows past 1 MiB). It has no tamper detection: someone who can write the file can
 change or remove rows unnoticed, so treat it as a record kept for the owner, not as evidence.
@@ -637,7 +812,10 @@ the proxy, so the browser never sees the credentials. See [Stealth](stealth.md#p
 - Secret values: agents see names, kinds, sites and notes only. No tool returns a value, and no agent tool or route
   can store one (`VAULT_HUMAN_ONLY`, `HUMAN_ONLY`).
 - Values typed through placeholders: results, snapshots, logs and recordings show the placeholder or
-  `[secret:NAME]`.
+  `[secret:NAME]`, and where a value turns up outside the secret's own sites, nothing of that tab at all (see
+  [Masking](#masking)).
+- Any part of a value: nothing the service does to a text depends on whether it holds the start, the end or any
+  other part of a value, so no output tells an agent how a value begins or ends.
 - Values provided in answer to a secret request: the agent is told only that the secret was provided.
 - Host secrets: they come in on the operator channel (`--secrets-file`, `--secrets-fd`, or the operator route), never
   through a tool call.
@@ -648,27 +826,61 @@ The limits, which the rules above do not close:
 
 - A screenshot can show a secret drawn in a canvas, an image or a video, and a page can draw a typed value that
   way.
-- What a field holds is hidden; what a page writes as text is masked only whole, and by its first and last four
-  characters. A site that displays a typed value back as text in a form masking does not recognise (in
-  groups or re-spaced as an input mask leaves it, in mixed case, reversed, hashed, in part, split by markup it
-  does not join) shows it in snapshots, `read` and screenshots, and so does a server that sends it back that way in a
-  response the `network` tool shows, or a site that puts it that way into its title or address. Of a value an input
-  mask breaks into groups with spaces, at most the first and the last group are hidden. Text here is everything
-  that is not a field: a paragraph, the lines a code editor draws, the options of a list, a button's caption, a
-  title. The agent cannot edit the value or run script on the site, but the site's own script decides what it
-  shows.
+- **A value that can be listed can be found.** Masking tells whether a text holds the whole value, and an agent
+  can ask that of as many guesses at once as fit in a text. A PIN, a short password or a common word is found in
+  some thousands of calls, with two or three strikes on the way (see [Guessing](#guessing), with the numbers).
+  Long random values are not affected.
+- **On the secret's own sites a label is given without a strike**, so text there that the agent can write
+  answers guesses for free: a label says which of the guesses in it is the value. The agent cannot write such
+  text through the browser (a stored value in what it types or opens is refused and counted, script is refused
+  on those sites, and a page or a window of another site that sends the site an address or a form is counted as
+  that site's). It can where the allowed site displays what reaches it some other way: a message, a comment or a
+  shared document written through another account or another program, text another site hands the page and the
+  page prints (`postMessage`, `window.name`, the referrer), or a frame of the agent's site that the allowed site
+  itself embeds and lets move its page. A site that displays other people's text is a poor place for a secret
+  that can be listed.
+- **Guesses captured before a value was stored are labelled afterwards, without a strike.** The network log, the
+  console and the event stream are judged as they are captured, with the values known then, and masked again
+  when they are listed. A request, a console line or an event captured on any site before a secret was added or
+  provided therefore lists with `[secret:NAME]` once the value is known, and the label says which of the guesses
+  in it was right. An agent that asks for a secret (see [Secret requests](#secret-requests)) chooses the moment:
+  it can have a page of its own send or log lists of candidates first, as many as the logs keep (some millions
+  of short values), and read the logs after the answer. Do not answer a request, or add a secret a running
+  session may use, with a value short or common enough to be on such a list; end the session first, or use a
+  long random value.
+- A scope pattern that covers hosts the agent can write pages on (`.example.com` where anyone can publish under
+  `pages.example.com`) makes those hosts the secret's own sites: values are labelled there.
+- What a field holds is hidden; what a page writes as text is masked only whole. A site that displays a typed
+  value back as text in part (a value cut short, its last four characters, its first characters while it is
+  typed, the groups an input mask breaks it into) or in a form masking does not recognise (re-spaced, in mixed
+  case, reversed, hashed, split by markup that is not consecutive text) shows that in snapshots, `read` and
+  screenshots, and so does a server that sends it back that way in a
+  response the `network` tool shows, or a site that puts it that way into its title or address. Text here is
+  everything that is not a field: a paragraph, the lines a code editor draws, the options of a list, a button's
+  caption, a title. The agent cannot edit the value or run script on the site, but the site's own script decides
+  what it shows.
 - A site that reacts to what is typed answers guesses by reacting. One that offers what it saved as a completion
   or a suggestion, searches it, or checks what is typed against it, tells whether the text the agent typed starts
   or matches a saved value (a list appears, a field the page completed turns hidden, a message changes), and an
   agent can type guesses. Such a site treats the value as something to show; do not grant it a secret.
-- A page that sends, logs or puts into its title or address what a field holds on every key, while a secret is
-  typed into it, shows the value's first one to three characters there (the network log, the console, the tab
-  list and events): the pieces of a typed value are hidden from four characters on.
-- Sizes are shown: the size of a body that carries a value says roughly how long the value is.
+- A page that sends or logs what a field holds on every key is kept out of the network log, the console and the
+  event stream while the secret is typed and for a second after (see [Masking](#masking)). A page that sends or
+  logs part of the value later than that, or puts part of it into its title or address at any time, shows that
+  part: in the network log, the tab list and events.
+- Sizes and shapes are shown: the size of a body that carries a value says roughly how long the value is; a
+  field that holds a secret shows as many bullets as it has characters; and a page that shows the value's length,
+  its character classes or a strength meter shows those.
+- A stored value is recognised in a later session of a kept profile, and in any session, only while the service
+  knows it: vault values always; a host secret while it is handed to a session of the running service; a
+  one-time code only in the session that typed it. A site of a kept profile that kept a host secret and shows it
+  in a later session that was not handed that secret shows it unmasked in fields the rules do not hide (the
+  profile's secret sites still keep script and field contents away, see
+  [Once a secret is typed](#once-a-secret-is-typed)).
 - A value the allowed site itself sends to another site (in an address, a form, a frame, or `window.name` in a tab
   that moves on) can be shown there in a changed form by that site's own script, and the agent may have written that
-  site; its server has the value anyway. The rule refuses the agent's script on a covered tab, not a site's own; open
-  a new tab for other sites rather than moving a tab that held a secret.
+  site; its server has the value anyway. Shown there whole, it is withheld and counted; changed, it is not
+  recognised. The rule refuses the agent's script on a covered tab, not a site's own; open a new tab for other
+  sites rather than moving a tab that held a secret.
 - What the service does not see does not make a site touched, and script there is allowed, with fields shown as
   they are: a value sent in a form masking does not recognise (hashed, encrypted, encoded some other way,
   compressed with anything but gzip or deflate, split over several requests); a request body the browser does not
@@ -676,15 +888,21 @@ The limits, which the rules above do not close:
   channels and media, WebTransport, requests the browser makes on its own behalf); and a value a site's servers
   pass on to another site's servers.
 - A site that never received a typed value but displays a stored one (a settings page showing an API key that was
-  never typed through the service) is not touched: its fields are shown, and it is open to `eval`, to CSS attribute
-  selectors and XPath that test guesses, and to text directives (see
-  [Questions about the page](#questions-about-the-page)).
+  never typed through the service) comes under the rules only once a result shows the value as text; until then
+  its fields are shown, and it is open to `eval`, to CSS attribute selectors and XPath that test guesses, and to
+  text directives (see [Questions about the page](#questions-about-the-page)). If the site is not one the secret
+  is allowed on, the value turning up there is a strike and the tab is closed.
+- A strike closes a tab and its site to the agent. An honest page on another site that happens to show a stored
+  value (likely only for short or common values) is treated the same way, and so is a site outside a secret's
+  scope that the allowed site handed the value to and that displays it; the secret-use log says what happened
+  and `reya-browser profile secret-sites` clears the site for a kept profile.
+- A sign-in page that another site opens in a window it keeps a reference to, or holds in a frame, takes a stored
+  secret only when that site is in the secret's scope or among its `--embed-origins`; otherwise typing is refused
+  (`SECRET_FRAME_DENIED`) until the page is opened in a tab of its own.
 - Keys that still go to elements that are not text fields (Enter, Tab, the arrows, shortcuts with Control, Meta or
   Alt), and a page's own controls when clicked, can change text a widget keeps and shows as page text: a code
   editor that draws its lines itself and offers Cut, "delete word" or "upper case" in a menu or a toolbar, with
-  the place chosen by a click, is the plain case. A copy changed that way stays hidden while the word it stands in
-  still starts with the value's first four characters or ends with its last four (see [Masking](#masking)); a
-  widget that cuts both ends off a copy, or cuts a value that has white space in it, shows the rest. Do not grant a secret to a site that shows it in such an editor.
+  the place chosen by a click, is the plain case. A copy changed that way is no longer the whole value and is shown (see [Masking](#masking)). Do not grant a secret to a site that shows it in such an editor.
 - A file a page saved stays in the session's download folder. Uploads of it are refused, but any program that can
   read that folder can read it: a person, or an agent that also has a shell or file tools of its own.
 - With `secrets.eval_guard = "document"`, everything listed under the opt-out above.

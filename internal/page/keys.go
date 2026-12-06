@@ -195,7 +195,7 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			}
 			for _, s := range segs {
 				if s.Secret {
-					p.rememberSecret(s.Text, s.Name)
+					p.rememberSecret(s.Text, s.Name, s.Kind)
 					p.mu.Lock()
 					p.secrets[h.key] = true
 					p.mu.Unlock()

@@ -37,7 +37,7 @@ type secretPin struct {
 	// may not have more slots than that.
 	total int
 	// typed are the secret's characters sent so far, and elemStart where
-	// those cur received begin: the fragments a page could echo (see sent).
+	// those cur received begin (see sent).
 	typed     []rune
 	elemStart int
 	// boxMode says the secret is a one-time code typed into a row of
@@ -165,25 +165,17 @@ func (sp *secretPin) sentAll(p *Page, text string) {
 		return
 	}
 	sp.typed = append(sp.typed, []rune(text)...)
-	p.rememberFragment(string(sp.typed))
 }
 
-// sent records that one more character of the secret went to the element
-// receiving it now. The page could show what an element holds, or what the
-// fields hold together, anywhere (a site's own script may echo a code box,
-// or a secret may stop part-way): the running prefix and the element's own
-// part, once three characters or longer, are scrubbed from everything
-// returned (in memory only, for the page's life), after the output masker
-// had the text whole. The element itself is masked by node.
-func (sp *secretPin) sent(p *Page, r rune) {
+// sent records that one more character of the secret went to the element receiving it now.
+// Nothing is hidden by what was typed so far: a rule that hid the starts of a value wherever
+// they showed would tell an agent, for any text it had a page show, whether a secret starts
+// with it. A page that shows part of what it was given shows it (docs/secrets.md).
+func (sp *secretPin) sent(_ *Page, r rune) {
 	if sp == nil {
 		return
 	}
 	sp.typed = append(sp.typed, r)
-	p.rememberFragment(string(sp.typed))
-	if sp.elemStart > 0 {
-		p.rememberFragment(string(sp.typed[sp.elemStart:]))
-	}
 }
 
 // setTotal tells the pin how many characters the whole value has.

@@ -3494,7 +3494,15 @@
     {
       "code": "SECRET_FRAME_DENIED",
       "http_status": 200,
-      "meaning": "The target frame is allowed but an ancestor frame is not.",
+      "meaning": "The target frame is allowed but an ancestor frame is not, or the tab is linked to a window of a site that is not (one opened the other and can send it anywhere).",
+      "packages": [
+        "vault"
+      ]
+    },
+    {
+      "code": "SECRET_INPUT_REFUSED",
+      "http_status": 200,
+      "meaning": "A tool call was refused before it ran because its arguments hold a stored secret's value. The message says nothing about the value, the secret or where it was.",
       "packages": [
         "vault"
       ]
@@ -3516,6 +3524,14 @@
       ]
     },
     {
+      "code": "SECRET_LOCKED",
+      "http_status": 200,
+      "meaning": "The secret is locked after repeated strikes and is not typed until an operator unlocks it.",
+      "packages": [
+        "vault"
+      ]
+    },
+    {
       "code": "SECRET_NAME_INVALID",
       "http_status": 200,
       "meaning": "A secret name that cannot be normalized to UPPER_SNAKE.",
@@ -3529,6 +3545,14 @@
       "meaning": "An API key named a secret it may not use.",
       "packages": [
         "httpapi"
+      ]
+    },
+    {
+      "code": "SECRET_OUTPUT_WITHHELD",
+      "http_status": 200,
+      "meaning": "A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was.",
+      "packages": [
+        "vault"
       ]
     },
     {
@@ -4931,6 +4955,15 @@
       "doc": "How long script (eval) stays refused once a secret was typed. site (the default): once a secret has been typed, eval, selectors that test what elements hold, mock and modify routes, and copy, cut and drag of selected text are refused for the rest of the session on every tab and site that has touched it: the sites it was typed on or sent to (in an address, a header or a body), every site shown in a tab that held it, and every tab that held it (it was typed there, or the tab showed such a site) wherever that tab goes afterwards, with every tab linked to it by an opener. The session's own downloads stop being upload sources. A site counts by its registrable domain (example.com covers app.example.com). With a kept profile the sites are stored beside it and apply to its later sessions, until an operator clears them with `reya-browser profile secret-sites`. document: the older, weaker rule. Eval is refused only while a tab can reach the page, or the history entry, a secret was typed into, and is allowed again once the tab shows another one; the session's downloads stay upload sources. It gives up protection against everything the site and the window kept: a form sent with GET puts the value in the next page's address, pages commonly keep what was typed in session or local storage, IndexedDB, cookies or window.name (which follows the tab to other sites), or echo it back from the server, and a page can write it into a download. Script on the next page, on another site the tab goes to, or in a later session of a kept profile, can then read the value and return it in a form masking does not recognise. Neither setting changes the rules for text fields in a tab a typed secret may have reached (a tab that holds one, a covered tab, a tab showing a site one reached): there, under both, a field holding text the tool did not put there is hidden and takes only a fill that replaces its whole value, and keys, typing, appending, undo and drops that would change part of it are refused."
     },
     {
+      "key": "secrets.guess_limit",
+      "type": "integer",
+      "default": "3",
+      "env": [
+        "REYA_BROWSER_SECRETS_GUESS_LIMIT"
+      ],
+      "doc": "How many strikes lock a secret. A strike is recorded when a secret's whole value is found outside the secret's own sites (the sites it is allowed on; for a secret allowed on every site, the sites it was typed on), or in the arguments of a tool call: the result is withheld or the call refused, and the count is kept across sessions and restarts. At the limit the secret can no longer be typed (SECRET_LOCKED) until an operator clears it with `reya-browser secret unlock NAME`. 0 turns locking off (strikes are still recorded): unsafe for short secrets, whose values can be found by guessing. User names and one-time codes never count."
+    },
+    {
       "key": "mcp.tools",
       "type": "string",
       "default": "\"all\"",
@@ -5653,6 +5686,24 @@
       "flags": [
         "json",
         "limit"
+      ]
+    },
+    {
+      "command": "secret strikes",
+      "flags": [],
+      "exit_codes": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "command": "secret unlock",
+      "flags": [],
+      "exit_codes": [
+        0,
+        1,
+        2
       ]
     },
     {

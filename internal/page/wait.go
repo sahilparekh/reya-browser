@@ -268,8 +268,8 @@ func (p *Page) elementState(ctx context.Context, sp spec, state string) (bool, e
 
 // textPresent looks for visible text in the page and its frames. The text is compared as the
 // agent is shown it: the page looks first (cheaply, in its own text), and only when it finds the
-// text is the page captured as a snapshot captures it, masked the same way (whole values, the
-// starts and ends of typed ones, and values split over short text nodes, see hideSplitText), and
+// text is the page captured as a snapshot captures it, masked the same way (whole values, and
+// values split over consecutive text nodes, see hideSplitText), and
 // the text looked for there. Masking only hides text, so what the page does not find cannot be
 // there masked. A page that shows a stored secret, whole or split one character per box, then
 // answers no more about it than its snapshot does.

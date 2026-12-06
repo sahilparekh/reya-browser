@@ -34,8 +34,12 @@ func pieces(s, secret string, min int) []string {
 	return out
 }
 
-// A page that shows the last characters of what was typed (as card and account forms do): the
-// ends of a typed secret are hidden like its starts, so the snapshot does not show the tail.
+// A page that shows the last characters of what was typed (as card and account forms do) shows
+// them in the snapshot as it wrote them: only whole values are masked. Hiding the starts and
+// ends of a typed secret, as was once done, told an agent whose text a page repeats how the
+// value begins and ends (it could list every guess at four characters and read the labels), so
+// nothing reacts to part of a value any more. That a site can show part of a value is a limit
+// the documentation states; the whole value is never shown.
 func TestReviewSecretSuffixEchoShown(t *testing.T) {
 	e := newEnv(t)
 	serveHTML(e, "/act/r6-tail.html", `<form><input id="pw" type="password" aria-label="Password"></form><p id="hint">ends in: -</p>
@@ -45,8 +49,12 @@ func TestReviewSecretSuffixEchoShown(t *testing.T) {
 		secretTransform(review6Secret)(o)
 	})
 	mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: "#pw"}, Text: "<secret>pw</secret>", Common: Common{Observe: "none"}}))
-	if snap := snapshotAll(t, p); strings.Contains(snap, review6Secret[len(review6Secret)-6:]) {
-		t.Errorf("the snapshot shows the last 6 characters of the secret: %s", snap)
+	snap := snapshotAll(t, p)
+	if !strings.Contains(snap, "ends in: "+review6Secret[len(review6Secret)-6:]) || strings.Contains(snap, "[secret") {
+		t.Errorf("the snapshot reacted to the last 6 characters of the secret: %s", snap)
+	}
+	if strings.Contains(snap, review6Secret) {
+		t.Errorf("the snapshot shows the whole secret: %s", snap)
 	}
 }
 

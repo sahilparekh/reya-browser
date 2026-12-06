@@ -395,6 +395,7 @@ func (b *Browser) TaintEval(ctx context.Context, tab string) {
 	if tab == "" {
 		tab = b.Tabs.ActiveTab()
 	}
+	b.rt.ranScript.Store(tab, true)
 	m := b.evalMarks(ctx, tab)
 	b.applyEval(&m)
 	b.markKeys(ctx, b.linkedTabs(tab)...)
@@ -451,6 +452,8 @@ func (b *Browser) EvalBegin(ctx context.Context, tab string) error {
 		if err := b.EvaluateGuard(ctx, tab); err != nil {
 			return err
 		}
+		// From here on what the tab's empty page sends may be the script's (observe.go).
+		b.rt.ranScript.Store(tab, true)
 		m := b.evalMarks(ctx, tab)
 		b.rt.armMu.Lock()
 		if b.rt.armGen != gen {

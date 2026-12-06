@@ -97,8 +97,25 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		styles = []string{userModify}
 	}
 	so.Sensitive = shot.Sensitive{Fields: fields, Children: p.childFrames, Worlds: p.o.Worlds, Styles: styles,
-		Match: func(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int {
-			out := renderedMatches(d, strs, p.Mask)
+		Match: func(s *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string, root bool) []int {
+			// A document's text is masked with the document's own address, read with it, and
+			// with those of the documents that hold its frame; one inside a frame of another
+			// site that has no address of its own is nobody's.
+			mask := p.Mask
+			if d != nil {
+				at := ""
+				if i := int(d.DocumentURL); i >= 0 && i < len(strs) {
+					at = strs[i]
+				}
+				switch {
+				case ownAddress(at):
+					from := append([]string{at}, p.framesAbove(s, root)...)
+					mask = func(text string) string { return p.MaskFrom(from, text) }
+				case s != nil && s != p.s:
+					mask = func(text string) string { return p.maskUnknown(text) }
+				}
+			}
+			out := renderedMatches(d, strs, mask)
 			if locked {
 				out = append(out, filledFields(d, strs)...)
 				out = append(out, editableHosts(d, strs)...)
@@ -126,19 +143,62 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 	return img, p.finish(r, start)
 }
 
-// Mask is everything the page hides in output: values put through fill, the output masker
-// (whole values in every spelling) and the pieces of typed values.
+// framesAbove returns, marked as above (aboveFrom), the addresses of the documents that hold
+// the frame of a document of session s: the session's own document, for one that is not it
+// (root false), and the documents of the targets the session's frame is in, up to the page.
+// One that cannot be told, and a page with no address of its own, is given as an address that
+// names no site.
+func (p *Page) framesAbove(s *cdp.Session, root bool) []string {
+	var out []string
+	add := func(u string) {
+		v := aboveFrom + unknownFrom
+		if ownAddress(u) {
+			v = aboveFrom + u
+		}
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	if s == nil {
+		s = p.s
+	}
+	if p.o.Manager == nil {
+		if !root || s != p.s {
+			add("")
+		}
+		return out
+	}
+	t := p.o.Manager.BySession(s.ID())
+	first := true
+	for range 16 {
+		if t == nil {
+			add("")
+			return out
+		}
+		info := t.Info()
+		// A document with no address of its own in between is written by the ones above it.
+		if !(first && root) && (ownAddress(info.URL) || info.Type == "page") {
+			add(info.URL)
+		}
+		first = false
+		if info.Type == "page" || info.ParentSession == "" {
+			return out
+		}
+		t = p.o.Manager.BySession(info.ParentSession)
+	}
+	add("")
+	return out
+}
+
+// Mask is everything the page hides in output: the output masker (whole values in every
+// spelling), then the values put through fill where they may be shown as labels (showLocked).
 func (p *Page) Mask(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return s
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := p.scrubLocked(s)
-	if p.o.Mask != nil {
-		out = p.o.Mask(out)
-	}
-	return p.fragLocked(out)
+	return p.showLocked(nil, s)
 }
 
 // filledFields returns the indexes of the inputs and text areas of a snapshot document that hold

@@ -162,6 +162,10 @@ func (p *Page) tryActionable(ctx context.Context, sp spec, o actOpts, centered *
 			return nil, err, false
 		}
 		if st.Disabled {
+			// The labels come whole from the page: each is masked first and cut afterwards.
+			for i, l := range st.Required {
+				st.Required[i] = p.clip(l, 40)
+			}
 			return nil, action.NotEnabled(h.desc(), st.Required), true
 		}
 	}

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,6 +159,13 @@ func (a *Agent) downloads(ctx context.Context, c *tools.Call) (*tools.Result, er
 		res, err := b.Tabs.HandleDownloads(ctx, tabs.DownloadsRequest{Action: p.Action, ID: p.ID, TimeoutMS: p.TimeoutMS})
 		if err != nil {
 			return nil, err
+		}
+		// A download's name and address are its tab's to choose: each is shown as that tab's
+		// text may be, whatever tab this call is for.
+		res.Downloads = slices.Clone(res.Downloads)
+		for i := range res.Downloads {
+			d := &res.Downloads[i]
+			d.Name, d.Path, d.URL, d.Error = b.Shown(d.Tab, d.Name), b.Shown(d.Tab, d.Path), b.Shown(d.Tab, d.URL), b.Shown(d.Tab, d.Error)
 		}
 		r := &tools.Result{OK: true, Data: res, Text: renderDownloads(res)}
 		for _, d := range res.Downloads {

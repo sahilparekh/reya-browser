@@ -125,6 +125,7 @@ func (b *Browser) coverSync(add map[string]string) []string {
 		if _, ok := c.tabs[t]; !ok && t != "" {
 			c.tabs[t] = why
 			newly = append(newly, t)
+			b.rt.noteHeld(t)
 		}
 	}
 	for t, why := range add {
@@ -324,22 +325,46 @@ func (b *Browser) secretRules(ctx context.Context, tab string) (bool, error) {
 	if rt.typed.empty() {
 		return false, nil
 	}
-	sites, ok := b.tabSitesWithin(ctx, tab, guardReadTimeout)
+	// The tabs linked to this one by an opener count with it, as they do for script
+	// (coverAtGuard): one of them showing a site a secret reached covers them all.
+	hitTabs, ok := b.groupHits(ctx, tab)
 	if !ok {
 		if err := ctx.Err(); err != nil {
 			return true, err
 		}
 		return true, errors.New("the tab's frames could not be read")
 	}
-	if h := rt.typed.hit(sites); h != "" {
-		why := "it showed " + h + ", which held a secret"
-		if h == "*" {
-			why = "a secret was typed on a site that could not be told"
-		}
-		b.coverTabs(map[string]string{tab: why})
+	if len(hitTabs) > 0 {
+		b.coverTabs(hitTabs)
 		return true, nil
 	}
 	return false, nil
+}
+
+// groupHits reads, from the browser, the frames of tab and of every tab linked to it by an
+// opener, and returns the tabs among them that show a site a secret reached, each with why. ok
+// is false when a tab's frames could not be read.
+func (b *Browser) groupHits(ctx context.Context, tab string) (map[string]string, bool) {
+	rt := b.rt
+	hitTabs := map[string]string{}
+	group := b.coverGroup(tab)
+	if len(group) == 0 {
+		group = []string{tab}
+	}
+	for _, t := range group {
+		s, ok := b.tabSitesWithin(ctx, t, guardReadTimeout)
+		if !ok {
+			return nil, false
+		}
+		if h := rt.typed.hit(s); h != "" {
+			why := "it showed " + h + ", which held a secret"
+			if h == "*" {
+				why = "a secret was typed on a site that could not be told"
+			}
+			hitTabs[t] = why
+		}
+	}
+	return hitTabs, true
 }
 
 // Text directives. An address can end in a text directive ("#:~:text=…"): the browser then looks
@@ -361,6 +386,10 @@ func (b *Browser) secretRules(ctx context.Context, tab string) (bool, error) {
 
 // lookGuard is the page engine's Options.LookGuard for tab.
 func (b *Browser) lookGuard(ctx context.Context, tab string) error {
+	// A struck tab answers no more calls (strike.go).
+	if b.tabStruck(ctx, tab) {
+		return withheldErr()
+	}
 	at, _ := b.Tabs.TextDirective(tab)
 	if at.IsZero() || at.Before(b.rt.heldSince()) {
 		return nil

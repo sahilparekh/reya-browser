@@ -171,6 +171,19 @@ type Options struct {
 	// Mask, if set, is applied to page text in notices (dialog messages,
 	// prompt input).
 	Mask func(string) string
+	// MaskTab, if set, is used in place of Mask for text that comes from one tab (an address, a
+	// title, a dialog's message): the tab is given so that the caller can treat a value found
+	// outside its secret's own sites differently. It is called with the tracker's lock held and
+	// must not block or call the tracker.
+	MaskTab func(tab, s string) string
+	// MaskAt, if set, is MaskTab for text whose document is known: at is its address (the
+	// frame that opened a dialog, the address a tab is at when that address is the text), and
+	// above are the origins of the frames that hold that document's frame, innermost first
+	// ("null" for one that has none). What a document shows is its own to write, or the words
+	// of a document that sent its frame there, so the caller may treat a value found in it by
+	// whose document it is. Like MaskTab it is called with the tracker's lock held. Nil means
+	// MaskTab.
+	MaskAt func(tab, at string, above []string, s string) string
 	// OnFrame, if set, is told of every document a frame commits: a tab's
 	// own page, a frame inside it, a cross-site frame under it, and a page
 	// prerendered for it. tab is the tab the frame belongs to ("" when that
@@ -206,6 +219,19 @@ func (o *Options) defaults() {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.MaskTab == nil {
+		m := o.Mask
+		o.MaskTab = func(_, s string) string {
+			if m == nil {
+				return s
+			}
+			return m(s)
+		}
+	}
+	if o.MaskAt == nil {
+		mt := o.MaskTab
+		o.MaskAt = func(tab, _ string, _ []string, s string) string { return mt(tab, s) }
 	}
 	if o.Mask == nil {
 		o.Mask = func(s string) string { return s }

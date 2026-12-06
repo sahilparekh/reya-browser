@@ -263,10 +263,10 @@ func (a *Agent) Login(ctx context.Context, caller session.Caller, o LoginOptions
 		if cond.Kind != hitl.LeftPage {
 			// A condition the caller wrote asks about addresses and titles, and its answer is
 			// seen (met at once, or a pause). It is asked of what the caller is shown of them,
-			// stored and typed values hidden, so a pattern cannot test what a hidden value holds.
-			for i := range tabs {
-				tabs[i].URL, tabs[i].Title = a.svc.Mask(tabs[i].URL), a.svc.Mask(tabs[i].Title)
-			}
+			// stored and typed values hidden, so a pattern cannot test what a hidden value holds;
+			// and each tab's text is shown as that tab's may be, so a pattern that looks for a
+			// label finds none outside a secret's own sites.
+			tabs = b.ShownTabStates()
 		}
 		return cond.Match(tabs, cookies), nil
 	}

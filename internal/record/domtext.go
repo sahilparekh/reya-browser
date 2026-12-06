@@ -22,7 +22,7 @@ import (
 // moved or removed node re-checks the joins around it in each of its ancestors, and when the
 // state of an element changes, the text nodes under it are set again with text mutations added
 // to the batch. Only the joins are compared, in a window of domWin bytes on each side, so a value
-// longer than that is caught by its start or end only.
+// longer than that, split over text nodes, is not caught.
 //
 // The mirror also takes out what would make a replay fetch from outside: resource hints (link
 // rel=preconnect, dns-prefetch, prefetch, preload, modulepreload, prerender) and meta

@@ -135,7 +135,8 @@ contract (see [versioning.md](versioning.md)).
 Reya Browser separates the person who runs it, the operator, from the agents that drive it.
 
 - **Agents** use the tools: over MCP, over the HTTP API with the agent token (`api-token` in the
-  data directory), or with an API key from another machine. They never see secret values, and
+  data directory), or with an API key from another machine. No tool gives them a secret's value
+  (the limits are in [secrets.md](secrets.md#what-never-reaches-the-model)), and
   they cannot add secrets, sign in to the dashboard, read recordings, change webhooks or stop the
   service.
 - **The operator** uses the CLI and the dashboard on the service's machine, with the operator

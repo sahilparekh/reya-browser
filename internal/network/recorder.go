@@ -81,6 +81,7 @@ type ruleTag struct {
 type targetState struct {
 	t        Target
 	tab      string
+	where    func() []string // the places what the target does comes from (see AttachFrom)
 	typ      string
 	sem      chan struct{}
 	remove   []func()
@@ -190,8 +191,10 @@ func (r *Recorder) RequestRef(cdpRequestID string) string {
 // newEntryLocked creates an entry and makes room for it.
 func (r *Recorder) newEntryLocked() *Entry {
 	r.nextID++
+	private := r.cfg.Private != nil && r.cfg.Private()
+	typing := !private && r.cfg.Typing != nil && r.cfg.Typing()
 	e := &Entry{ID: "r" + strconv.FormatUint(r.nextID, 10), State: StatePending,
-		Private: r.cfg.Private != nil && r.cfg.Private()}
+		Private: private || typing, typing: typing}
 	r.entries = append(r.entries, e)
 	r.byID[e.ID] = e
 	r.seq++

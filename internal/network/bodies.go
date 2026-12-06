@@ -77,7 +77,7 @@ func (r *Recorder) requestBodyLocked(ts *targetState, e *Entry, req *cdpRequest)
 			buf, note = in, joinNotes("decompressed ("+how+")", note)
 		}
 		buf, binary := textBody(buf, e.reqCT, true, false)
-		ref, n := r.storeBody(buf, e.reqCT, e.URL, binary)
+		ref, n := r.storeBody(ts, e.author, buf, e.reqCT, e.URL, binary)
 		ref.Note = note
 		e.ReqBody = &ref
 		e.Redactions += n
@@ -126,13 +126,15 @@ func (r *Recorder) fetchPostData(ts *targetState, id, cdpID, note string) {
 		}
 		r.mu.Lock()
 		ct, u, ce := "", "", ""
+		var author []string
 		if e := r.byID[id]; e != nil {
 			ct, u, ce = e.reqCT, e.URL, headerValue(e.ReqHeaders, "content-encoding")
+			author = e.author
 		}
 		r.mu.Unlock()
 		// The request was announced without this body, so OnRequest has not seen it yet.
 		if f := r.cfg.OnRequest; f != nil && u != "" && len(data) > 0 {
-			f(RequestSeen{URL: destOf(u), Headers: []Header{{Name: "Content-Encoding", Value: ce}}, Body: data})
+			f(RequestSeen{Tab: ts.tab, From: author, URL: destOf(u), Headers: []Header{{Name: "Content-Encoding", Value: ce}}, Body: data})
 		}
 		if raw {
 			if in, how, did := Inflate(data, ce, r.lim.BodyMax); did {
@@ -140,7 +142,7 @@ func (r *Recorder) fetchPostData(ts *targetState, id, cdpID, note string) {
 			}
 		}
 		data, binary := textBody(data, ct, raw, false)
-		ref, n = r.storeBody(data, ct, u, binary)
+		ref, n = r.storeBody(ts, author, data, ct, u, binary)
 	}
 	if note != "" {
 		ref.Note = strings.TrimPrefix(ref.Note+"; "+note, "; ")
@@ -173,13 +175,36 @@ func (r *Recorder) callBody(ts *targetState, method, cdpID string, res any) erro
 	return ts.t.Call(ctx, method, map[string]string{"requestId": cdpID}, res)
 }
 
+// guarded asks Config.Guard about a body fetched for a target, with the places it comes from
+// (a request's: where the request came from; a response's: where the request went).
+func (r *Recorder) guarded(ts *targetState, from []string, data []byte) bool {
+	g := r.cfg.Guard
+	if g == nil || ts == nil || len(data) == 0 {
+		return false
+	}
+	if len(from) == 0 {
+		from = []string{""}
+	}
+	return g(ts.tab, func() []string { return from }, data)
+}
+
+// hiddenLocked reports whether an entry is kept from agents: captured under a private pause, or
+// of a tab whose entries are hidden (Config.Hide).
+func (r *Recorder) hiddenLocked(e *Entry) bool {
+	return e.Private || (r.cfg.Hide != nil && r.cfg.Hide(e.Tab))
+}
+
 // storeBody redacts and stores a body. It does not touch the recorder's
 // lock.
-func (r *Recorder) storeBody(data []byte, ct, u string, binary bool) (BodyRef, int) {
+func (r *Recorder) storeBody(ts *targetState, from []string, data []byte, ct, u string, binary bool) (BodyRef, int) {
 	if len(data) == 0 {
 		return BodyRef{State: BodyEmpty}, 0
 	}
 	ref := BodyRef{Mime: mediaType(ct), Binary: binary}
+	if r.guarded(ts, from, data) {
+		ref.State, ref.Note = BodyEvicted, "withheld"
+		return ref, 0
+	}
 	if int64(len(data)) > r.lim.BodyMax {
 		ref.State, ref.Size = BodyTooLarge, int64(len(data))
 		ref.Note = fmt.Sprintf("%d bytes is over the %d-byte stored-body cap", len(data), r.lim.BodyMax)
@@ -240,9 +265,9 @@ func (r *Recorder) decideBodyLocked(ts *targetState, e *Entry) {
 	}
 	r.queued++
 	e.RespBody = &BodyRef{State: BodyPendingS, Size: size, Mime: e.Mime, Note: "fetching"}
-	id, cdpID, mimeType, u := e.ID, e.CDPRequestID, bodyContentType(e), e.URL
+	id, cdpID, mimeType, u, from := e.ID, e.CDPRequestID, bodyContentType(e), e.URL, answerPlaces(e.dest, e.author, e.blind)
 	r.spawnLocked(func() {
-		ref, n := r.fetchResponse(ts, cdpID, mimeType, u)
+		ref, n := r.fetchResponse(ts, from, cdpID, mimeType, u)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.queued--
@@ -258,13 +283,13 @@ func (r *Recorder) decideBodyLocked(ts *targetState, e *Entry) {
 }
 
 // fetchResponse gets a response body from the target and stores it.
-func (r *Recorder) fetchResponse(ts *targetState, cdpID, mimeType, u string) (BodyRef, int) {
+func (r *Recorder) fetchResponse(ts *targetState, from []string, cdpID, mimeType, u string) (BodyRef, int) {
 	data, b64, err := r.getResponseBody(ts, cdpID)
 	if err != nil {
 		return r.fetchErrorRef(err, mimeType), 0
 	}
 	data, binary := textBody(data, mimeType, b64, b64 && !(isTextMime(mimeType) && utf8.Valid(data)))
-	return r.storeBody(data, mimeType, u, binary)
+	return r.storeBody(ts, from, data, mimeType, u, binary)
 }
 
 func (r *Recorder) fetchErrorRef(err error, mimeType string) BodyRef {
@@ -313,7 +338,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 	}
 	r.mu.Lock()
 	e := r.byID[id]
-	if e == nil || e.Private {
+	if e == nil || r.hiddenLocked(e) {
 		oldest := r.oldestIDLocked()
 		r.mu.Unlock()
 		return BodyData{}, notFound(id, oldest)
@@ -324,6 +349,7 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 	}
 	ts := r.targets[e.bodyTarget]
 	cdpID, mimeType, u := e.CDPRequestID, bodyContentType(e), e.URL
+	from := answerPlaces(e.dest, e.author, e.blind)
 	r.mu.Unlock()
 
 	if ref == nil {
@@ -358,11 +384,14 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 		}
 		data, binary := textBody(data, mimeType, b64, b64 && !(isTextMime(mimeType) && utf8.Valid(data)))
 		if large && int64(len(data)) > r.lim.BodyMax {
+			if r.guarded(ts, from, data) {
+				return BodyData{}, unavailable(id, part, "is withheld", "")
+			}
 			red, _ := r.red.Body(mimeType, u, data)
 			return BodyData{Ref: BodyRef{State: BodyLazy, Size: int64(len(red)), SHA256: shaHex(red), Mime: mediaType(mimeType), Binary: binary},
 				Data: r.maskOut(red)}, nil
 		}
-		nref, n := r.storeBody(data, mimeType, u, binary)
+		nref, n := r.storeBody(ts, from, data, mimeType, u, binary)
 		r.setRef(id, part, nref, n)
 		if nref.State != BodyStored {
 			return BodyData{}, bodyStateErr(id, part, &nref)

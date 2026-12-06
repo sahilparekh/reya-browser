@@ -112,7 +112,7 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 		return
 	}
 	if f := r.cfg.OnRequest; f != nil {
-		defer f(RequestSeen{URL: p.URL}) // runs after the unlock below
+		defer f(RequestSeen{Tab: ts.tab, From: ts.here(), URL: p.URL}) // runs after the unlock below
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -160,8 +160,10 @@ func (r *Recorder) onWSHandshakeRequest(ts *targetState, ev cdp.Event) {
 	}
 	rawHs := parseHeaders(p.Request.Headers)
 	var seen *RequestSeen
+	var here []string
 	if f := r.cfg.OnRequest; f != nil {
-		defer func() { // runs after the unlock below
+		here = ts.here() // asked before the lock is taken
+		defer func() {   // runs after the unlock below
 			if seen != nil {
 				f(*seen)
 			}
@@ -174,7 +176,7 @@ func (r *Recorder) onWSHandshakeRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	if r.cfg.OnRequest != nil {
-		seen = &RequestSeen{URL: r.flights[p.RequestID].dest, Headers: rawHs}
+		seen = &RequestSeen{Tab: ts.tab, From: here, URL: r.flights[p.RequestID].dest, Headers: rawHs}
 	}
 	e.T0 = p.Timestamp
 	e.Start = wallTime(p.WallTime, e.Start)
@@ -261,8 +263,10 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 	}
 	msg.Data = data
 	var seen *RequestSeen
+	var here []string
 	if f := r.cfg.OnRequest; f != nil && dir == "send" {
-		defer func() { // runs after the unlock below
+		here = ts.here() // asked before the lock is taken
+		defer func() {   // runs after the unlock below
 			if seen != nil {
 				f(*seen)
 			}
@@ -275,7 +279,7 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 		return
 	}
 	if r.cfg.OnRequest != nil && dir == "send" {
-		seen = &RequestSeen{URL: r.flights[p.RequestID].dest, Body: sent}
+		seen = &RequestSeen{Tab: ts.tab, From: here, URL: r.flights[p.RequestID].dest, Body: sent}
 	}
 	if dir == "send" {
 		e.WS.Sent++

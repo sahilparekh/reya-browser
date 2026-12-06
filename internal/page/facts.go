@@ -56,20 +56,18 @@ func (p *Page) Facts(ctx context.Context) (Facts, error) {
 	if err := p.lookGuard(ctx); err != nil {
 		return Facts{}, err
 	}
+	// The text is masked with the address of the document it was read from, read with it.
+	var from []string
 	if len(snap.Documents) > 0 {
-		factsOf(&f, snap.Documents[0], snap.Strings)
+		d := snap.Documents[0]
+		factsOf(&f, d, snap.Strings)
+		if i := int(d.DocumentURL); i >= 0 && i < len(snap.Strings) && ownAddress(snap.Strings[i]) {
+			from = []string{snap.Strings[i]}
+		}
 	}
 	p.mu.Lock()
-	f.Text = p.scrubLocked(f.Text)
-	if p.o.Mask != nil {
-		f.Text = p.o.Mask(f.Text)
-	}
-	f.Text = p.fragLocked(f.Text)
-	f.Title = p.scrubLocked(f.Title)
-	if p.o.Mask != nil {
-		f.Title = p.o.Mask(f.Title)
-	}
-	f.Title = p.fragLocked(f.Title)
+	f.Text = p.showLocked(from, f.Text)
+	f.Title = p.showLocked(from, f.Title)
 	p.mu.Unlock()
 	return f, nil
 }

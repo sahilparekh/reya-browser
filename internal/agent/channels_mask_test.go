@@ -30,7 +30,10 @@ func chanPieces(s string) (pieces []string, whole bool) {
 // The channels that carry what a page chose to show, after a secret was typed into it: the text
 // of a dialog, a download's file name, a tab's title and address in the tab list, the results of
 // the steps of a batch. The page puts the whole value, a start (all but the last character) and
-// an end (all but the first) in each; none of them reaches the agent.
+// an end (all but the first) in each. The whole value never reaches the agent. A start or an
+// end the page itself shows is shown as the page wrote it: nothing reacts to part of a value
+// (a label on a part would answer guesses at how a value begins or ends), which is a limit the
+// documentation states.
 func TestTypedSecretHiddenOnPageChannels(t *testing.T) {
 	r := startRig(t)
 	r.svcSite.HandleFunc("app.test", "GET /chan/page", func(w http.ResponseWriter, _ *http.Request) {
@@ -68,28 +71,35 @@ document.getElementById('go').onclick=function(){
 	r.call("dialog", `{"action":"dismiss"}`)
 	r.call("snapshot", `{}`)
 	out := r.out.String()
-	if !strings.Contains(out, "[secret:CHAN_PASS") {
+	if !strings.Contains(out, "[secret:CHAN_PASS]") {
 		t.Fatalf("the page's text did not reach the output at all:\n%s", out)
 	}
+	start, end := chanPass[:len(chanPass)-1], chanPass[1:]
 	for what, want := range map[string]string{
-		"the dialog's text":     "alert on t2",
+		"the dialog's text":     "alert on t2 was accepted automatically: 'A " + start + " / " + end + " / [secret:CHAN_PASS]'",
 		"the download's name":   "dl1 completed",
-		"the tab's title":       "T [secret:CHAN_PASS…] | [secret:…CHAN_PASS]",
+		"the tab's title":       "T " + start + " | " + end,
+		"the tab's address":     "&v=[secret:CHAN_PASS]",
 		"the batch's step data": `"steps":[`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%s did not reach the output (%q):\n%s", what, want, out)
 		}
 	}
-	if got, whole := chanPieces(out); len(got) > 0 || whole {
+	if _, whole := chanPieces(out); whole {
 		r.out.Reset()
-		t.Errorf("the output shows %q (whole value: %v):\n%s", got, whole, out)
+		t.Errorf("the output shows the whole value:\n%s", out)
 	}
+	if strings.Contains(out, "[secret:…") || strings.Contains(out, "CHAN_PASS…") || strings.Contains(out, "withheld") {
+		t.Errorf("something reacted to a part of the value:\n%s", out)
+	}
+	noStrikes(t, r, "a page that shows the value it was given")
 }
 
 // Every field of a result is masked before it leaves: an error's message and hint, notices, the
-// paths of artifacts and the data (the shape of a batch's step results), for the whole value and
-// for a start or an end of a secret typed in a live session.
+// paths of artifacts and the data (the shape of a batch's step results), for the whole value of
+// a secret typed in a live session. A start or an end of it is left as it is, in every field:
+// nothing reacts to part of a value.
 func TestTypedSecretHiddenInResultFields(t *testing.T) {
 	r := startRig(t)
 	r.svcSite.HandleFunc("app.test", "GET /chan/form", func(w http.ResponseWriter, _ *http.Request) {
@@ -125,12 +135,24 @@ func TestTypedSecretHiddenInResultFields(t *testing.T) {
 		}
 		r.a.maskResult(res)
 		text := r.a.Render(res, tools.ModeText) + "\n" + r.a.Render(res, tools.ModeJSON)
-		if got, whole := chanPieces(text); len(got) > 0 || whole {
-			t.Errorf("%s: the result shows %q (whole value: %v):\n%s", name, got, whole, text)
+		fields := []string{res.Error.Message, res.Error.Hint, res.Notices[0].Text, res.Artifacts[0].Path}
+		if name == "whole" {
+			if got, whole := chanPieces(text); len(got) > 0 || whole {
+				t.Errorf("%s: the result shows %q (whole value: %v):\n%s", name, got, whole, text)
+			}
+			for _, f := range fields {
+				if got, whole := chanPieces(f); len(got) > 0 || whole || !strings.Contains(f, "[secret:CHAN_PASS]") {
+					t.Errorf("%s: a field shows %q (whole value: %v): %q", name, got, whole, f)
+				}
+			}
+			continue
 		}
-		for _, f := range []string{res.Error.Message, res.Error.Hint, res.Notices[0].Text, res.Artifacts[0].Path} {
-			if got, whole := chanPieces(f); len(got) > 0 || whole {
-				t.Errorf("%s: a field shows %q (whole value: %v): %q", name, got, whole, f)
+		if strings.Contains(text, "[secret") || strings.Count(text, piece) < 2*(len(fields)+3) {
+			t.Errorf("%s: something reacted to a part of the value:\n%s", name, text)
+		}
+		for _, f := range fields {
+			if !strings.Contains(f, piece) {
+				t.Errorf("%s: a field was changed for a part of the value: %q", name, f)
 			}
 		}
 	}

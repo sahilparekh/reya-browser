@@ -747,11 +747,13 @@ func (m *maskRun) leaksIn(c string) []string {
 	return bad
 }
 
-// seen reports whether case c left any trace in the outputs (a marker or a redaction), so a
-// clean case is not clean only because nothing was captured.
+// seen reports whether case c left any trace in the outputs (a marker, a redaction, or the note
+// that stands for a value the browser shortened in an object preview, which is not shown), so
+// a clean case is not clean only because nothing was captured.
 func (m *maskRun) seen(c string) bool {
 	for _, p := range m.pieces[c] {
-		if strings.Contains(p.text, "[secret:MIX") || strings.Contains(p.text, "[redacted") || strings.Contains(p.text, "••••••") {
+		if strings.Contains(p.text, "[secret:MIX") || strings.Contains(p.text, "[redacted") || strings.Contains(p.text, "••••••") ||
+			strings.Contains(p.text, "(long value, not shown)") {
 			return true
 		}
 	}
@@ -783,6 +785,7 @@ func runMask(t *testing.T) (*rig, *maskRun) {
 	if text, res := fillPW(r, "MIX"); res.IsError() {
 		t.Fatalf("fill: %s", text)
 	}
+	afterTyping()
 	r.must("click", `{"target":"#send"}`)
 	snap := waitSnapshot(r, "jobs done", 12*time.Second)
 	if !strings.Contains(snap, "jobs done") {

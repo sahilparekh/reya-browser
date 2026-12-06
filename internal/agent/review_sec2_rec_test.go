@@ -102,6 +102,7 @@ func TestReviewNetworkShowsUTF16Secret(t *testing.T) {
 	})
 	r.must("open", `{"url":"https://app.test/sec2/login"}`)
 	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
+	afterTyping()
 	r.must("click", `{"target":"#go"}`)
 	r.must("wait", `{"for":"text","value":"done"}`)
 	list := r.must("network", `{"action":"list","filter":{"scope":"session"}}`)

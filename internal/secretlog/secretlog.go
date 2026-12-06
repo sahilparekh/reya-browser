@@ -50,6 +50,12 @@ const (
 	ActionProvided = "provided"
 	// ActionRequestTimeout: a request waited its time without an answer (it stays open).
 	ActionRequestTimeout = "request_timeout"
+	// ActionStrike records a secret's value found outside the secret's own sites, or in what an
+	// agent sent; ActionLocked the strike that reached the limit; ActionUnlocked a person
+	// clearing the count.
+	ActionStrike   = "strike"
+	ActionLocked   = "locked"
+	ActionUnlocked = "unlocked"
 )
 
 // Entry is one line of the log.

@@ -62,6 +62,27 @@ type Session struct {
 	// coverAt is when a tab of the session was first covered (cover.go); zero for never.
 	coverMu sync.Mutex
 	coverAt time.Time
+	// struck is what of the session answers nothing more, strikeGen counts its strikes,
+	// verdictMu runs its verdicts one at a time and typingUntil is the end of its typing window
+	// (strike.go).
+	struck      struckState
+	strikeGen   atomic.Uint64
+	verdictMu   sync.Mutex
+	typingUntil atomic.Int64
+	// typedNames is, by secret, the sites the service typed it on (the own sites of a secret
+	// allowed everywhere). live is the place every target runs at the moment (by target id)
+	// and tabLive the same for the page of each tab; places is the page each tab was last
+	// read to show; ranScript is the tabs the agent ran script in (strike.go, observe.go);
+	// steer is, by tab, what the tabs linked to it by an opener have shown and who sent its
+	// sites a form nobody read (steer.go); judging counts, by tab, the verdicts asked for on
+	// the side that are not in yet (strike.go).
+	typedNames typedOn
+	steer      steerSet
+	judging    judging
+	live       sync.Map
+	tabLive    sync.Map
+	places     sync.Map
+	ranScript  sync.Map
 	// routeHold is set from the start of a cleaning until the session next types a secret or
 	// the agent runs script again: no new mock or modify route is accepted meanwhile (see
 	// scripted.go).
@@ -130,7 +151,8 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.Recorder = network.New(network.Config{
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
-		OnDocument: rt.pace.observe, OnRequest: rt.observeRequest, Private: rt.private,
+		OnDocument: rt.pace.observe, OnRequest: rt.observeRequest, Private: rt.private, Typing: rt.typingNow,
+		Guard: rt.logGuard, Holds: rt.logHolds, Hide: rt.hideLog,
 	})
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
 		BeforeChange: rt.beforeChange})
@@ -138,7 +160,8 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.typed.setChanged(rt.typedChanged)
 	rt.Console = console.New(console.Config{
 		Session: rt.id, Bus: svc.bus, Masker: cmask, Redactor: rt.redactor,
-		RequestRef: rt.Recorder.RequestRef, Logger: svc.log, Private: rt.private,
+		RequestRef: rt.Recorder.RequestRef, Logger: svc.log, Private: rt.captureHidden,
+		Guard: rt.logGuard, Hide: rt.hideLog,
 	})
 	return rt
 }
@@ -159,6 +182,10 @@ func (rt *Session) ID() string { return rt.id }
 func (rt *Session) private() bool {
 	return rt.svc.mgr.PrivatelyPaused(rt.id) // takes no lock: capture hooks call it
 }
+
+// captureHidden is private for the console capture: what it captures while a secret is being
+// typed is kept from agents too (the typing window, strike.go).
+func (rt *Session) captureHidden() bool { return rt.private() || rt.typingNow() }
 
 // Name returns the session name.
 func (rt *Session) Name() string { return rt.name }
@@ -217,6 +244,8 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 		Headless:    rt.headless,
 		ResolveText: rt.resolvePrompt,
 		Mask:        rt.svc.Mask,
+		MaskTab:     rt.shownFast,
+		MaskAt:      rt.shownFastAt,
 		Logger:      rt.svc.log,
 	}
 	var bp atomic.Pointer[Browser]
@@ -301,7 +330,8 @@ func (rt *Session) close() {
 	rt.Router.Close()
 	rt.Console.Close()
 	rt.Recorder.Close()
-	rt.svc.frags.Drop(rt.id)
+	rt.svc.codes.drop(rt.id)
+	rt.dropHeld()
 }
 
 // Notices returns the one-line network and console notices since the previous call: requests
@@ -444,7 +474,9 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		SecretRules:    func(ctx context.Context) (bool, error) { return b.secretRules(ctx, tab) },
 		LookGuard:      func(ctx context.Context) error { return b.lookGuard(ctx, tab) },
 		ClipboardGuard: b.rt.ClipboardGuard(tab),
-		Mask:           b.rt.svc.Mask,
+		Mask:           func(s string) string { return b.Shown(tab, s) },
+		MaskFrom:       func(from []string, s string) string { return b.ShownFrom(tab, from, s) },
+		OwnFrom:        func(from []string, name string) bool { return b.rt.ownFast(tab, readPlaces(from), []string{name}) },
 		Tab:            tab,
 		Activation:     activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
 		Logger:         b.rt.svc.log,

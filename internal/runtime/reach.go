@@ -218,6 +218,41 @@ func (b *Browser) tabFramesWithin(ctx context.Context, tab string, budget time.D
 	return sites, origins, ok
 }
 
+// pagePlace returns the place of the page a tab shows now: the origin of its main document
+// (for a document with no address of its own, the origin it runs with: an empty page takes
+// its opener's). ok is false when it cannot be told. A tab with a JavaScript dialog open is
+// not asked (its page answers nothing until the dialog closes): it counts with the address
+// its session last told.
+func (b *Browser) pagePlace(ctx context.Context, tab string, budget time.Duration) (string, bool) {
+	tg, err := b.Tabs.Target(tab)
+	if err != nil {
+		return "", false
+	}
+	if b.Tabs.Blocked(tab) != nil {
+		if u := b.rt.pageNow(tab); placeOrigin(u) != "" {
+			return u, true
+		}
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var res struct {
+		FrameTree frameNode `json:"frameTree"`
+	}
+	if err := tg.Session().Call(ctx, "Page.getFrameTree", nil, &res); err != nil {
+		return "", false
+	}
+	f := res.FrameTree.Frame
+	if webAddress(f.URL) && placeOrigin(f.URL) != "" {
+		return f.URL, true
+	}
+	o, err := b.docOrigin(ctx, tg.Session(), f.ID)
+	if err != nil || placeOrigin(o) == "" {
+		return "", false
+	}
+	return o, true
+}
+
 // hasOpener reports whether a tab was opened by another page.
 func (b *Browser) hasOpener(tab string, tg *targets.Target) bool {
 	if info, ok := b.inst.Targets.Get(tg.ID()); ok && info.OpenerID != "" {

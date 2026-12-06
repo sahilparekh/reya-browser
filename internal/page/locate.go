@@ -23,6 +23,9 @@ type ResolvedTarget struct {
 	// raw is what the page told about the element, unmasked: nil when it could not be read in
 	// time. Bundle turns it into the locator bundle, masking first.
 	raw *rawLocators
+	// shown is the page's own output masker (Options.Mask), which knows the tab the text came
+	// from: Bundle passes every value through it before the caller's mask.
+	shown func(string) string
 }
 
 type targetSinkKey struct{}
@@ -50,7 +53,7 @@ func (p *Page) reportTarget(ctx context.Context, h *handle) {
 	if sink == nil || h == nil {
 		return
 	}
-	t := ResolvedTarget{Desc: h.desc(), Role: h.role, Name: h.name}
+	t := ResolvedTarget{Desc: h.desc(), Role: h.role, Name: h.name, shown: p.o.Mask}
 	if h.ref > 0 {
 		t.Ref = snapshot.RefLabel(h.ref)
 	}
@@ -68,10 +71,11 @@ func (p *Page) reportTarget(ctx context.Context, h *handle) {
 	sink(t)
 }
 
-// rawLocators is what jsLocators returns: attribute values and text as the page has them (cut
-// at rawCap characters, the cut marked with "…"), never normalised, so the masker sees them as
-// they are; and the decisions the script made in the page (which ancestors a CSS path needs,
-// what matched exactly one element).
+// rawLocators is what jsLocators returns: attribute values and text as the page has them, whole
+// and never normalised, so the masker sees them as they are (a value or a text longer than the
+// script's cap is left out, not cut: a cut made in the page could leave the start of a secret
+// that masking, which knows whole values only, would not recognise); and the decisions the
+// script made in the page (which ancestors a CSS path needs, what matched exactly one element).
 type rawLocators struct {
 	Tag         string     `json:"tag"`
 	TestID      *attrValue `json:"testid"`
@@ -155,6 +159,12 @@ func (t ResolvedTarget) Bundle(mask func(string) string) json.RawMessage {
 	}
 	if mask == nil {
 		mask = func(s string) string { return s }
+	}
+	if shown := t.shown; shown != nil {
+		// The text is the tab's: it is shown as that tab's text may be (labelled, or withheld
+		// when a stored value is found outside its secret's own sites), then masked as asked.
+		inner := mask
+		mask = func(s string) string { return inner(shown(s)) }
 	}
 	// clean masks v, then normalises its white space and cuts it to n characters.
 	clean := func(v string, n int) string {
@@ -390,8 +400,8 @@ func cutRunes(s string, n int) string {
 // an editable element or an element with a text box's role that the element or its label
 // contains), the element's place in the tree and its box. It never returns what a field holds,
 // and reads it only to leave out an aria-label or a placeholder of the field that repeats it. It
-// never changes the page. Values are returned as the page has them, cut at CAP characters with
-// "…"; the Go side masks them before anything else.
+// never changes the page. Values are returned as the page has them, whole: one longer than CAP
+// characters is left out, never cut. The Go side masks them before anything else.
 // Its work is bounded: text is read node by node up to a limit (never a whole large subtree),
 // loops over siblings and same-tag elements are capped, and it stops early when its time budget
 // is spent.
@@ -399,7 +409,7 @@ const jsLocators = `function(){
 const t0=performance.now(),BUDGET=25,late=()=>performance.now()-t0>BUDGET;
 const el=this,doc=el.ownerDocument,win=doc.defaultView||window;
 const CAP=2000;
-const R=s=>{s=s==null?'':String(s);return s.length>CAP?s.slice(0,CAP)+'\u2026':s;};
+const R=s=>{s=s==null?'':String(s);return s.length>CAP?'':s;};
 const GEN=/\d{3,}|[a-f0-9]{8,}|^:r|^\d/i;
 const TEST=['data-testid','data-test','data-qa','data-cy'];
 const N=s=>s.replace(/\s+/g,' ').trim();
@@ -424,13 +434,13 @@ const editable=box||tag==='input'||tag==='textarea'||tag==='select';
 let held='';
 try{held=N(String(tag==='textarea'||(tag==='input'&&!NOTEXT[(el.getAttribute('type')||'').toLowerCase()])?el.value:box?el.textContent:''))}catch(e){}
 const rep=v=>held.length>=4&&N(v).indexOf(held)>=0;
-try{if(el.labels&&el.labels.length){const l=text(el.labels[0],CAP,500);out.label=l.cut?l.s+'\u2026':l.s}}catch(e){}
+try{if(el.labels&&el.labels.length){const l=text(el.labels[0],CAP,500);out.label=l.cut?'':l.s}}catch(e){}
 const al=el.getAttribute('aria-label');if(al&&!rep(al))out.aria_label=R(al);
 const ph=el.getAttribute('placeholder');if(ph&&!rep(ph))out.placeholder=R(ph);
 const nm=el.getAttribute('name');if(nm)out.name_attr=R(nm);
 const ty=el.getAttribute('type');if(ty)out.type=R(ty);
 let own=null;
-if(!editable){own=text(el,CAP,2000);out.text=own.cut?own.s+'\u2026':own.s}
+if(!editable){own=text(el,CAP,2000);out.text=own.cut?'':own.s}
 const step=n=>{const t=n.tagName.toLowerCase(),st={tag:t};let sel=null;
  const id=n.getAttribute('id');if(id&&!GEN.test(id)&&id.length<=CAP){st.id=id;sel='#'+esc(id)}
  if(!sel)for(const a of TEST){const v=n.getAttribute(a);if(v&&v.length<=CAP){st.test={attr:a,value:v};sel=t+'['+a+'='+aq(v)+']';break}}

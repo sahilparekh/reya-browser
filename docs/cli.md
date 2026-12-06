@@ -238,11 +238,16 @@ reya-browser secret add NAME --domains SITE[,SITE…] [--kind password] [--stdin
 reya-browser secret remove NAME
 reya-browser secret provide [SESSION NAME] [--domains SITE,…] [--stdin]
 reya-browser secret log [--json] [--limit N]
+reya-browser secret strikes
+reya-browser secret unlock NAME              (NAME may be * for every secret)
 reya-browser secret list                     (the agent tool: also describe and request)
 ```
 
 `secret add` stores a value in the encrypted vault. It asks for the value without echo, or reads
-it from stdin with `--stdin`; the value is never shown again.
+it from stdin with `--stdin`; the value is never shown again. When the value is short enough to
+be found by guessing (digits only, fewer than 12 characters, or one lower-case word) it says so
+in one line, without the value: such a secret can be guessed, and can lock itself when a page
+happens to show the same text. One-time-code seeds and user names are not judged.
 
 | Flag of `add` | What it does |
 |---|---|
@@ -251,7 +256,7 @@ it from stdin with `--stdin`; the value is never shown again.
 | `--kind` | `password` (default), `username`, `api_key`, `totp_seed`, `basic_auth` or `note` |
 | `--note` | a note shown to agents |
 | `--sessions` | comma-separated session names (or `profile:NAME`) that may use it; empty means any |
-| `--embed-origins` | comma-separated origins allowed to embed the login frame |
+| `--embed-origins` | comma-separated origins allowed to embed the login frame, or to open the login page in a window they keep a reference to |
 | `--stdin` | read the value from stdin instead of prompting |
 
 `secret remove NAME` deletes a secret from the vault.
@@ -276,6 +281,20 @@ provided, in which session, on which site, and when, oldest first.
 |---|---|
 | `--json` | print one JSON object per line |
 | `--limit N` | show only the last N entries (0: all) |
+
+`secret strikes` lists the secrets that have strikes: how many, when the last one was recorded and
+what kind it was. A strike is recorded when a secret's whole value is found outside the secret's
+own sites, or in the arguments of a tool call. At `secrets.guess_limit` strikes (default 3) the secret
+is locked: it is typed nowhere, and the agent gets `SECRET_LOCKED`. The counts are a file in the
+data directory (`secret-strikes.json`), so they outlive sessions and the background service; when
+the file cannot be read every secret counts as locked.
+
+`secret unlock NAME` clears the strikes of one secret, and `secret unlock '*'` those of every
+secret (this also replaces a file that cannot be read). Only these two commands read or clear the
+counts; no agent tool does. Before unlocking a short secret, consider replacing its value: see
+[Guessing](secrets.md#guessing).
+
+Exit codes of `strikes` and `unlock`: 0 done, 1 failed, 2 usage error.
 
 The tool subcommands (`list`, `describe`, `request`) work as described under
 [Tool commands](#tool-commands) and in [tools.md](tools.md#secret).

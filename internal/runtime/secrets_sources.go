@@ -233,6 +233,7 @@ func (h *HostSecrets) Set(id string, list []HostSecret) error {
 		return action.New(session.CodeNotFound, "secrets: no open session has this id",
 			"List the sessions and hand the secrets over to one that is open.")
 	}
+	h.warnWeak(entries)
 	h.retireLocked(h.bySession[id])
 	if len(entries) == 0 {
 		delete(h.bySession, id)
@@ -241,6 +242,24 @@ func (h *HostSecrets) Set(id string, list []HostSecret) error {
 	}
 	h.rebuildLocked()
 	return nil
+}
+
+// warnWeak logs one line for each secret handed over whose value is easy to guess (never the
+// value): hiding such a value from an agent that guesses is not promised.
+func (h *HostSecrets) warnWeak(entries map[string]*hostEntry) {
+	if h.log == nil {
+		return
+	}
+	names := make([]string, 0, len(entries))
+	for n := range entries {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if why := vault.WeakOf(entries[n].kind, entries[n].value); why != "" {
+			h.log.Warn(vault.WeakWarning(n, why))
+		}
+	}
 }
 
 // Grant hands secrets to an agent connection (by its lease owner id): each session that owner
@@ -256,6 +275,7 @@ func (h *HostSecrets) Grant(owner string, list []HostSecret) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.warnWeak(entries)
 	h.retireLocked(h.byOwner[owner])
 	if len(entries) == 0 {
 		delete(h.byOwner, owner)
@@ -385,7 +405,7 @@ func (h *HostSecrets) retireLocked(m map[string]*hostEntry) {
 			}
 		}
 		if !known {
-			h.retired = append(h.retired, vault.MaskEntry{Name: e.name, Value: append([]byte(nil), e.value...)})
+			h.retired = append(h.retired, vault.MaskEntry{Name: e.name, Value: append([]byte(nil), e.value...), Open: e.kind == vault.KindUsername})
 		}
 	}
 	wipeEntries(m)
@@ -395,12 +415,12 @@ func (h *HostSecrets) rebuildLocked() {
 	es := append([]vault.MaskEntry(nil), h.retired...)
 	for _, m := range h.bySession {
 		for _, e := range m {
-			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value})
+			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value, Open: e.kind == vault.KindUsername})
 		}
 	}
 	for _, m := range h.byOwner {
 		for _, e := range m {
-			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value})
+			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value, Open: e.kind == vault.KindUsername})
 		}
 	}
 	h.table.Store(vault.NewMaskTable(es))

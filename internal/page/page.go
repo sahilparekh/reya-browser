@@ -129,6 +129,23 @@ type Options struct {
 	ClipboardGuard func(ctx context.Context, op string) error
 	// Mask, if set, is applied to every text returned to the agent.
 	Mask func(string) string
+	// MaskFrom, if set, is Mask for text whose documents are known: from are the addresses of
+	// the documents the text was read from, as they were read together with it (a document of
+	// a captured page, the frame of another site an element is in). An empty address stands
+	// for the page the tab shows; an address that names no site, for a place that is not
+	// known. An address that begins with "above:" is that of a document the text was not read
+	// from, which holds the frame it was read in: it can send that frame anywhere. What a page
+	// shows is the page's own to write, so whether a value found in it may be shown depends on
+	// whose page it is, and on who could have sent it there.
+	MaskFrom func(from []string, s string) string
+	// OwnFrom, if set, reports whether the documents at from (as MaskFrom is told them; none
+	// stands for the page the tab shows) are places where the named secret, typed in this
+	// page, may be shown as its label. There the page engine also replaces the value where
+	// MaskFrom does not count it (inside a longer word, or a value too short for the masker).
+	// Anywhere else it leaves the text to MaskFrom alone: a page of another site is that
+	// site's to write, and a label in it would tell which of the texts it lists is the value.
+	// It must not block. Unset, every place is one.
+	OwnFrom func(from []string, name string) bool
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).
 	DisableMainWorld bool
 	// Tab labels the tab in snapshot headers (for example "t1").
@@ -174,18 +191,13 @@ type Page struct {
 	// returned; secretOrder lists them longest first.
 	secretVals  map[string]string
 	secretOrder []string
-	// fragments are pieces of a secret a field or code box received (see
-	// secretPin.sent), longest first: scrubbed like secrets, but only after
-	// the output masker had the whole text, so that they never cut up a
-	// value the masker would hide whole in one of its encoded forms.
-	fragments []string
-	// frags hides the starts and ends of the secrets typed in this page.
-	frags     *FragmentSet
-	dialog    bool // a JavaScript dialog is open
-	dialogMsg string
-	dialogSig chan struct{} // closed when a dialog opens
-	sd        secretDocs
-	inputs    atomic.Uint64 // input calls sent to the driver
+	// secretCodes are the values among them that are one-time codes.
+	secretCodes map[string]bool
+	dialog      bool // a JavaScript dialog is open
+	dialogMsg   string
+	dialogSig   chan struct{} // closed when a dialog opens
+	sd          secretDocs
+	inputs      atomic.Uint64 // input calls sent to the driver
 }
 
 type lockKey struct{}
@@ -212,7 +224,7 @@ func New(t *targets.Target, o Options) (*Page, error) {
 	o.Worlds.Track(t.Session())
 	p := &Page{t: t, s: t.Session(), o: o, log: log, reg: snapshot.NewRegistry(),
 		sem: make(chan struct{}, 1), tok: new(int), redirects: map[string]*redirectRec{},
-		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, frags: NewFragmentSet(), group: worlds.RandomName(),
+		repeats: map[repeatKey]int{}, secrets: map[snapshot.NodeKey]bool{}, secretVals: map[string]string{}, secretCodes: map[string]bool{}, group: worlds.RandomName(),
 		dialogSig: make(chan struct{}), sd: newSecretDocs()}
 	p.drv = frontDriver{Driver: drv, p: p}
 	p.mu.Lock()

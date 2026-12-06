@@ -86,7 +86,7 @@ func runVault(args []string, env vaultEnv, stdout, stderr io.Writer) int {
 	domains := fs.String("domains", "", "comma-separated sites the secret may be typed into (example.com, *.example.com)")
 	anyDomain := fs.Bool("any-domain", false, "allow every site (not recommended)")
 	kind := fs.String("kind", "password", "password, username, api_key, totp_seed, basic_auth or note")
-	embed := fs.String("embed-origins", "", "comma-separated origins allowed to embed the login frame")
+	embed := fs.String("embed-origins", "", "comma-separated origins allowed to embed the login frame, or to open the login page in a window they keep a reference to")
 	sessions := fs.String("sessions", "", "comma-separated session names (or profile:NAME) that may use it; empty = any")
 	note := fs.String("note", "", "a note shown to agents")
 	fromStdin := fs.Bool("stdin", false, "read the value from stdin instead of prompting")

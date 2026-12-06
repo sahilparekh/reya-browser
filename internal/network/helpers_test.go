@@ -34,7 +34,10 @@ type rig struct {
 	ctx  context.Context
 }
 
-func newRig(t *testing.T, cfg Config) *rig {
+func newRig(t *testing.T, cfg Config) *rig { return newRigFrom(t, cfg, nil) }
+
+// newRigFrom is newRig with the places the page's traffic comes from (Recorder.AttachFrom).
+func newRigFrom(t *testing.T, cfg Config, where func() []string) *rig {
 	t.Helper()
 	conn, fake := cdptest.Start(t, cdp.Options{})
 	ctx := testCtx(t)
@@ -52,7 +55,7 @@ func newRig(t *testing.T, cfg Config) *rig {
 	}
 	rec := New(cfg)
 	t.Cleanup(rec.Close)
-	if err := rec.Attach(ctx, page, "t1"); err != nil {
+	if err := rec.AttachFrom(ctx, page, "t1", where); err != nil {
 		t.Fatal(err)
 	}
 	return &rig{t: t, conn: conn, fake: fake, page: page, rec: rec, bus: bus, ctx: ctx}

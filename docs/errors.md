@@ -21,7 +21,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 
 <!-- BEGIN GENERATED: errors (docs/gen; do not edit by hand) -->
 
-248 codes.
+251 codes.
 
 | Code | HTTP | Retry | Meaning | Declared in |
 |---|---|---|---|---|
@@ -200,11 +200,14 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, a text directive in an address, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now). | vault |
 | `SECRET_EXISTS` | 200 | after acting on the hint | The name belongs to a secret that exists already; a request only ever creates a new one. | runtime |
 | `SECRET_FIELD_EDIT_REFUSED` | 200 | after acting on the hint | Keys, text, undo, a drop, a press on a number field or a one-box fill that could change part of a field that may hold a typed secret, or a character sent where no text field takes it, in a tab a typed secret may have reached; only a fill that replaces the whole value changes such a field. | vault |
-| `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not. | vault |
+| `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not, or the tab is linked to a window of a site that is not (one opened the other and can send it anywhere). | vault |
+| `SECRET_INPUT_REFUSED` | 200 | after acting on the hint | A tool call was refused before it ran because its arguments hold a stored secret's value. The message says nothing about the value, the secret or where it was. | vault |
 | `SECRET_INSECURE_ORIGIN` | 200 | after acting on the hint | An http: origin and the pattern did not opt in to http. | vault |
 | `SECRET_KIND_MISMATCH` | 200 | after acting on the hint | The placeholder form does not fit the secret's kind. | vault |
+| `SECRET_LOCKED` | 200 | after acting on the hint | The secret is locked after repeated strikes and is not typed until an operator unlocks it. | vault |
 | `SECRET_NAME_INVALID` | 200 | after acting on the hint | A secret name that cannot be normalized to UPPER_SNAKE. | vault |
 | `SECRET_NOT_ALLOWED` | 200 | after acting on the hint | An API key named a secret it may not use. | httpapi |
+| `SECRET_OUTPUT_WITHHELD` | 200 | after acting on the hint | A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was. | vault |
 | `SECRET_PLACEHOLDER_INVALID` | 200 | after acting on the hint | A malformed placeholder tag or name. | vault |
 | `SECRET_PLACEHOLDER_NOT_ALLOWED` | 200 | after acting on the hint | A placeholder appeared outside the fields that accept one. | vault |
 | `SECRET_PLAINTEXT_DENIED` | 200 | after acting on the hint | Typed text holds a stored value in clear on a non-allowed origin. | vault |

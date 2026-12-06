@@ -63,11 +63,34 @@ func decode(ev cdp.Event, v any) bool {
 // Attaching the same session twice is a no-op. The target is forgotten when
 // its session ends.
 func (r *Recorder) Attach(ctx context.Context, t Target, tab string) error {
+	return r.AttachFrom(ctx, t, tab, nil)
+}
+
+// AttachFrom is Attach with the places the target's traffic comes from: where returns the
+// address of the document (or worker) the target runs at the moment it is asked, "" when that
+// is not known, and after it the other places whose doing what that document does may be (the
+// documents that hold its frame), as the caller names them. Config.Guard is given them, with
+// the other places an event's content comes from:
+//
+//   - what a request carries (its address, headers and body, a message sent over a WebSocket)
+//     comes from the document that sent it; a redirected request also comes from the address
+//     that redirected it, which wrote the address it goes to;
+//   - the cookies a request carries are the destination's own, so they come from the address
+//     the request goes to; a WebSocket's handshake, which is told with its cookies, comes from
+//     both;
+//   - what a response carries comes from the address the request went to, except the request's
+//     own address, which a response repeats: that comes from where the request came from. The
+//     answer to a request whose body the browser did not tell whole with it (a large one, a
+//     form with files) comes from where the request came from too: it may repeat what nobody
+//     read.
+//
+// An event whose parts come from different places is put to the guard part by part.
+func (r *Recorder) AttachFrom(ctx context.Context, t Target, tab string, where func() []string) error {
 	if tab == "" && t.TargetType() == "service_worker" {
 		tab = "sw"
 	}
 	sid := t.ID()
-	ts := &targetState{t: t, tab: tab, typ: t.TargetType(), sem: make(chan struct{}, r.lim.BodyWorkersPerTarget)}
+	ts := &targetState{t: t, tab: tab, where: where, typ: t.TargetType(), sem: make(chan struct{}, r.lim.BodyWorkersPerTarget)}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -84,7 +107,12 @@ func (r *Recorder) Attach(ctx context.Context, t Target, tab string) error {
 	// ts.remove under it.
 	var removes []func()
 	on := func(method string, fn func(*targetState, cdp.Event)) {
-		removes = append(removes, t.OnEvent(method, func(ev cdp.Event) { fn(ts, ev) }))
+		removes = append(removes, t.OnEvent(method, func(ev cdp.Event) {
+			if r.cfg.Guard != nil && len(ev.Params) > 0 && r.guardEvent(ts, method, ev.Params) {
+				return
+			}
+			fn(ts, ev)
+		}))
 	}
 	on(evRequestWillBeSent, r.onRequest)
 	on(evRequestExtraInfo, r.onRequestExtra)
@@ -221,9 +249,12 @@ type flight struct {
 	respWait []*Entry    // hops whose response promised an ExtraInfo
 	targets  map[target.SessionID]bool
 	done     bool
-	// dest is the scheme and host the newest hop goes to, unredacted, for OnRequest alone: it
-	// is never shown.
-	dest string
+	// dest is the scheme and host the newest hop goes to, unredacted, for OnRequest and the
+	// guard alone: it is never shown. author is where that hop came from (requestPlaces).
+	// blind is set when that hop's body was not told whole with it (RequestSeen.BodyUnknown).
+	dest   string
+	author []string
+	blind  bool
 }
 
 type extraReq struct {
@@ -413,6 +444,298 @@ type requestWillBeSent struct {
 	DocumentURL          string       `json:"documentURL"`
 }
 
+// here returns the places what the target does comes from (see AttachFrom): the address of
+// the document it runs first, "" when that is not known.
+func (ts *targetState) here() []string {
+	if ts == nil || ts.where == nil {
+		return []string{""}
+	}
+	if at := ts.where(); len(at) > 0 {
+		return at
+	}
+	return []string{""}
+}
+
+// requestPlaces returns the places what a request carries comes from: those of the target
+// (here), the document the request was sent for when that is another one with an address of
+// its own (a request that loads a document names the document it loads there, which says
+// nothing of who sent it), and the address that redirected it.
+func requestPlaces(here []string, document, typ, redirectedBy string) []string {
+	out := slices.Clone(here)
+	if len(out) == 0 {
+		out = []string{""}
+	}
+	if !strings.EqualFold(typ, "document") && document != out[0] && hasOwnAddress(document) {
+		out = append(out, document)
+	}
+	if redirectedBy != "" {
+		out = append(out, redirectedBy)
+	}
+	return out
+}
+
+// hasOwnAddress reports whether a document's address names where it comes from: an http(s)
+// or blob address. An empty or inline document (about:blank, about:srcdoc, data:) is written
+// by the documents around it.
+func hasOwnAddress(u string) bool {
+	for _, p := range []string{"http://", "https://", "blob:"} {
+		if len(u) > len(p) && strings.EqualFold(u[:len(p)], p) {
+			return true
+		}
+	}
+	return false
+}
+
+// headerDest returns the scheme and host a request's raw headers name (":scheme" and
+// ":authority", or Host), "" when they name none. A request told without its scheme takes
+// the scheme of known, the address it was last known to go to, when the host is the same,
+// and https otherwise.
+func headerDest(hs []Header, known string) string {
+	scheme, host := "", ""
+	for _, h := range hs {
+		switch strings.ToLower(h.Name) {
+		case ":scheme":
+			scheme = strings.ToLower(strings.TrimSpace(h.Value))
+		case ":authority":
+			host = strings.TrimSpace(h.Value)
+		case "host":
+			if host == "" {
+				host = strings.TrimSpace(h.Value)
+			}
+		}
+	}
+	if host == "" {
+		return known
+	}
+	if scheme == "" {
+		scheme = "https"
+		if u, err := url.Parse(known); err == nil && strings.EqualFold(u.Host, host) && u.Scheme != "" {
+			scheme = u.Scheme
+		}
+	}
+	return scheme + "://" + host
+}
+
+// splitCookies returns the values of the Cookie headers among hs, and the other headers.
+func splitCookies(hs []Header) (cookies []string, rest []Header) {
+	for _, h := range hs {
+		if strings.EqualFold(h.Name, "cookie") {
+			cookies = append(cookies, h.Value)
+			continue
+		}
+		rest = append(rest, h)
+	}
+	return cookies, rest
+}
+
+// guardEvent puts a raw event to Config.Guard, part by part when its parts come from
+// different places (see AttachFrom). It reports whether the event is dropped.
+func (r *Recorder) guardEvent(ts *targetState, method string, params []byte) bool {
+	g := r.cfg.Guard
+	if h := r.cfg.Holds; h != nil && !h(params) {
+		return false
+	}
+	whole := func() bool {
+		return g(ts.tab, func() []string { return r.eventPlaces(ts, method, params) }, params)
+	}
+	at := func(places []string) func() []string { return func() []string { return places } }
+	switch method {
+	case evRequestExtraInfo:
+		return r.guardExtra(ts, params)
+	case evRequestWillBeSent:
+		// A redirected request repeats the answer that redirected it: the address that
+		// answer came from is the earlier request's own, the rest is the redirector's.
+		outer, addr, sent, server, ok := eventParts(params, "redirectResponse")
+		if !ok || server == nil {
+			return whole()
+		}
+		author := r.eventPlaces(ts, method, params)
+		earlier, _ := r.flightPlaces(requestID(params), ts.here())
+		by := author[len(author)-1:]
+		drop := g(ts.tab, at(author), outer)
+		drop = g(ts.tab, at(earlier), addr) || drop
+		drop = g(ts.tab, at(append(slices.Clone(earlier), by...)), sent) || drop
+		return g(ts.tab, at(by), server) || drop
+	case evResponseReceived, evWSHandshakeResponse:
+		outer, addr, sent, server, ok := eventParts(params, "response")
+		if !ok || server == nil {
+			return whole()
+		}
+		author, dest := r.flightPlaces(requestID(params), ts.here())
+		drop := g(ts.tab, at(dest), outer)
+		drop = g(ts.tab, at(author), addr) || drop
+		drop = g(ts.tab, at(append(slices.Clone(author), dest...)), sent) || drop
+		return g(ts.tab, at(dest), server) || drop
+	}
+	return whole()
+}
+
+// requestID returns the request a raw event is about.
+func requestID(params []byte) string {
+	var p struct {
+		RequestID string `json:"requestId"`
+	}
+	_ = jsonv2.Unmarshal(params, &p, decodeOpts)
+	return p.RequestID
+}
+
+// flightPlaces returns where the newest hop of a request came from and where it went. A
+// request that is not known came from, and went to, the places of the target (here).
+func (r *Recorder) flightPlaces(id string, here []string) (author, dest []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	author, dest = slices.Clone(here), slices.Clone(here)
+	if fl := r.flights[id]; fl != nil {
+		if len(fl.author) > 0 {
+			author = slices.Clone(fl.author)
+		}
+		if fl.dest != "" {
+			dest = answerPlaces(fl.dest, fl.author, fl.blind)
+		}
+	}
+	return author, dest
+}
+
+// answerPlaces returns the places what answered a request comes from: the address it went to
+// and, for a request whose body was not told whole with it (blind), the places it came from.
+func answerPlaces(dest string, author []string, blind bool) []string {
+	out := []string{dest}
+	if blind {
+		for _, a := range author {
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// eventParts takes a raw event apart by who wrote what: the event without the response object
+// it carries under key (outer); of that object, the address it repeats (addr) and the request
+// headers it repeats (sent), which are the request's; and everything else of it, which is the
+// answering server's (server). server is nil when the event carries no such object.
+func eventParts(params []byte, key string) (outer, addr, sent, server []byte, ok bool) {
+	var top map[string]jsonv2.Value
+	if jsonv2.Unmarshal(params, &top, decodeOpts) != nil {
+		return nil, nil, nil, nil, false
+	}
+	resp, has := top[key]
+	if !has || len(resp) == 0 || string(resp) == "null" {
+		return params, nil, nil, nil, true
+	}
+	var rm map[string]jsonv2.Value
+	if jsonv2.Unmarshal(resp, &rm, decodeOpts) != nil {
+		return nil, nil, nil, nil, false
+	}
+	delete(top, key)
+	take := func(keys ...string) []byte {
+		m := map[string]jsonv2.Value{}
+		for _, k := range keys {
+			if v, ok := rm[k]; ok {
+				m[k] = v
+				delete(rm, k)
+			}
+		}
+		out, err := jsonv2.Marshal(m)
+		if err != nil {
+			ok = false
+		}
+		return out
+	}
+	ok = true
+	addr = take("url")
+	sent = take("requestHeaders", "requestHeadersText")
+	var err1, err2 error
+	server, err1 = jsonv2.Marshal(rm)
+	outer, err2 = jsonv2.Marshal(top)
+	if err1 != nil || err2 != nil || !ok {
+		return nil, nil, nil, nil, false
+	}
+	return outer, addr, sent, server, true
+}
+
+// guardExtra is Config.Guard for a request's raw headers. They come from two places: the
+// cookies are the destination's own, everything else is the sender's. It reports whether the
+// event is dropped.
+func (r *Recorder) guardExtra(ts *targetState, params []byte) bool {
+	g := r.cfg.Guard
+	var p extraInfoEvent
+	_ = jsonv2.Unmarshal(params, &p, decodeOpts)
+	sender := func() []string {
+		author, _ := r.flightPlaces(p.RequestID, ts.here())
+		return author
+	}
+	hs := parseHeaders(p.Headers)
+	cookies, rest := splitCookies(hs)
+	if len(cookies) == 0 {
+		return g(ts.tab, sender, params)
+	}
+	drop := false
+	if raw, err := jsonv2.Marshal(rest); err == nil {
+		drop = g(ts.tab, sender, raw)
+	} else {
+		drop = g(ts.tab, func() []string { return []string{""} }, params)
+	}
+	dest := func() []string {
+		_, known := r.flightPlaces(p.RequestID, []string{""})
+		return []string{headerDest(hs, known[0])}
+	}
+	if raw, err := jsonv2.Marshal(cookies); err == nil && g(ts.tab, dest, raw) {
+		drop = true
+	}
+	return drop
+}
+
+// eventPlaces returns the places the content of a raw network event comes from, for
+// Config.Guard (see AttachFrom).
+func (r *Recorder) eventPlaces(ts *targetState, method string, params []byte) []string {
+	here := ts.here()
+	switch method {
+	case evRequestWillBeSent:
+		var p struct {
+			DocumentURL      string `json:"documentURL"`
+			Type             string `json:"type"`
+			RedirectResponse *struct {
+				URL string `json:"url"`
+			} `json:"redirectResponse"`
+		}
+		if jsonv2.Unmarshal(params, &p, decodeOpts) != nil {
+			return []string{""}
+		}
+		by := ""
+		if p.RedirectResponse != nil {
+			if by = p.RedirectResponse.URL; by == "" {
+				return []string{""}
+			}
+		}
+		return requestPlaces(here, p.DocumentURL, p.Type, by)
+	case evWSCreated, evWSFrameSent:
+		return here
+	}
+	var p struct {
+		RequestID string `json:"requestId"`
+	}
+	dest := ""
+	var answer []string
+	if jsonv2.Unmarshal(params, &p, decodeOpts) == nil && p.RequestID != "" {
+		r.mu.Lock()
+		if fl := r.flights[p.RequestID]; fl != nil {
+			dest = fl.dest
+			answer = answerPlaces(fl.dest, fl.author, fl.blind)
+		}
+		r.mu.Unlock()
+	}
+	if method == evWSHandshakeRequest {
+		return append(slices.Clone(here), dest)
+	}
+	// What a server sent comes from where the request went; when that is not known, from
+	// the document it was sent to.
+	if dest == "" {
+		return here
+	}
+	return answer
+}
+
 // ---- handlers ----
 
 func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
@@ -422,8 +745,18 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 	}
 	sid := ts.t.ID()
 	var seen []RequestSeen
+	by := ""
+	if p.RedirectResponse != nil {
+		by = p.RedirectResponse.URL
+	}
+	author := requestPlaces(ts.here(), p.DocumentURL, p.Type, by)
+	if p.RedirectResponse != nil && by == "" {
+		author = []string{""}
+	}
+	told := requestSeen(p.Request)
+	told.Tab, told.From, told.Document = ts.tab, author, strings.EqualFold(p.Type, "document")
 	if f := r.cfg.OnRequest; f != nil {
-		seen = append(seen, requestSeen(p.Request))
+		seen = append(seen, told)
 		defer func() { // runs after the unlock below
 			for _, rs := range seen {
 				f(rs)
@@ -478,16 +811,17 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		if o, ok := r.orphans.get(p.RequestID); ok {
 			fl.reqQ, fl.respQ = o.req, o.resp
 			for _, hs := range o.seen {
-				seen = append(seen, RequestSeen{URL: p.Request.URL, Headers: hs})
+				seen = append(seen, RequestSeen{Tab: ts.tab, From: author, URL: p.Request.URL, Headers: hs})
 			}
 			r.orphans.delete(p.RequestID)
 		}
 	}
 	fl.targets[sid] = true
-	fl.dest = destOf(p.Request.URL)
+	fl.dest, fl.author, fl.blind = destOf(p.Request.URL), author, told.BodyUnknown
 
 	e := r.newEntryLocked()
 	e.CDPRequestID = p.RequestID
+	e.author, e.dest, e.blind = author, fl.dest, fl.blind
 	e.Tab, e.Target = ts.tab, ts.typ
 	e.FrameID, e.LoaderID = p.FrameID, p.LoaderID
 	e.Method = p.Request.Method
@@ -517,6 +851,10 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 	fl.reqWait = append(fl.reqWait, e)
 	if e.Type == "document" && ts.typ == "page" && p.FrameID == string(ts.t.TargetID()) {
 		e.Navigation = true
+		if e.typing {
+			// The loading of a tab's own page is listed (Config.Typing).
+			e.Private, e.typing = false, false
+		}
 		if p.RedirectResponse == nil {
 			r.navs[e.Tab] = navMark{seq: e.Seq, start: e.Start, id: e.ID}
 			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1, private: e.Private})
@@ -654,8 +992,10 @@ func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
 	x := extraReq{headers: hs, n: n}
 	f := r.cfg.OnRequest
 	var seen *RequestSeen
+	var here []string
 	if f != nil {
-		defer func() { // runs after the unlock below
+		here = ts.here() // asked before the lock is taken
+		defer func() {   // runs after the unlock below
 			if seen != nil {
 				f(*seen)
 			}
@@ -668,7 +1008,7 @@ func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
 	}
 	if fl := r.flightLocked(p.RequestID); fl != nil {
 		if f != nil {
-			seen = &RequestSeen{URL: fl.dest, Headers: rawHs}
+			seen = &RequestSeen{Tab: ts.tab, From: here, URL: headerDest(rawHs, fl.dest), Headers: rawHs}
 		}
 		fl.reqQ = append(fl.reqQ, x)
 		r.pairLocked(fl)
@@ -785,20 +1125,24 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 }
 
 // requestSeen is what OnRequest is told of a request: its address with the fragment, its headers
-// as the page set them, and the body as far as the browser reported it.
+// as the page set them, and the body as far as the browser reported it. A form with files is
+// never reported whole: the browser tells the fields and leaves the files' contents out.
 func requestSeen(q cdpRequest) RequestSeen {
 	rs := RequestSeen{URL: q.URL + q.URLFragment, Headers: parseHeaders(q.Headers),
 		BodyUnknown: q.HasPostData && len(q.PostDataEntries) == 0}
 	var body []byte
 	for _, e := range q.PostDataEntries {
 		b, err := base64.StdEncoding.DecodeString(e.Bytes)
-		if err != nil {
+		if err != nil || len(b) == 0 {
 			rs.BodyUnknown = true
 			continue
 		}
 		body = append(body, b...)
 	}
 	rs.Body = body
+	if q.HasPostData && mediaType(headerValue(rs.Headers, "content-type")) == "multipart/form-data" {
+		rs.BodyUnknown = true
+	}
 	return rs
 }
 

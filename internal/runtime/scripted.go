@@ -91,6 +91,12 @@ type marksSite struct {
 	Origins []string `json:"origins,omitempty"`
 	// Keys are storage keys the site's frames used under other top-level sites (see taintSet).
 	Keys []string `json:"keys,omitempty"`
+	// Struck marks, in a profile's secret sites, a site where a stored value was found that
+	// may not be shown there: tabs showing it answer no calls (strike.go).
+	Struck bool `json:"struck,omitempty"`
+	// Typed are, in a profile's secret sites, the names of the secrets the service typed on
+	// the site. A secret allowed on every site is labelled only on those (strike.go).
+	Typed []string `json:"typed,omitempty"`
 }
 
 // parseMarks reads a stored marks document. No file (nil) is no marks; anything else that is not
@@ -137,9 +143,20 @@ func parseSitesDoc(data []byte, what string) (marksDoc, error) {
 				return bad(fmt.Sprintf("%q is not a storage key of %s", k, site))
 			}
 		}
+		if len(e.Typed) > maxTypedNames {
+			return bad(fmt.Sprintf("%s lists %d secrets, more than the %d a session keeps", site, len(e.Typed), maxTypedNames))
+		}
+		for _, n := range e.Typed {
+			if !vault.ValidName(n) {
+				return bad(fmt.Sprintf("%q is not the name of a secret", n))
+			}
+		}
 	}
 	return d, nil
 }
+
+// maxTypedNames bounds the secrets listed for one site of a profile's secret sites.
+const maxTypedNames = 4096
 
 func (d marksDoc) encode() ([]byte, error) {
 	d.Version = 1
@@ -814,7 +831,15 @@ func clearSitesFile(store *profile.Store, profileName, file, what string, sites 
 		}
 	}
 	t.remove(norm...)
+	kept := d
 	d = t.doc()
+	// What the file tells of the sites that stay is kept.
+	for s, e := range d.Sites {
+		if o, ok := kept.Sites[s]; ok {
+			e.Struck, e.Typed = o.Struck, o.Typed
+			d.Sites[s] = e
+		}
+	}
 	left, all := t.list()
 	if all {
 		left = append([]string{"*"}, left...)

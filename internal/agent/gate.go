@@ -1,0 +1,173 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+
+	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
+)
+
+// The gate. Masking labels a stored value where it shows; where the text is the agent's to
+// write, a label answers a guess (runtime/strike.go). Two checks here keep that answer from
+// being asked in bulk or for free:
+//
+//   - what a call sends: the arguments of every tool call are looked through for the whole
+//     value of a stored secret, in any spelling masking knows. A call that holds one is refused
+//     before anything runs, with one error that says nothing of which secret or where, and a
+//     strike is recorded: an agent that sends a value, or a list of guesses with the value
+//     among them, learned it somewhere or is searching for it. A placeholder is not a value.
+//   - what a call returns: a result that holds a stored value is judged by the place its text
+//     came from (the document it was read from, the page the tab shows). Where that is one of
+//     the secret's own sites the value is labelled. Anywhere else the whole result is replaced
+//     by SECRET_OUTPUT_WITHHELD and the tab is struck, a tab under the secret rules like any
+//     other. What a result lists of other tabs (their addresses and titles, their downloads)
+//     is judged by those tabs, not by the one the call was for.
+//
+// User names and one-time codes are labelled and never counted.
+
+// refusedInput is the one error for a call whose arguments held a stored value.
+func refusedInput() error {
+	return action.New(vault.CodeInputRefused,
+		"this call was refused before anything ran: its arguments hold the value of a stored secret. Nothing was sent to a page. The event is recorded for the user, and repeated events lock the secret",
+		vault.Hint(vault.CodeInputRefused))
+}
+
+// collectStrings collects every string of a decoded arguments value, names of members included.
+func collectStrings(v any, out *[]string) {
+	switch t := v.(type) {
+	case string:
+		*out = append(*out, t)
+	case json.Number:
+		*out = append(*out, t.String())
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			*out = append(*out, k)
+			collectStrings(t[k], out)
+		}
+	case []any:
+		for _, x := range t {
+			collectStrings(x, out)
+		}
+	}
+}
+
+// inputNames returns the stored secrets whose whole value the arguments hold.
+func (a *Agent) inputNames(args []byte) []string {
+	t := bytes.TrimSpace(args)
+	if len(t) == 0 || string(t) == "null" {
+		return nil
+	}
+	names := a.svc.RawNames(t)
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err == nil {
+		var ss []string
+		collectStrings(v, &ss)
+		for _, n := range a.svc.StrictNames(strings.Join(ss, "\n")) {
+			if i := sort.SearchStrings(names, n); i == len(names) || names[i] != n {
+				names = append(names, n)
+				sort.Strings(names)
+			}
+		}
+	}
+	return names
+}
+
+// guardInput wraps a handler with the check of what a call sends. The refusal is written to the
+// action log by next's own logging, with the arguments left out.
+func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Handler) tools.Handler {
+	run := logged(h)
+	refuse := logged(func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+		return a.fail(ctx, c, refusedInput())
+	})
+	return func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+		ctx = context.WithValue(ctx, genKey{}, a.svc.StrikeGen())
+		names := a.inputNames(c.Args)
+		if len(names) == 0 {
+			return run(ctx, c)
+		}
+		a.svc.InputStrike(c.Session, names)
+		c2 := *c
+		c2.Args = json.RawMessage(`{"withheld":true}`)
+		return refuse(ctx, &c2)
+	}
+}
+
+// gate judges the result of a call on b before it leaves (see the top of this file) and returns
+// what to return: res, or the withheld error in its place. gen is the session's strike count
+// when the call began: a strike during the call, from the page engine or from here, withholds
+// the result whole.
+func (a *Agent) gate(b *runtime.Browser, res *tools.Result, gen uint64) *tools.Result {
+	rt := b.Session()
+	b.SweepTabs()
+	// A struck tab is closed once the call's work in it is over.
+	defer b.CloseStruck()
+	if res != nil && res.Error != nil && res.Error.Code == vault.CodeOutputWithheld {
+		return withheldResult(res) // the error as it is worded here, whatever carried it
+	}
+	if res != nil {
+		tab := res.Tab
+		if tab == "" {
+			tab = b.Tabs.ActiveTab()
+		}
+		// What the result lists of the session's other tabs was judged with them, just now.
+		if names := a.resultNames(res, b.HeldTabTexts(tab)); len(names) > 0 {
+			if !b.Judge(tab, names) || b.StruckOpen() {
+				return withheldResult(res)
+			}
+		}
+	}
+	if rt.StrikeGen() != gen {
+		return withheldResult(res)
+	}
+	return res
+}
+
+// resultNames returns the stored secrets whose whole value a result holds, in any of its
+// strings (its image apart). The texts in apart are left out wherever the result repeats them:
+// they are accounted for by where they came from.
+func (a *Agent) resultNames(res *tools.Result, apart []string) []string {
+	c := *res
+	c.Image = nil
+	raw, err := json.Marshal(&c)
+	if err != nil {
+		return nil // maskResult drops data it cannot walk
+	}
+	for _, s := range apart {
+		if enc, err := json.Marshal(s); err == nil && len(enc) > 2 {
+			raw = bytes.ReplaceAll(raw, enc[1:len(enc)-1], []byte(" "))
+		}
+	}
+	return a.svc.RawNames(raw)
+}
+
+// withheldResult is the result a withheld one is replaced by: the error, and the tab the call
+// was for. Nothing else of the result is kept.
+func withheldResult(res *tools.Result) *tools.Result {
+	out := errResult(runtime.WithheldError())
+	if res != nil {
+		out.Session, out.Tab = res.Session, res.Tab
+	}
+	return out
+}
+
+// shownURL is tabURL as an agent may see it (runtime.Browser.Shown), for the action log.
+func shownURL(b *runtime.Browser, tab string) string {
+	if tab == "" {
+		tab = b.Tabs.ActiveTab()
+	}
+	u := tabURL(b, tab)
+	return b.ShownAt(tab, u, u)
+}

@@ -26,7 +26,7 @@ func ReplaysDir(d config.Dirs) string { return filepath.Join(d.Data, "replays") 
 func (s *Service) Replays() replay.Library { return replay.Library{Root: ReplaysDir(s.o.Dirs)} }
 
 // recMasker is the agent channel's masker, as the recording uses it: every stored string goes
-// through MaskClipped (whole values, then starts and ends of typed secrets), and every stored
+// through MaskClipped (whole values, in every spelling masking knows), and every stored
 // line through MaskBytes once more.
 type recMasker struct{ s *Service }
 

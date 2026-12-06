@@ -182,8 +182,9 @@ func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
 			id, nm, tb = r.ID, r.Name, r.Tab
 		})
 		if running {
+			nm, u := t.o.MaskTab(tb, nm), t.o.MaskTab(tb, p.URL)
 			t.emit(Notice{Type: EventDownloadStarted, Tab: tb, Text: textDownloadStarted(id, nm, tb),
-				Data: map[string]any{"id": id, "name": nm, "url": p.URL}})
+				Data: map[string]any{"id": id, "name": nm, "url": u}})
 		}
 	})
 }
@@ -307,11 +308,22 @@ func (t *Tracker) endDownload(r *dlRec, final string, err error) {
 	}
 	if err != nil {
 		t.log.Warn("tabs: saving a download failed", "id", d.ID, "err", err)
-		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+err.Error()),
+		d = t.shownDownload(d)
+		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+t.o.MaskTab(d.Tab, err.Error())),
 			Data: downloadData(d)})
 		return
 	}
+	d = t.shownDownload(d)
 	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d)})
+}
+
+// shownDownload returns d with what its tab chose (its name, address, path and error) as that
+// tab's text may be shown (Options.MaskTab): notices and events carry these, and a notice can
+// reach a call that is for another tab.
+func (t *Tracker) shownDownload(d Download) Download {
+	m := func(s string) string { return t.o.MaskTab(d.Tab, s) }
+	d.Name, d.URL, d.Path, d.Error = m(d.Name), m(d.URL), m(d.Path), m(d.Error)
+	return d
 }
 
 // endDownloadLocked records how a download ended.
@@ -347,6 +359,7 @@ func (t *Tracker) cancelDownload(r *dlRec, dir string) {
 		t.notifyLocked()
 		return r.Download
 	})
+	d = t.shownDownload(d)
 	t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "was canceled"), Data: downloadData(d)})
 }
 

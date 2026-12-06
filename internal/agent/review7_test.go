@@ -16,8 +16,10 @@ import (
 
 // r7LiveCheck types value (as the secret LIVE_PASS) into a login page that, as a password is
 // entered, sends what has been typed so far but the last character as JSON (a live strength
-// check); the server echoes it back. It returns, by channel, what the agent can read of that
-// request: the network detail and the HAR export.
+// check); the server echoes it back. What a page sends while a secret is typed is kept out of
+// the network log, by time and not by what it holds, so the check requests are not listed at
+// all. It returns, by channel, what the agent can read afterwards: the network list, the event
+// log and the HAR export.
 func r7LiveCheck(t *testing.T, value string) map[string]string {
 	r := startRig(t)
 	r.svcSite.HandleFunc("app.test", "GET /r7/live", func(w http.ResponseWriter, _ *http.Request) {
@@ -41,15 +43,16 @@ fetch('/r7/check',{method:'POST',headers:{'Content-Type':'application/json'},bod
 	r.must("fill", `{"target":"#pw","value":"<secret>LIVE_PASS</secret>","observe":"none"}`)
 	waitSnapshot(r, "checked", 10*time.Second)
 	out := map[string]string{}
-	list := r.must("network", `{"action":"list","filter":{"scope":"session"}}`)
-	for _, mm := range listLine.FindAllStringSubmatch(list, -1) {
-		if strings.Contains(mm[2], "/r7/check") {
-			out["network get"], _ = r.call("network", `{"action":"get","id":"`+mm[1]+`","body":true}`)
-		}
+	list := r.must("network", `{"action":"list","filter":{"scope":"session","type":["all"]}}`)
+	if strings.Contains(list, "/r7/check") {
+		t.Errorf("a request the page sent while the secret was typed is listed:\n%s", list)
 	}
-	if out["network get"] == "" || !strings.Contains(out["network get"], "checked") {
-		t.Fatalf("the check request was not found in:\n%s", list)
+	if !strings.Contains(list, "/r7/live") {
+		t.Fatalf("the page's own request is not listed:\n%s", list)
 	}
+	out["network list"] = list
+	out["events"] = r.must("events", `{"since":0}`)
+	out["console"] = r.must("console", `{}`)
 	text, res := r.call("network", `{"action":"har"}`)
 	if res.IsError() || len(res.Artifacts) == 0 {
 		t.Fatalf("har: %s", text)
@@ -63,7 +66,7 @@ fetch('/r7/check',{method:'POST',headers:{'Content-Type':'application/json'},bod
 	return out
 }
 
-// A start of the secret, one character short, sent and echoed as it is: hidden on both channels.
+// A start of the secret, one character short, sent and echoed as it is: on none of the channels.
 func TestReviewTypedSecretStartHiddenOnNetworkChannels(t *testing.T) {
 	const v = "AbXcd-Efgh-Ij42"
 	for ch, text := range r7LiveCheck(t, v) {
@@ -77,7 +80,7 @@ func TestReviewTypedSecretStartHiddenOnNetworkChannels(t *testing.T) {
 }
 
 // The same with a double quote in the secret: JSON spells the start with a backslash before the
-// quote ("Ab\"cd-Efgh-Ij4"); that spelling is hidden too.
+// quote ("Ab\"cd-Efgh-Ij4"); that spelling is on none of them either.
 func TestReviewTypedSecretStartHiddenInJSON(t *testing.T) {
 	const v = `Ab"cd-Efgh-Ij42`
 	for ch, text := range r7LiveCheck(t, v) {

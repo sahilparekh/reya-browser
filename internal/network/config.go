@@ -188,6 +188,27 @@ type Config struct {
 	// Private, if set, reports whether what is captured now is private to a person (a private
 	// pause): such entries are marked and hidden from agents.
 	Private func() bool
+	// Typing, if set, reports whether a secret is being typed into a page of the session now.
+	// What is captured then is hidden from agents in the same way, with one exception: the
+	// request that loads a tab's own page (a form sent, a link followed). A page sends what a
+	// field holds on every key with requests of its own, not by loading itself again.
+	Typing func() bool
+	// Guard, if set, is asked about everything captured before it is stored: the raw event of a
+	// target (or a body fetched for one), with the tab its traffic belongs to and the places
+	// its content comes from (see Recorder.AttachFrom): addresses, some of which may be empty
+	// when a place is not known. from is only called when the guard needs it. A true answer
+	// drops the event or the body: nothing of it is stored, shown or published. It is called
+	// outside the recorder's lock and must not block.
+	Guard func(tab string, from func() []string, raw []byte) bool
+	// Holds, if set, reports whether Guard would find anything to judge in raw. Guard is not
+	// asked about an event Holds says no to; an event whose parts come from different places
+	// (a response that repeats the request's address, a request's cookies) is taken apart
+	// only when it says yes. It must change nothing.
+	Holds func(raw []byte) bool
+	// Hide, if set, reports whether the entries of a tab are kept from agents from now on,
+	// whatever they hold. It is called with the recorder's lock held and must take no lock
+	// that is held while the recorder is called.
+	Hide func(tab string) bool
 }
 
 // RequestSeen is a request as the browser announced it, before any redaction or masking: a
@@ -195,15 +216,23 @@ type Config struct {
 // like, told separately, with URL its scheme and host alone), a WebSocket's address and handshake
 // headers, or a message sent over a WebSocket (in Body).
 type RequestSeen struct {
+	// Tab is the tab the sending target's traffic belongs to ("sw" for a service or shared
+	// worker, "" when it is not known).
+	Tab string
+	// From are the places the request comes from, as Config.Guard is given them for a request.
+	From []string
 	// URL is the full address, fragment included.
 	URL string
 	// Headers are the request headers as sent, unredacted.
 	Headers []Header
 	// Body is the request body as far as the browser reported it.
 	Body []byte
-	// BodyUnknown is set when the request has a body the browser did not report (or reported in
-	// a form that could not be decoded).
+	// BodyUnknown is set when the request has a body the browser did not report whole with the
+	// request: one it left out (too large, a stream), one it reported in a form that could not
+	// be decoded, or a form with files, whose contents it does not tell.
 	BodyUnknown bool
+	// Document is set for a request that loads a document: a navigation of a page or a frame.
+	Document bool
 }
 
 // DocumentResponse is a server's answer to a tab's main-frame document

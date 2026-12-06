@@ -45,6 +45,18 @@ func (b *Browser) TabStates() []hitl.Tab {
 	return out
 }
 
+// ShownTabStates is TabStates as an agent may see each tab's address and title (Shown): what a
+// condition the agent wrote is asked of. A stored value outside its secret's own sites is not
+// labelled for the condition to find; the tab is struck, as when a result would show it.
+func (b *Browser) ShownTabStates() []hitl.Tab {
+	ls := b.Tabs.List()
+	out := make([]hitl.Tab, 0, len(ls.Tabs))
+	for _, t := range ls.Tabs {
+		out = append(out, hitl.Tab{URL: b.ShownAt(t.ID, t.URL, t.URL), Title: b.ShownAt(t.ID, t.URL, t.Title)})
+	}
+	return out
+}
+
 // raiseWindow brings the window of the session's active tab, with that tab shown, in front of
 // other applications. It is the one place the service raises a window on purpose: a person asked
 // to take the session over.

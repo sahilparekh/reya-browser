@@ -4,7 +4,7 @@
 // screenshots, and an export that bundles the log with the session's network log into one zip.
 //
 // Everything stored passes through the same masker as the agent channel before it reaches the
-// disk (see [Masker]): secret values and their starts and ends never appear in a stored entry, and
+// disk (see [Masker]): secret values never appear whole in a stored entry, and
 // a secret typed with a placeholder is stored as the placeholder, which carries the secret's name
 // only. Screenshots come from the masked-screenshot path of the page engine, never from a raw
 // capture. The package itself never talks to the browser.

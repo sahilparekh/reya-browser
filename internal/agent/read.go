@@ -72,20 +72,22 @@ func (a *Agent) readCore(ctx context.Context, b *runtime.Browser, p tools.ReadPa
 	// a field's value in any form. The rule is checked again after the read: a tab that came
 	// under the rules meanwhile is read again that way.
 	under := pg.UnderSecretRules(ctx)
-	readPage := func() (string, int, *action.Result) {
+	// The text is masked with the origin of the document it was read from, told by the same
+	// read: what a page shows is the page's own to write (runtime/strike.go).
+	readPage := func() (string, int, []string, *action.Result) {
 		script := htmlScript
 		if format != "html" || under {
 			// The serializer stops at the same cap the fetch does, so a cut page is still whole
 			// HTML up to the cut.
 			script = "((el) => (" + markdown.SerializeScript + ")(el, " + strconv.Itoa(maxReadChars) + ", " + strconv.FormatBool(under) + "))"
 		}
-		return pg.ReadRaw(ctx, page.ReadRawOptions{Common: page.Common{Observe: "none", TimeoutMS: 15000},
+		return pg.ReadRawFrom(ctx, page.ReadRawOptions{Common: page.Common{Observe: "none", TimeoutMS: 15000},
 			Locator: page.Locator{Target: p.Target}, Script: script, Max: maxReadChars})
 	}
-	raw, total, ar := readPage()
+	raw, total, from, ar := readPage()
 	if ar.Error == nil && !under && pg.UnderSecretRules(ctx) {
 		under = true
-		raw, total, ar = readPage()
+		raw, total, from, ar = readPage()
 	}
 	if ar.Error != nil {
 		r := fromAction(ar)
@@ -103,14 +105,14 @@ func (a *Agent) readCore(ctx context.Context, b *runtime.Browser, p tools.ReadPa
 		budget = a.budget(p.MaxTokens)
 	}
 	conv := readConversion{format: format, target: strings.TrimSpace(p.Target) != "", baseURL: ar.URL,
-		maxTokens: budget, mask: pg.Mask}
+		maxTokens: budget, mask: func(s string) string { return pg.MaskFrom(from, s) }}
 	content, info, err := conv.run(raw)
 	if err != nil {
 		return nil, err
 	}
 	// The converter masked every block; the whole text is masked once more here, and again as
 	// the last step of every result.
-	content = a.svc.Mask(pg.Mask(content))
+	content = a.svc.Mask(pg.MaskFrom(from, content))
 	if total >= maxReadChars || info.InputTruncated {
 		r.Notices = append(r.Notices, tools.Notice{Type: "truncated",
 			Text: fmt.Sprintf("the page content was cut to its first %d characters; read a part of the page with target", maxReadChars)})

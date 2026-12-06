@@ -40,7 +40,7 @@ var commands = []struct {
 	{"update", nil},
 	{"licenses", nil},
 	{"browser", []string{"install", "list", "prune"}},
-	{"secret", []string{"add", "remove", "provide", "log"}},
+	{"secret", []string{"add", "remove", "provide", "log", "strikes", "unlock"}},
 	{"session", []string{"pause", "resume", "takeover", "handback"}},
 	{"login", nil},
 	{"profile", []string{"check", "unmark", "secret-sites", "cookies"}},

@@ -69,8 +69,9 @@ type Sensitive struct {
 	// as the text, so a node the page replaces meanwhile is still covered
 	// where it was drawn, and one that moves or disappears between the
 	// measurements before and after the capture makes them differ, which
-	// fails closed like a moving field.
-	Match func(s *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int
+	// fails closed like a moving field. root says d is the session's own
+	// document, not that of a frame inside it.
+	Match func(s *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string, root bool) []int
 	// Styles names computed style properties the snapshot given to Match
 	// carries for every layout box (d.Layout.Styles, in this order). Empty
 	// means none.
@@ -642,7 +643,7 @@ func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Polygon, []cdpr
 		if d == nil || d.Nodes == nil {
 			continue
 		}
-		picked := sens.Match(l.s, d, snap.Strings)
+		picked := sens.Match(l.s, d, snap.Strings, di == 0)
 		if len(picked) == 0 {
 			continue
 		}

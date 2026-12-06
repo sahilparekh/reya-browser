@@ -20,6 +20,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // The sign-in page in its variants: base as recorded; attrs with every id renamed to a generated
@@ -157,9 +158,10 @@ func TestReplayRealBrowser(t *testing.T) {
 	if _, res := r.call("record", `{"action":"save","name":"app.test/login"}`); !res.IsError() || res.Error.Code != replay.CodeExists {
 		t.Errorf("a second save: %+v", res)
 	}
-	// A parameter value that is a secret is refused, and not echoed.
+	// A parameter value that is a secret is refused, and not echoed: the call is refused whole
+	// before the replay code sees it, as every call whose arguments hold a stored value is.
 	if text, res := r.call("record", `{"action":"save","name":"app.test/x","params":{"pw":"`+recVaultValue+`"}}`); !res.IsError() ||
-		res.Error.Code != replay.CodeParamInvalid || strings.Contains(text, recVaultValue[:8]) {
+		res.Error.Code != vault.CodeInputRefused || strings.Contains(text, recVaultValue[:8]) {
 		t.Errorf("a secret value as a parameter: %s", text)
 	}
 	// The secret as a parameter: a secret parameter, which takes a reference at run time.
@@ -263,7 +265,7 @@ func TestReplayRealBrowser(t *testing.T) {
 		`{"action":"run","name":"app.test/login"}`:                                                            string(replay.CodeParamMissing),
 		`{"action":"run","name":"app.test/login","params":{"email":"a@b.c","x":"1"}}`:                         string(replay.CodeParamInvalid),
 		`{"action":"run","name":"app.test/login-pw","params":{"email":"a@b.c","pw":"hunter2"}}`:               string(replay.CodeParamInvalid),
-		`{"action":"run","name":"app.test/login","params":{"email":"` + recVaultValue + `"}}`:                 string(replay.CodeParamInvalid),
+		`{"action":"run","name":"app.test/login","params":{"email":"` + recVaultValue + `"}}`:                 string(vault.CodeInputRefused),
 		`{"action":"run","name":"app.test/nope"}`:                                                             string(replay.CodeNotFound),
 		`{"action":"run","name":"../../etc/passwd"}`:                                                          string(replay.CodeInvalid),
 		`{"action":"run","name":"app.test/login-pw","params":{"email":"a@b.c","pw":"<secret>NOPE</secret>"}}`: string(replay.CodeSecretDenied),

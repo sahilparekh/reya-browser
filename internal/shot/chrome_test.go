@@ -688,7 +688,7 @@ document.getElementById('out').replaceChildren(p); }, 4);</script></body></html>
 
 // matchText picks the nodes whose value, attributes or rendered text hold
 // MATCH-ME.
-func matchText(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int {
+func matchText(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string, _ bool) []int {
 	has := func(i domsnapshot.StringIndex) bool {
 		return i >= 0 && int(i) < len(strs) && strings.Contains(strs[i], "MATCH-ME")
 	}

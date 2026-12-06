@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,12 +97,44 @@ func (rt *Session) holdsTyped() bool { return rt.typedHere.Load() || !rt.typed.e
 // Cookie, Authorization, the page's own) or body holds a known value takes the value to the
 // request's site, which then holds the secret; so does a WebSocket's address, handshake or a
 // message sent over it. Redirect hops are requests of their own, so a redirect whose Location
-// carries a value covers the site it leads to. Only sessions that typed a secret look.
+// carries a value covers the site it leads to.
+//
+// A request that carries a stored value is also judged by where it comes from (strike.go):
+// what the sending document wrote (the address, its headers, the body) by that document and,
+// for a redirected request, the address that redirected it; the cookies by the address they go
+// to, whose own they are. A request from a place that is not the secret's own is a guess sent
+// out, or a value that reached that place unseen. One-time codes and user names are not looked
+// for there.
 func (rt *Session) observeRequest(q network.RequestSeen) {
-	if !rt.holdsTyped() {
-		return
+	// A form nobody read that loads a document: what the site it goes to shows in the tab
+	// from now on may repeat it, so its senders go with that site's texts there (steer.go).
+	if q.Document && q.BodyUnknown && q.Tab != "" && q.Tab != swTab {
+		if site, ok := siteOf(q.URL); ok && site != "" {
+			if len(q.From) == 0 {
+				rt.steer.form(q.Tab, site, "")
+			}
+			for _, p := range q.From {
+				rt.steer.form(q.Tab, site, placeOrigin(p))
+			}
+		}
 	}
-	if !rt.requestHolds(q) {
+	holds, names, cookieNames := rt.requestHolds(q)
+	judge := func(names []string, from []string) {
+		if len(names) == 0 || rt.struck.tab(q.Tab) {
+			return
+		}
+		places, judged := capturePlaces(from)
+		if !judged {
+			return
+		}
+		if q.Tab != "" && q.Tab != swTab && rt.ownFast(q.Tab, places, names) {
+			return
+		}
+		rt.judgeLater(q.Tab, places, strikeRequest, names)
+	}
+	judge(names, q.From)
+	judge(cookieNames, []string{q.URL})
+	if !holds || !rt.holdsTyped() {
 		return
 	}
 	if s, ok := siteOf(q.URL); ok && s != "" {
@@ -109,41 +142,54 @@ func (rt *Session) observeRequest(q network.RequestSeen) {
 	}
 }
 
-// requestHolds reports whether a request carries a known value in a form masking recognises.
-// Header values are checked as sent and percent-decoded; a body as sent and, when it is gzip or
-// deflate, decompressed. Raw deflate has no header to tell it by, so it is tried on every body
-// here, named by Content-Encoding or not: a body that is none decompresses to nothing that
-// holds a value.
-func (rt *Session) requestHolds(q network.RequestSeen) bool {
-	holds := func(s string) bool {
+// requestHolds reports whether a request carries a known value in a form masking recognises,
+// and the names of the stored secrets (user names left out) whose values it carries: in what
+// the sender wrote (names) and in its cookies (cookieNames). Header values are checked as sent
+// and percent-decoded; a body as sent and, when it is gzip or deflate, decompressed. Raw
+// deflate has no header to tell it by, so it is tried on every body here, named by
+// Content-Encoding or not: a body that is none decompresses to nothing that holds a value. A
+// compressed body too large to decompress is looked at by nobody, so it counts as holding a
+// value: the site it goes to is one a secret reached.
+func (rt *Session) requestHolds(q network.RequestSeen) (held bool, names, cookieNames []string) {
+	into := &names
+	look := func(b []byte) {
+		if len(b) == 0 {
+			return
+		}
+		if !bytes.Equal(rt.svc.MaskBytes(b), b) {
+			held = true
+			for _, n := range rt.svc.strictNames(b) {
+				if !slices.Contains(*into, n) {
+					*into = append(*into, n)
+				}
+			}
+		}
+	}
+	holds := func(s string) {
 		if s == "" {
-			return false
+			return
 		}
-		if rt.svc.Mask(s) != s {
-			return true
+		look([]byte(s))
+		if d, err := url.QueryUnescape(s); err == nil && d != s {
+			look([]byte(d))
 		}
-		if d, err := url.QueryUnescape(s); err == nil && d != s && rt.svc.Mask(d) != d {
-			return true
+		if d, err := url.PathUnescape(s); err == nil && d != s {
+			look([]byte(d))
 		}
-		if d, err := url.PathUnescape(s); err == nil && d != s && rt.svc.Mask(d) != d {
-			return true
-		}
-		return false
 	}
-	if holds(q.URL) {
-		return true
-	}
+	holds(q.URL)
 	for _, h := range q.Headers {
-		if holds(h.Value) {
-			return true
+		into = &names
+		if strings.EqualFold(h.Name, "cookie") {
+			into = &cookieNames
 		}
+		holds(h.Value)
 	}
+	into = &names
 	if len(q.Body) == 0 {
-		return false
+		return held, names, cookieNames
 	}
-	if !bytes.Equal(rt.svc.MaskBytes(q.Body), q.Body) {
-		return true
-	}
+	look(q.Body)
 	// A body the page compressed itself is looked at decompressed.
 	enc := ""
 	for _, h := range q.Headers {
@@ -155,7 +201,12 @@ func (rt *Session) requestHolds(q network.RequestSeen) bool {
 	if !ok {
 		in, _, ok = network.Inflate(q.Body, "deflate", 0)
 	}
-	return ok && !bytes.Equal(rt.svc.MaskBytes(in), in)
+	if ok {
+		look(in)
+	} else if network.InflatesPast(q.Body, enc, 0) {
+		held = true
+	}
+	return held, names, cookieNames
 }
 
 // noteHeldTabs covers the tabs whose address or title holds a known value, and the tabs ever
@@ -167,6 +218,12 @@ func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 	defer func() { b.coverTabs(held) }()
 	for _, t := range b.Tabs.List().Tabs {
 		if rt.svc.Mask(t.URL) == t.URL && rt.svc.Mask(t.Title) == t.Title {
+			continue
+		}
+		// A stored value in the address or title is judged like one in the page, by the
+		// address it is listed with (strike.go): the tab is covered here only when that
+		// allows it.
+		if names := rt.svc.strictNames([]byte(t.URL + "\n" + t.Title)); len(names) > 0 && !rt.verdict(t.ID, listedAt(t.URL), strikeOutput, names) {
 			continue
 		}
 		held[t.ID] = "it showed a secret in its address or title"
@@ -182,6 +239,9 @@ func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 			continue
 		}
 		if st == "" || rt.svc.Mask(st) == st {
+			continue
+		}
+		if names := rt.svc.strictNames([]byte(st)); len(names) > 0 && !rt.verdict(t, nil, strikeOutput, names) {
 			continue
 		}
 		held[t] = "it kept a secret in its history state"
@@ -338,8 +398,20 @@ func (s *Service) loadTyped(rt *Session, b *profile.Binding) (func(), error) {
 		return nil, action.Wrap(err, session.CodeConfigInvalid, err.Error(),
 			"Ask the user to clear the profile's secret sites with `reya-browser profile secret-sites "+b.Name()+" --clear '*'`.")
 	}
-	for k := range d.Sites {
+	struck := map[string]bool{}
+	for k, e := range d.Sites {
+		if e.Struck {
+			struck[k] = true
+		}
+		for _, n := range e.Typed {
+			rt.typedNames.add(n, k)
+		}
 		d.Sites[k] = marksSite{} // only the sites are kept
+	}
+	if len(struck) > 0 {
+		rt.struck.mu.Lock()
+		rt.struck.sites = struck
+		rt.struck.mu.Unlock()
 	}
 	rt.typed.load(d)
 	if len(d.Sites) > 0 || !rt.typed.empty() {
@@ -356,7 +428,8 @@ func (s *Service) loadTyped(rt *Session, b *profile.Binding) (func(), error) {
 	}, nil
 }
 
-// saveTyped writes the session's secret sites beside its profile (sites only, never a value).
+// saveTyped writes the session's secret sites beside its profile: the sites, and for each the
+// names of the secrets typed there. Never a value.
 func (rt *Session) saveTyped() {
 	rt.typedStore.mu.Lock()
 	defer rt.typedStore.mu.Unlock()
@@ -367,7 +440,7 @@ func (rt *Session) saveTyped() {
 	sites, all := rt.typed.list()
 	d := marksDoc{Version: 1, All: all, Sites: map[string]marksSite{}}
 	for _, s := range sites {
-		d.Sites[s] = marksSite{}
+		d.Sites[s] = marksSite{Struck: rt.struck.site(s), Typed: rt.typedNames.names(s)}
 	}
 	var err error
 	if !d.All && len(d.Sites) == 0 {

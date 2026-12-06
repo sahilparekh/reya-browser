@@ -24,6 +24,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/stealth"
 	"github.com/sahilparekh/reya-browser/internal/stealth/proxy"
 	"github.com/sahilparekh/reya-browser/internal/testsite"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // stealthRig is a rig whose service options a test may adjust (after the fixture site exists).
@@ -343,10 +344,16 @@ func TestStealthProxySession(t *testing.T) {
 		}
 	}
 
-	// Credentials written into the URL are refused before anything starts.
+	// Credentials written into the URL are refused before anything starts. These are the value
+	// of a stored secret, so the call is refused as every call that holds one is; others are
+	// refused by the proxy check.
 	text, res := r.call("session", `{"action":"create","name":"lit","proxy":"http://`+user+`:`+pass+`@`+up.addr()+`"}`)
-	if res.Error == nil || res.Error.Code != "PROXY_INVALID" {
+	if res.Error == nil || res.Error.Code != vault.CodeInputRefused {
 		t.Errorf("literal credentials: %s", text)
+	}
+	text, res = r.call("session", `{"action":"create","name":"lit","proxy":"http://someone:Other-Pass-1234@`+up.addr()+`"}`)
+	if res.Error == nil || res.Error.Code != "PROXY_INVALID" {
+		t.Errorf("literal credentials that are no stored secret: %s", text)
 	}
 	// A secret not scoped to the proxy is refused.
 	if _, res := r.call("session", `{"action":"create","name":"scope","proxy":"`+proxyURL+`","proxy_secret":"PROXY_ELSEWHERE"}`); res.Error == nil {

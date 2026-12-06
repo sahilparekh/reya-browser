@@ -32,7 +32,7 @@ if(form){var fields=form.querySelectorAll('[required],[aria-required="true"]');
 for(var i=0;i<fields.length&&req.length<5;i++){var f=fields[i];var v=('value' in f)?f.value:f.textContent;
 if(f.type==='checkbox'||f.type==='radio'){if(f.checked)continue}else if(v&&String(v).trim()!=='')continue;
 var lab=(f.labels&&f.labels[0]&&f.labels[0].innerText)||f.getAttribute('aria-label')||f.getAttribute('placeholder')||f.name||f.id||f.tagName.toLowerCase();
-req.push(String(lab).trim().replace(/\s+/g,' ').slice(0,40))}}}
+lab=String(lab).trim().replace(/\s+/g,' ');req.push(lab.length>400?f.tagName.toLowerCase():lab)}}}
 return {disabled:dis,required:req}}`
 
 // jsEditable is a script function that reports whether the browser lets a person edit what an

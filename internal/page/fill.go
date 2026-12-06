@@ -220,7 +220,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		}
 		for _, s := range segs {
 			if s.Secret {
-				p.rememberSecret(s.Text, s.Name)
+				p.rememberSecret(s.Text, s.Name, s.Kind)
 			}
 		}
 		p.mu.Lock()

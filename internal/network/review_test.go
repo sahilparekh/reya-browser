@@ -145,7 +145,7 @@ func TestReviewQSearchSeesSecretsAddedAfterCapture(t *testing.T) {
 	r := New(Config{Masker: m})
 	defer r.Close()
 	addEntry(r, func(e *Entry) {
-		ref, _ := r.storeBody([]byte(`{"note":"hunter2-late"}`), "application/json", "https://app.test/a", false)
+		ref, _ := r.storeBody(nil, nil, []byte(`{"note":"hunter2-late"}`), "application/json", "https://app.test/a", false)
 		e.RespBody = &ref
 	})
 	m.set("hunter2-late") // the vault learns it now; output is masked from here on

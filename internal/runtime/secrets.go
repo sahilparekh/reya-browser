@@ -199,6 +199,14 @@ func (rt *Session) expand(ctx context.Context, tab string, origins []string, act
 	if err != nil {
 		return nil, err
 	}
+	// A locked secret is typed nowhere (strike.go). The seed behind a one-time code counts
+	// under its own name.
+	for _, sg := range segs {
+		if sg.Secret && rt.svc.SecretLocked(sg.Name) {
+			WipeSecretSegments(segs)
+			return nil, lockedErr(sg.Name)
+		}
+	}
 	for _, sg := range segs {
 		if !sg.Secret {
 			if err := rt.checkPlaintext(origins, sg.Literal); err != nil {
@@ -207,7 +215,33 @@ func (rt *Session) expand(ctx context.Context, tab string, origins []string, act
 			}
 		}
 	}
+	// A stored value is not typed in a tab that a window of another site can send anywhere.
+	for _, sg := range segs {
+		if sg.Secret && sg.Kind != page.SecretCode {
+			if err := rt.linkedRefusal(sg.Name, tab, origins); err != nil {
+				WipeSecretSegments(segs)
+				return nil, err
+			}
+		}
+	}
 	return segs, nil
+}
+
+// lockedIn returns the refusal for the first locked secret text names in a placeholder, or nil.
+func (rt *Session) lockedIn(text string) error {
+	if !vault.HasPlaceholder(text) {
+		return nil
+	}
+	parts, err := vault.ParsePlaceholders(text)
+	if err != nil {
+		return nil // expand reports it
+	}
+	for _, p := range parts {
+		if p.Kind != vault.PartLiteral && p.Name != "" && rt.svc.SecretLocked(p.Name) {
+			return lockedErr(p.Name)
+		}
+	}
+	return nil
 }
 
 // checkPlaintext refuses literal text that contains a known secret value (or a retired one) on
@@ -360,6 +394,11 @@ func (rt *Session) transform(tab string) page.TextTransform {
 		if f.Tool == "type" {
 			act = vault.ActionType
 		}
+		// A locked secret is refused first, whatever else stands in the way: the agent is told
+		// that the user must act.
+		if err := rt.lockedIn(text); err != nil {
+			return nil, err
+		}
 		if err := rt.secretGuard(ctx, tab, f.Origins, text, false); err != nil {
 			return nil, err
 		}
@@ -389,8 +428,16 @@ func (rt *Session) transform(tab string) page.TextTransform {
 				continue
 			}
 			out = append(out, page.Segment{Text: string(sg.Value), Secret: true, Name: sg.Name, Kind: sg.Kind})
-			// From now on its starts and ends are hidden in every output too.
-			rt.svc.frags.Add(rt.id, sg.Name, string(sg.Value))
+			// A one-time code is no stored value: it is masked from here on by itself.
+			if sg.Kind == page.SecretCode {
+				rt.svc.codes.add(rt.id, sg.Name, string(sg.Value))
+			}
+			// The site of the field's frame is one the secret was typed on.
+			if sg.Kind != page.SecretCode {
+				rt.noteTypedOn(sg.Name, f.Origins)
+			}
+			// What the page sends and logs while the value goes in is kept from agents.
+			rt.typingOpen()
 		}
 		return out, nil
 	}
@@ -442,7 +489,12 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 	var b strings.Builder
 	for _, sg := range segs {
 		if sg.Secret {
-			rt.svc.frags.Add(rt.id, sg.Name, string(sg.Value))
+			if sg.Kind == page.SecretCode {
+				rt.svc.codes.add(rt.id, sg.Name, string(sg.Value))
+			} else {
+				// The site of the prompt's frame is one the secret was typed on.
+				rt.noteTypedOn(sg.Name, frames)
+			}
 			b.Write(sg.Value)
 		} else {
 			b.WriteString(sg.Literal)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/runtime"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // The value a page was given does not stay in the field: an ordinary site keeps it where script
@@ -133,20 +134,46 @@ func TestReviewSiteRuleCoversSubdomainsNotOtherSites(t *testing.T) {
 	}
 }
 
-// A GET form that sends to another site carries the value to it: that site holds the secret
-// from then on, in the tab that went there and in any other tab on it.
+// A GET form that sends to another site carries the value to it, in the address the tab then
+// shows. That address is the other site's page, not one of the secret's own: nothing of it is
+// shown, the tab answers no more calls and a strike is recorded. The site counts as one the
+// secret reached, and a tab that shows it later is closed the same way.
 func TestReviewSiteThatReceivedSecretIsCovered(t *testing.T) {
 	r := startRig(t)
 	sec4LiftPages(r)
 	r.must("open", `{"url":"https://evil.test/sec4/plain"}`)
 	evalAllowed(t, r, "on the other site before anything was typed", `{"expression":"1"}`)
 	r.must("open", `{"url":"https://app.test/sec4/away"}`)
-	r.must("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>","submit":"enter"}`)
-	waitSnapshot(r, "Landed", 10*time.Second)
-	evalRefused(t, r, "on the other site the form sent the secret to",
-		`{"expression":"decodeURIComponent(location.search).split('').reverse().join('')"}`)
-	r.must("tabs", `{"action":"new","url":"https://evil.test/sec4/plain"}`)
-	evalRefused(t, r, "on a new tab of the site that received the secret", `{"expression":"1"}`)
+	text, res := r.call("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>","submit":"enter"}`)
+	for i := 0; i < 40 && !hasCode(res, vault.CodeOutputWithheld); i++ {
+		// The form may still be on its way when the fill returns.
+		time.Sleep(250 * time.Millisecond)
+		text, res = r.call("snapshot", `{}`)
+	}
+	if !hasCode(res, vault.CodeOutputWithheld) || strings.Contains(text, "Landed") || strings.Contains(text, "[secret") {
+		t.Fatalf("the tab that took the secret to another site was answered with:\n%s", text)
+	}
+	sec11Strikes(t, r, "APP_PASS", 1, "the form sent the secret to another site")
+	// The tab is closed. Nothing shows the value, or where it went.
+	for _, call := range [][2]string{{"snapshot", `{}`}, {"read", `{}`}, {"tabs", `{"action":"list"}`},
+		{"network", `{"action":"list","filter":{"scope":"session"}}`}, {"console", `{}`}} {
+		text, _ := r.call(call[0], call[1])
+		if strings.Contains(text, reverse(reviewPass)) || strings.Contains(text, reviewPass) || strings.Contains(text, "[secret") ||
+			strings.Contains(text, "sec4/landing") || strings.Contains(text, "Landed") {
+			r.out.Reset()
+			t.Errorf("%s after the secret went to another site shows it, or where it went:\n%s", call[0], text)
+		}
+	}
+	// A new tab on that site is closed as it opens: no script runs on a page of the site.
+	r.call("tabs", `{"action":"new","url":"https://evil.test/sec4/plain"}`)
+	time.Sleep(500 * time.Millisecond)
+	if text, res := r.call("eval", `{"expression":"location.host"}`); !res.IsError() && strings.Contains(text, "evil.test") {
+		t.Errorf("eval ran on a new tab of the site that received the secret:\n%s", text)
+	}
+	if ls := r.must("tabs", `{"action":"list"}`); strings.Contains(ls, "evil.test") {
+		t.Errorf("a new tab on the site that received the secret stayed open:\n%s", ls)
+	}
+	sec11Strikes(t, r, "APP_PASS", 1, "a new tab on the site that received the secret")
 }
 
 // The submitted form led to the next page: eval stays refused on the site, on that page and on

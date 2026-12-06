@@ -29,6 +29,10 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 	)
 	sn, err := a.svc.Use(ctx, CallerOf(ctx, c), ref, acc, func(ctx context.Context, b *runtime.Browser) error {
 		name = b.Session().Name()
+		// Every tab is judged by its own address and title before anything is noted of them,
+		// and the result is judged before it leaves (gate.go).
+		gen := b.Session().StrikeGen()
+		b.SweepTabs()
 		rc := recOf(ctx)
 		if rc != nil {
 			ctx = a.recBefore(ctx, c, rc, b)
@@ -48,6 +52,10 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 		addTabNotices(res, b.Tabs.TakeNotices())
 		tab = b.Tabs.ActiveTab()
 		background = b.Session().Notices()
+		b.Session().TypingDone()
+		if g := a.gate(b, res, gen); g != res {
+			res, background = g, nil
+		}
 		r = res
 		if rc != nil {
 			a.recAfter(ctx, c, rc, b)
@@ -72,6 +80,9 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 		if r.Tab == "" {
 			r.Tab = tab
 		}
+	}
+	if r != nil {
+		ctx = context.WithValue(ctx, gatedKey{}, true)
 	}
 	return a.finish(ctx, c, r, sn, err)
 }

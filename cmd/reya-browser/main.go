@@ -111,6 +111,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if isHITLCommand(args) {
 			return runHITL(args, stdout, stderr)
 		}
+		if isStrikesCommand(args) {
+			return runStrikes(args, config.ResolveDirs, func() (config.Config, error) {
+				l, err := config.LoadDefault()
+				if err != nil {
+					return config.Config{}, err
+				}
+				return l.Config, nil
+			}, stdout, stderr)
+		}
 		if isVaultCommand(args) {
 			env, err := defaultVaultEnv(stderr)
 			if err != nil {
@@ -164,6 +173,8 @@ Commands:
                                    is the profile still signed in? (offline, no values read)
   secret provide [SESSION NAME]    answer an agent's request for a secret (prompts for it)
   secret log [--json]              show which secrets were used, where and when (never values)
+  secret strikes                   show how often a secret's value was found outside its own sites
+  secret unlock NAME               clear a secret's strikes, unlocking it (* for every secret)
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
   profile secret-sites PROFILE [--clear SITE…]
                                    list (or clear) the sites a secret was typed on, where

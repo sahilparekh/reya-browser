@@ -13,7 +13,7 @@ const (
 	CodeUnknown action.Code = "SECRET_UNKNOWN"
 	// CodeDomainDenied: the target frame's origin is not in the secret's domains.
 	CodeDomainDenied action.Code = "SECRET_DOMAIN_DENIED"
-	// CodeFrameDenied: the target frame is allowed but an ancestor frame is not.
+	// CodeFrameDenied: the target frame is allowed but an ancestor frame is not, or the tab is linked to a window of a site that is not (one opened the other and can send it anywhere).
 	CodeFrameDenied action.Code = "SECRET_FRAME_DENIED"
 	// CodeInsecureOrigin: an http: origin and the pattern did not opt in to http.
 	CodeInsecureOrigin action.Code = "SECRET_INSECURE_ORIGIN"
@@ -35,6 +35,12 @@ const (
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
 	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, a text directive in an address, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
+	// CodeOutputWithheld: a result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was.
+	CodeOutputWithheld action.Code = "SECRET_OUTPUT_WITHHELD"
+	// CodeInputRefused: a tool call was refused before it ran because its arguments hold a stored secret's value. The message says nothing about the value, the secret or where it was.
+	CodeInputRefused action.Code = "SECRET_INPUT_REFUSED"
+	// CodeLocked: the secret is locked after repeated strikes and is not typed until an operator unlocks it.
+	CodeLocked action.Code = "SECRET_LOCKED"
 	// CodeFieldEditRefused: keys, text, undo, a drop, a press on a number field or a one-box fill that could change part of a field that may hold a typed secret, or a character sent where no text field takes it, in a tab a typed secret may have reached; only a fill that replaces the whole value changes such a field.
 	CodeFieldEditRefused action.Code = "SECRET_FIELD_EDIT_REFUSED"
 	// CodeRequestDeclined: the human declined the request.
@@ -95,6 +101,9 @@ var hints = map[action.Code]string{
 	CodeTargetChanged:         "check the page again, then retry",
 	CodePlaintextDenied:       "use the <secret>NAME</secret> placeholder",
 	CodeEvaluateBlocked:       "use snapshot, refs, click and fill here; scripts stay refused on this tab and site for the session",
+	CodeOutputWithheld:        "close the tab with tabs(action=close) and go on in a new one; the user can read what happened with `reya-browser secret log`",
+	CodeInputRefused:          "type a stored secret with <secret>NAME</secret>, never its value; the user can read what happened with `reya-browser secret log`",
+	CodeLocked:                "ask the user: an operator unlocks it with `reya-browser secret unlock NAME`",
 	CodeFieldEditRefused:      "fill the field again to replace the whole value",
 	CodeRequestDeclined:       "do not ask for this secret again",
 	CodeRequestTimeout:        "the request stays open; call again later",

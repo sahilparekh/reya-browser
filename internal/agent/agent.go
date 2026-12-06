@@ -26,6 +26,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/tabs"
 	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // Agent holds the tool handlers of one Service.
@@ -62,7 +63,10 @@ func New(svc *runtime.Service) *Agent {
 	}
 	for name, h := range a.handlers {
 		// Every call is logged in the session's action log, refusals included.
-		a.handlers[name] = a.routed(name, a.recordCalls(name, a.guardPlaceholders(name, h)))
+		// A call whose arguments hold a stored value is refused first (gate.go), and logged
+		// without them.
+		logged := func(h tools.Handler) tools.Handler { return a.recordCalls(name, h) }
+		a.handlers[name] = a.routed(name, a.guardInput(logged, a.guardPlaceholders(name, h)))
 	}
 	return a
 }
@@ -80,6 +84,12 @@ func (a *Agent) Render(r *tools.Result, mode tools.Mode) string {
 }
 
 type callerKey struct{}
+
+// gatedKey marks the context of a result the gate has judged (gate.go).
+type gatedKey struct{}
+
+// genKey carries the service's strike count when a call began.
+type genKey struct{}
 
 // WithCaller attaches the identity of the agent making calls to ctx.
 func WithCaller(ctx context.Context, c session.Caller) context.Context {
@@ -173,6 +183,23 @@ func (a *Agent) finish(ctx context.Context, c *tools.Call, r *tools.Result, sn [
 	}
 	if r.Cursor == 0 {
 		r.Cursor = a.svc.Bus().Head()
+	}
+	// A result that was not judged for one session's tab (a list of sessions, a failure before
+	// a session was found) and holds a stored value is judged by every session's tabs: where a
+	// tab holds the value outside the secret's own sites, the result is withheld (gate.go).
+	if ctx.Value(gatedKey{}) == nil {
+		if names := a.resultNames(r, nil); len(names) > 0 && a.svc.SweepAll() {
+			w := withheldResult(r)
+			w.Cursor = r.Cursor
+			r = w
+		}
+	}
+	// A strike while the call ran (in any session: the call may have worked on several)
+	// withholds its result whole, so that nothing shows where in it the value was.
+	if g, ok := ctx.Value(genKey{}).(uint64); ok && a.svc.StrikeGen() != g && (r.Error == nil || r.Error.Code != vault.CodeOutputWithheld) {
+		w := withheldResult(r)
+		w.Cursor = r.Cursor
+		r = w
 	}
 	a.maskResult(r)
 	return r, nil

@@ -8,25 +8,25 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sahilparekh/reya-browser/internal/page"
 )
 
-// fragMasker hides the starts and ends of typed secrets, as the service's masker does once a
-// secret was typed in a live session.
-type fragMasker struct{ f *page.FragmentSet }
+// digitsMasker hides one run of digits wherever it stands, as a masker does for a short stored
+// value that happens to be a number.
+type digitsMasker struct{}
 
-func (m fragMasker) MaskString(s string) string { return m.f.Mask(s) }
-func (m fragMasker) MaskBytes(b []byte) []byte  { return m.f.MaskBytes(b) }
+func (digitsMasker) MaskString(s string) string {
+	return strings.ReplaceAll(s, "9931", "[secret:VPASS]")
+}
+func (digitsMasker) MaskBytes(b []byte) []byte {
+	return []byte(strings.ReplaceAll(string(b), "9931", "[secret:VPASS]"))
+}
 
 // The store's own fields (numbering, times, sizes) are not text anyone wrote: a run of digits in
-// them that happens to be the end of a typed secret ("…9931") is not hidden, and the entry is
+// them that happens to be a stored value ("9931") is not hidden, and the entry is
 // read back whole. Masking them used to turn the timestamp into a label the reader could not
 // decode, and the entry vanished from the log.
 func TestOwnFieldsAreNotMasked(t *testing.T) {
-	f := page.NewFragmentSet()
-	f.Add("s_abc234", "VPASS", "Vq7+Rec/rd=Vault&Secret-9931")
-	s := openStore(t, func(o *Options) { o.Masker = fragMasker{f} })
+	s := openStore(t, func(o *Options) { o.Masker = digitsMasker{} })
 	ts := time.Date(2026, 12, 6, 9, 33, 36, 799312400, time.UTC)
 	n := 19931
 	for i := range 3 {
@@ -53,7 +53,7 @@ func TestOwnFieldsAreNotMasked(t *testing.T) {
 			t.Errorf("entry %d read back changed: %+v %+v", i, e, e.Result)
 		}
 		// Text from outside is still masked.
-		if strings.Contains(e.URLAfter, "9931") || !strings.Contains(e.URLAfter, "[secret:…VPASS]") {
+		if strings.Contains(e.URLAfter, "9931") || !strings.Contains(e.URLAfter, "[secret:VPASS]") {
 			t.Errorf("entry %d url: %q", i, e.URLAfter)
 		}
 	}
@@ -86,9 +86,7 @@ func TestOwnFieldsAreNotMasked(t *testing.T) {
 // (and exported) with its time, and a line an older build stored with a label in its time is
 // read back as a withheld marker instead of being left out.
 func TestDOMTimeIsNotMasked(t *testing.T) {
-	f := page.NewFragmentSet()
-	f.Add("s_abc234", "VPASS", "Vq7+Rec/rd=Vault&Secret-9931")
-	s := openStore(t, func(o *Options) { o.Masker = fragMasker{f} })
+	s := openStore(t, func(o *Options) { o.Masker = digitsMasker{} })
 	at := time.Date(2026, 12, 6, 9, 33, 36, 799312000, time.UTC)
 	if r, err := s.AppendDOM(ref, DOMBatch{Tab: "t1", Doc: "d1", At: at, Events: snapshotEvents("renders 0")}); err != nil || r != DOMStored {
 		t.Fatalf("snapshot: %v %v", r, err)

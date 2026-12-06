@@ -450,7 +450,7 @@ func (t *Tracker) checkBlocked(wo *windowOpen) {
 		return !wo.matched && t.liveLocked(wo.tab) != nil
 	})
 	if blocked {
-		t.emit(Notice{Type: EventPopupBlocked, Tab: wo.tab, Text: textPopupBlocked(wo.tab, t.o.Mask(wo.url), wo.gesture),
+		t.emit(Notice{Type: EventPopupBlocked, Tab: wo.tab, Text: textPopupBlocked(wo.tab, t.o.MaskTab(wo.tab, wo.url), wo.gesture),
 			Data: map[string]any{"tab": wo.tab, "url": wo.url, "user_gesture": wo.gesture}})
 	}
 }

@@ -71,8 +71,11 @@ func TestReadMarkdownLeavesHiddenAndSecretsOut(t *testing.T) {
 	}
 }
 
-// Pieces of a secret typed in the session are masked in read output on other pages.
-func TestReadMasksTypedSecretFragments(t *testing.T) {
+// A piece of a secret typed in the session that another page shows is read as the page wrote
+// it: only whole values are masked, and nothing reacts to part of one (a label on a start
+// would tell an agent that writes the page how a stored value begins). That a site can show
+// part of a value is a limit the documentation states.
+func TestReadDoesNotReactToAPieceOfATypedSecret(t *testing.T) {
 	r := startRig(t)
 	readPages(r)
 	r.must("open", `{"url":"https://app.test/agent-review/form"}`)
@@ -80,11 +83,12 @@ func TestReadMasksTypedSecretFragments(t *testing.T) {
 	r.must("open", `{"url":"https://app.test/read/fragment"}`)
 	for _, args := range []string{`{}`, `{"format":"text"}`} {
 		text := r.must("read", args)
-		if strings.Contains(text, reviewPass[:12]) || strings.Contains(text, reviewPass[:6]) {
-			t.Errorf("read %s shows the start of the typed secret:\n%s", args, text)
+		if strings.Contains(text, "[secret") || strings.Contains(text, "withheld") || strings.Contains(text, reviewPass) {
+			t.Errorf("read %s reacted to a start of the typed secret:\n%s", args, text)
 		}
-		if !strings.Contains(text, "and then more text") {
+		if !strings.Contains(text, "Started with") || !strings.Contains(text, "and then more text") {
 			t.Errorf("read %s:\n%s", args, text)
 		}
 	}
+	noStrikes(t, r, "a page that shows a start of the value")
 }

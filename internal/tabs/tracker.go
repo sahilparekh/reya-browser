@@ -1154,13 +1154,13 @@ func (t *Tracker) openedNoticeLocked(rec *tabRec) Notice {
 				if o.openURL != "" {
 					bu = o.openURL
 				}
-				bt = append(bt, burstTab{o.id, t.o.Mask(bu)}) // masked whole before a notice shortens it
+				bt = append(bt, burstTab{o.id, t.o.MaskAt(o.id, bu, nil, bu)}) // masked whole before a notice shortens it
 			}
 		}
 		data["burst"] = slices.Clone(rec.burst)
 		return Notice{Type: EventTabOpened, Tab: rec.id, Text: textBurst(rec.opener, bt), Data: data}
 	}
-	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, t.o.Mask(u), rec.followed), Data: data}
+	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, t.o.MaskAt(rec.id, u, nil, u), rec.followed), Data: data}
 }
 
 func (t *Tracker) reasonOf(rec *tabRec) string {
@@ -1250,7 +1250,7 @@ func (t *Tracker) closeLocked(rec *tabRec, by string) []Notice {
 		data["returned_to"] = ret
 		data["opener_url"] = u
 		data["reason"] = reason
-		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, t.o.Mask(u)), Data: data})
+		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, t.o.MaskAt(ret, u, nil, u)), Data: data})
 	})
 	if started {
 		t.returning++

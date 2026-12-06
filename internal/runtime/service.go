@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
@@ -28,9 +29,9 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/display"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
-	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/record"
+	"github.com/sahilparekh/reya-browser/internal/secretlog"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/stealth/geo"
 	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
@@ -123,10 +124,17 @@ type Service struct {
 	ownVault bool
 	vaultErr error
 	masker   textMasker // every source's values; never nil after New
-	// frags hides the starts and ends of the secrets typed in each live session (see fragMasker).
-	frags   *page.FragmentSet
-	secrets SecretSource
-	host    *HostSecrets // nil unless secrets.source includes host
+	// codes are the one-time codes typed in live sessions; strikes counts the values found
+	// outside their secrets' own sites; held are the tabs under the secret rules and typing the
+	// sessions' typing windows, both for readers that take no lock (strike.go).
+	codes   *codeTable
+	strikes *secretlog.Strikes
+	held    sync.Map
+	typing  sync.Map
+	// strikeGen counts the strikes of every session (see Service.StrikeGen).
+	strikeGen atomic.Uint64
+	secrets   SecretSource
+	host      *HostSecrets // nil unless secrets.source includes host
 
 	// geo is the country database, opened on first use (see geo.go).
 	geo geoState
@@ -179,6 +187,11 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		// events excepted, which tell agents to wait). Events are published with the session
 		// manager's or a session's lock held: this must take neither (PrivatelyPaused does not).
 		if e.Session != "" && !pauseEvent(e.Type) && s.mgr != nil && s.mgr.PrivatelyPaused(e.Session) {
+			e.Private = true
+		}
+		// What a page sends and logs while a secret is being typed is kept from agents too
+		// (the typing window, strike.go).
+		if e.Session != "" && (strings.HasPrefix(e.Type, "network.") || strings.HasPrefix(e.Type, "console.")) && s.typingNow(e.Session) {
 			e.Private = true
 		}
 		return e, true
@@ -360,22 +373,13 @@ func (s *Service) openSecrets() error {
 	default:
 		s.secrets = vs
 	}
-	s.frags = page.NewFragmentSet()
-	s.masker = fragMasker{inner: s.secrets, frags: s.frags}
+	s.codes = newCodeTable()
+	s.masker = outMasker{inner: s.secrets, codes: s.codes}
+	if s.o.Dirs.Data != "" {
+		s.strikes = secretlog.OpenStrikes(s.o.Dirs.Data)
+	}
 	return nil
 }
-
-// fragMasker is the sources' masker followed by the pieces of the secrets typed in live sessions:
-// every start and every end of such a value, four characters or longer, is hidden too, on every
-// output channel (results, the network log and its exports, console, events). The whole values
-// are masked first, so a value is never cut up before the sources' masker sees it whole.
-type fragMasker struct {
-	inner textMasker
-	frags *page.FragmentSet
-}
-
-func (m fragMasker) MaskString(s string) string { return m.frags.Mask(m.inner.MaskString(s)) }
-func (m fragMasker) MaskBytes(b []byte) []byte  { return m.frags.MaskBytes(m.inner.MaskBytes(b)) }
 
 // HostSecrets returns the store of secrets handed over by the host program, or nil when the
 // configured source does not include host. Only operator channels may write to it.

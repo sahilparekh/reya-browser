@@ -37,6 +37,16 @@ type ReadRawOptions struct {
 // of this call, released before it returns, so no script, the agent's
 // included, can read it from the page's globals.
 func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *action.Result) {
+	text, total, _, r := p.ReadRawFrom(ctx, o)
+	return text, total, r
+}
+
+// ReadRawFrom is ReadRaw that also tells where the text comes from, read in the same call as
+// the text: first the origin of the document Script ran in ("" when it has none of its own),
+// then, marked as above it (aboveFrom), the origins of the documents that hold its frame. The
+// text is to be masked with them (MaskFrom): what a page shows is the page's own to write, or
+// the words of a page that sent its frame there.
+func (p *Page) ReadRawFrom(ctx context.Context, o ReadRawOptions) (string, int, []string, *action.Result) {
 	limit, chunk := o.Max, o.Chunk
 	if limit <= 0 {
 		limit = 4 << 20
@@ -45,6 +55,7 @@ func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *act
 		chunk = 64 << 10
 	}
 	var text string
+	var from []string
 	total := 0
 	if o.TimeoutMS == 0 {
 		o.TimeoutMS = 15000
@@ -56,7 +67,8 @@ func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *act
 		}
 		ctx, cancel := context.WithTimeout(ctx, o.timeout(defaultEvalTimeout))
 		defer cancel()
-		hold := "function(el){const v=(" + script + ")(el);return [typeof v==='string'?v:String(v??'')]}"
+		hold := "function(el){const v=(" + script + ")(el);const a=self.location.ancestorOrigins;" +
+			"return [typeof v==='string'?v:String(v??''),String(self.origin),a?Array.from(a).join(' '):'',self===self.top?'':'f']}"
 		var (
 			sess *cdp.Session
 			obj  *runtime.RemoteObject
@@ -113,8 +125,29 @@ func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *act
 			}
 			return unmarshal(res.Result.Value, out)
 		}
-		if err := call("function(){return this[0].length}", nil, &total); err != nil {
+		var head []any
+		if err := call("function(){return [this[0].length,this[1],this[2],this[3]]}", nil, &head); err != nil {
 			return err
+		}
+		if len(head) != 4 {
+			return errors.New("page: the content could not be read")
+		}
+		n, _ := head[0].(float64)
+		total = int(n)
+		own, _ := head[1].(string)
+		if sess != p.s && !ownAddress(own) {
+			// A document of a frame of another site, with no origin of its own.
+			own = unknownFrom
+		}
+		from = []string{own}
+		above, _ := head[2].(string)
+		framed, _ := head[3].(string)
+		for _, a := range strings.Fields(above) {
+			from = append(from, aboveFrom+a)
+		}
+		if (framed != "" || sess != p.s) && len(from) == 1 {
+			// A document in a frame that does not tell what holds it.
+			from = append(from, aboveFrom+unknownFrom)
 		}
 		var b strings.Builder
 		end := min(total, limit)
@@ -139,7 +172,7 @@ func (p *Page) ReadRaw(ctx context.Context, o ReadRawOptions) (string, int, *act
 		return nil
 	})
 	if r.Error != nil {
-		return "", 0, r
+		return "", 0, nil, r
 	}
-	return text, total, r
+	return text, total, from, r
 }

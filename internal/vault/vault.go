@@ -764,7 +764,24 @@ func (v *Vault) Put(req PutRequest) (PutResult, error) {
 	if m.kind.NeedsDomains() && len(m.domains) == 1 && m.domains[0].IsAny() {
 		res.Warnings = append(res.Warnings, "the secret may be used on any site")
 	}
+	if why := WeakOf(m.kind, req.Value); why != "" {
+		res.Warnings = append(res.Warnings, WeakWarning(name, why))
+	}
 	return res, nil
+}
+
+// WeakOf is WeakValue for a secret of the given kind: a user name is not a secret to guess and
+// a TOTP seed is not typed, so neither is judged; of a basic-auth pair the password is.
+func WeakOf(kind Kind, value []byte) string {
+	switch kind {
+	case KindUsername, KindTOTPSeed:
+		return ""
+	case KindBasicAuth:
+		if _, p, err := splitBasicAuth(value); err == nil {
+			return WeakValue(p)
+		}
+	}
+	return WeakValue(value)
 }
 
 // retireLocked moves r's current value to the retired list, re-sealed for masking only.

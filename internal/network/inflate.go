@@ -60,3 +60,33 @@ func Inflate(data []byte, contentEncoding string, limit int64) (out []byte, how 
 	}
 	return nil, "", false
 }
+
+// InflatesPast reports whether a request body is compressed in a format read here and
+// decompresses to more than limit bytes (limit <= 0 means the default): such a body is looked
+// at by nobody, so its caller treats it as holding anything.
+func InflatesPast(data []byte, contentEncoding string, limit int64) bool {
+	if limit <= 0 {
+		limit = maxInflated
+	}
+	over := func(r io.Reader, err error) bool {
+		if err != nil {
+			return false
+		}
+		n, _ := io.Copy(io.Discard, io.LimitReader(r, limit+1))
+		return n > limit
+	}
+	if len(data) >= 18 && data[0] == 0x1f && data[1] == 0x8b && data[2] == 8 {
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if over(zr, err) {
+			return true
+		}
+	}
+	if len(data) >= 6 && data[0]&0x0f == 8 && (uint(data[0])<<8|uint(data[1]))%31 == 0 {
+		zr, err := zlib.NewReader(bytes.NewReader(data))
+		if over(zr, err) {
+			return true
+		}
+	}
+	// Raw deflate has no header: any body may be one, named by Content-Encoding or not.
+	return len(data) > 0 && over(flate.NewReader(bytes.NewReader(data)), nil)
+}

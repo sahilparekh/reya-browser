@@ -262,7 +262,7 @@ func (p *Page) fillDirect(ctx context.Context, r *action.Result, h *handle, f fi
 	case "date", "time", "datetime-local", "month", "week":
 		parts, ok := dateParts(f.Type, text)
 		if !ok {
-			return action.New(action.CodeTypeVerifyFailed, fmt.Sprintf("%s does not take %q", h.desc(), clip(text, 40)),
+			return action.New(action.CodeTypeVerifyFailed, fmt.Sprintf("%s does not take %q", h.desc(), p.clip(text, 40)),
 				directFormat(f.Type))
 		}
 		done, err := p.typeDate(ctx, h, parts, text)

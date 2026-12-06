@@ -1,7 +1,7 @@
 # Reya Browser
 
 **A lightweight, stealthy, multi-session browser that AI agents can drive.**
-One Go binary. Uses the Chrome you already have. Secrets never reach the model.
+One Go binary. Uses the Chrome you already have. Secrets are typed for the model, not shown to it.
 
 Agents use it over MCP, over a local HTTP API, or from the command line, on macOS, Linux and Windows (Apple Silicon,
 Intel, x86_64, ARM64). Windows support is new; see [Windows](#windows) for what differs there.
@@ -101,8 +101,10 @@ The token to send and the routes to call are in [docs/getting-started.md](docs/g
 - **One point of contact per session:** network traffic, console, downloads and events, queryable live or exported
   as HAR. [Observability](docs/observability.md).
 - **Secrets stay out of the model's context:** agents type `<secret>NAME</secret>`; the value comes from an
-  encrypted local vault, is typed only on allowed sites, and is masked in every output, including screenshots
-  (text a page draws into a canvas, an image or a video cannot be recognised and is not masked).
+  encrypted local vault, is typed only on allowed sites, and is masked in output, including screenshots; a value that turns up
+  outside the sites it is allowed on is withheld, counted, and locks the secret when it happens again. Use long random
+  values: one short enough to list can be found by guessing, and text a page draws into a canvas, an image or a
+  video is not masked.
   [Secrets](docs/secrets.md).
 - **Popups, Google sign-in (FedCM), uploads, downloads and dialogs** handled through the DevTools protocol, with no
   OS screen automation. [Tools](docs/tools.md).
@@ -138,8 +140,8 @@ and why it uses its own seccomp profile for Chrome's sandbox.
 ## Security
 
 The service listens on loopback and a Unix socket only unless you configure otherwise, every request needs a token,
-and agents never hold the operator token that hands secrets over, takes sessions over or stops the service. Secret
-values never reach the model. CAPTCHAs and bot checks are handed to a person: the project has no solver and does not
+and agents never hold the operator token that hands secrets over, takes sessions over or stops the service. No tool
+returns a secret's value, and the limits of that are written down ([Secrets](docs/secrets.md#what-never-reaches-the-model)). CAPTCHAs and bot checks are handed to a person: the project has no solver and does not
 circumvent them. The full model and a hardening checklist: [docs/security.md](docs/security.md). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 

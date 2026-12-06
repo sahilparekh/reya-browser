@@ -190,8 +190,8 @@ In plain words, this is what remote access exposes and what protects it.
 
 - **What an attacker wants.** The browser profiles hold your sign-ins, and the vault holds
   passwords that can be typed into allowed sites. A caller with a valid credential can drive the
-  browser as you. Secret values never reach agents, but an agent can still use a secret on its
-  allowed sites.
+  browser as you. No tool returns a secret's value (see the limits in [secrets.md](secrets.md#what-never-reaches-the-model)),
+  but an agent can still use a secret on its allowed sites.
 - **Credentials.** The agent token and API keys drive the browser. The operator token also hands
   over secrets, takes sessions over, reads recordings and stops the service. Keep the operator
   token on the service's machine: leave `server.operator_remote` off.
