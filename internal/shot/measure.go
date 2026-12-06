@@ -256,6 +256,13 @@ func Measure(ctx context.Context, s *cdp.Session, sens Sensitive) (*Measurement,
 	return m, nil
 }
 
+// frameBudget bounds the work in one cross-site frame. Tests replace it to
+// make a frame's budget run out before the frame is asked anything: a tiny
+// FrameTimeout does not, as Go's monotonic clock on Windows advances only at
+// timer interrupts, so a 1ns deadline can still be ahead while a frame
+// answers a few calls.
+var frameBudget = context.WithTimeout
+
 // maxParallelFrames bounds the cross-site frames measured at once.
 const maxParallelFrames = 8
 
@@ -279,7 +286,7 @@ type levelResult struct {
 func runLevel(ctx context.Context, l level, sens Sensitive, flagged []cdproto.BackendNodeID, kids func(*cdp.Session) []*cdp.Session) levelResult {
 	if !l.top {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, sens.FrameTimeout)
+		ctx, cancel = frameBudget(ctx, sens.FrameTimeout)
 		defer cancel()
 	}
 	var r levelResult

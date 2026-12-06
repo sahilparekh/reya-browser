@@ -11,6 +11,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/browser"
 	"github.com/sahilparekh/reya-browser/internal/stealth"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // checker collects checks.
@@ -128,9 +129,36 @@ func (h *Harness) probeChecks(c *checker, obs *observation) {
 	}
 	c.add("probe", "probe.complete", p, orNone(p, "the page, 3 workers and 2 frames reported"))
 	c.add("probe", "probe.launch-flags", h.launchFlagProblems(), "the browser was started through the product's flag builder")
-	if fails := obs.initFails; len(fails) > 0 {
-		c.add("probe", "probe.target-init", []string{"a target's init hooks failed, so it may have run unprepared"}, strings.Join(fails, " | "))
-	} else {
+	c.targetInit(obs.initFails)
+}
+
+// targetInit checks that no target ran before its init hooks finished. A
+// hook failure on a target the product then kept from running (closed, or
+// left paused) is the fail-closed outcome, and a late reply to the resume,
+// which is sent only once every hook finished (or, on a target whose
+// replies are held until it runs, sent its calls), does not mean the target
+// ran unprepared: both are listed but pass. Any other failure fails.
+func (c *checker) targetInit(fails []initFailure) {
+	withheld := map[string]bool{}
+	for _, f := range fails {
+		if f.hook == targets.HookWithheld {
+			withheld[f.target] = true
+		}
+	}
+	var bad, safe []string
+	for _, f := range fails {
+		if f.hook == "resume" || withheld[f.target] {
+			safe = append(safe, f.text)
+		} else {
+			bad = append(bad, f.text)
+		}
+	}
+	switch {
+	case len(bad) > 0:
+		c.add("probe", "probe.target-init", []string{"a target's init hooks failed and it was run anyway, so it may have run unprepared"}, strings.Join(append(bad, safe...), " | "))
+	case len(safe) > 0:
+		c.add("probe", "probe.target-init", nil, fmt.Sprintf("no target ran unprepared; %d withheld, failures: %s", len(withheld), strings.Join(safe, " | ")))
+	default:
 		c.add("probe", "probe.target-init", nil, "every target's init hooks succeeded")
 	}
 }

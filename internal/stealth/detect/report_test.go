@@ -429,3 +429,28 @@ func TestPlatformVersionRule(t *testing.T) {
 		}
 	}
 }
+
+// probe.target-init fails for a target that ran after a failed hook, and
+// passes (listing them) for one the product withheld and for a late reply
+// to the resume.
+func TestTargetInitCheck(t *testing.T) {
+	core := initFailure{target: "A", hook: "core", text: "core of A"}
+	for _, c := range []struct {
+		name  string
+		fails []initFailure
+		want  Status
+	}{
+		{"none", nil, Pass},
+		{"ran after a failed hook", []initFailure{core}, Fail},
+		{"withheld", []initFailure{core, {target: "A", hook: "withheld", text: "A closed"}}, Pass},
+		{"late resume reply", []initFailure{{target: "B", hook: "resume", text: "B resume"}}, Pass},
+		{"another target withheld", []initFailure{core, {target: "B", hook: "withheld", text: "B closed"}}, Fail},
+		{"a later hook failed and it ran", []initFailure{{target: "C", hook: "domrec", text: "C domrec"}}, Fail},
+	} {
+		var ck checker
+		ck.targetInit(c.fails)
+		if len(ck.checks) != 1 || ck.checks[0].ID != "probe.target-init" || ck.checks[0].Status != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, ck.checks, c.want)
+		}
+	}
+}

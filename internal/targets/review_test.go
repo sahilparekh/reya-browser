@@ -63,10 +63,12 @@ func TestReviewCloseResumesTargetsBeingPrepared(t *testing.T) {
 }
 
 // Every target is resumed exactly once, as the last call of its pipeline,
-// whatever its hooks do: succeed, fail, panic, or outlive the deadline.
+// whatever its hooks after the preparing ones do: succeed, fail, panic, or
+// outlive the deadline. (A target whose preparation fails is withheld; see
+// TestUnpreparedTargetIsWithheld.)
 func TestReviewEveryTargetResumedExactlyOnce(t *testing.T) {
 	m, fake, rec := start(t, Options{InitTimeout: 300 * time.Millisecond})
-	m.AddHook(Hook{Name: "fails", Priority: PriorityStealth, Types: []string{"*"}, Run: func(_ context.Context, tg *Target) error {
+	m.AddHook(Hook{Name: "fails", Priority: PriorityNetwork, Types: []string{"*"}, Run: func(_ context.Context, tg *Target) error {
 		if tg.ID()[len(tg.ID())-1]%3 == 0 {
 			return errors.New("boom")
 		}

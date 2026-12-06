@@ -262,7 +262,7 @@ func TestChildFrameAndWorkerHooks(t *testing.T) {
 
 func TestFailingHookStillResumes(t *testing.T) {
 	m, fake, rec := start(t, Options{})
-	m.AddHook(Hook{Name: "broken", Priority: PriorityStealth, Run: func(context.Context, *Target) error {
+	m.AddHook(Hook{Name: "broken", Priority: PriorityNetwork, Run: func(context.Context, *Target) error {
 		return errors.New("boom")
 	}})
 	m.AddHook(Hook{Name: "panics", Priority: PriorityNetwork, Run: func(context.Context, *Target) error {
@@ -291,6 +291,119 @@ func TestFailingHookStillResumes(t *testing.T) {
 	if len(fails) != 2 || fails[0].Data["hook"] != "broken" || fails[1].Data["hook"] != "panics" ||
 		!strings.Contains(fails[0].Data["error"].(string), "boom") {
 		t.Errorf("init failures = %+v", fails)
+	}
+}
+
+// A target paused at start whose preparation fails, or does not finish
+// before the deadline, never runs: a page is closed, a frame or worker stays
+// paused. Either way the outcome is reported. A later hook's failure, a
+// target that was already running, and Close still resume as before.
+func TestUnpreparedTargetIsWithheld(t *testing.T) {
+	m, fake, rec := start(t, Options{InitTimeout: 300 * time.Millisecond})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	later := map[target.ID]bool{}
+	var mu sync.Mutex
+	m.AddHook(Hook{Name: "stealth", Priority: PriorityStealth, Types: []string{"*"}, Run: func(ctx context.Context, tg *Target) error {
+		switch tg.ID() {
+		case "TP", "TR":
+			return errors.New("boom")
+		case "TF":
+			<-release // outlives the deadline, ignoring ctx on purpose
+		}
+		return nil
+	}})
+	m.AddHook(Hook{Name: "later", Priority: PriorityTabs, Types: []string{"*"}, Run: func(_ context.Context, tg *Target) error {
+		mu.Lock()
+		later[tg.ID()] = true
+		mu.Unlock()
+		return nil
+	}})
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, fake, "", "SP", "TP", "page", nil)
+	attach(t, fake, "SP", "SF", "TF", "iframe", nil)
+	// Already running when it attached: there is nothing to withhold.
+	if err := fake.Emit("", "Target.attachedToTarget", map[string]any{
+		"sessionId": "SR", "waitingForDebugger": false,
+		"targetInfo": map[string]any{"targetId": "TR", "type": "page", "title": "", "url": "https://app.test/", "attached": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		sid      target.SessionID
+		id       target.ID
+		withheld bool
+		outcome  string
+	}{{"SP", "TP", true, "closed"}, {"SF", "TF", true, "left paused"}, {"SR", "TR", false, ""}} {
+		tg := waitReady(t, m, c.id)
+		if tg.Withheld() != c.withheld {
+			t.Errorf("%s: withheld = %v", c.id, tg.Withheld())
+		}
+		resumed := countOn(methodsOn(fake, c.sid), "Runtime.runIfWaitingForDebugger")
+		if c.withheld && resumed != 0 || !c.withheld && resumed != 1 {
+			t.Errorf("%s: resumed %d times: %v", c.id, resumed, methodsOn(fake, c.sid))
+		}
+		var held *Event
+		for _, e := range rec.all(EventInitFailed) {
+			if e.TargetID == c.id && e.Data["hook"] == HookWithheld {
+				held = &e
+			}
+		}
+		switch {
+		case !c.withheld && held != nil:
+			t.Errorf("%s: withheld event %+v for a target that ran", c.id, held.Data)
+		case c.withheld && (held == nil || !strings.Contains(held.Data["error"].(string), c.outcome)):
+			t.Errorf("%s: withheld event = %+v, want one saying %q", c.id, held, c.outcome)
+		}
+		mu.Lock()
+		ran := later[c.id]
+		mu.Unlock()
+		if ran == c.withheld {
+			t.Errorf("%s: the later hook ran = %v", c.id, ran)
+		}
+	}
+	var closed []string
+	for _, r := range fake.Requests() {
+		if r.Method == "Target.closeTarget" {
+			var p struct {
+				TargetID string `json:"targetId"`
+			}
+			if err := r.Decode(&p); err != nil || r.SessionID != "" {
+				t.Errorf("close request %+v: %v", r, err)
+			}
+			closed = append(closed, p.TargetID)
+		}
+	}
+	if !slices.Equal(closed, []string{"TP"}) {
+		t.Errorf("closed targets = %v, want only the page", closed)
+	}
+}
+
+// Open reports a tab whose preparation failed as closed instead of loading
+// the URL in it.
+func TestOpenOfWithheldTab(t *testing.T) {
+	m, fake, _ := start(t, Options{})
+	m.AddHook(Hook{Name: "stealth", Priority: PriorityStealth, Run: func(context.Context, *Target) error {
+		return errors.New("boom")
+	}})
+	fake.Handle("Target.createTarget", func(r cdptest.Request) (any, error) {
+		go func() {
+			_ = fake.Emit("", "Target.attachedToTarget", map[string]any{"sessionId": "S1", "waitingForDebugger": true,
+				"targetInfo": map[string]any{"targetId": "T1", "type": "page", "title": "", "url": "about:blank", "attached": true}})
+		}()
+		return map[string]any{"targetId": "T1"}, nil
+	})
+	if err := m.Start(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.Open(ctxT(t), "https://app.test/", OpenOptions{})
+	if action.CodeOf(err) != CodeTabClosed {
+		t.Fatalf("Open = %v, want %s", err, CodeTabClosed)
+	}
+	if n := fake.Count("Page.navigate"); n != 0 {
+		t.Errorf("the withheld tab was navigated %d times", n)
 	}
 }
 

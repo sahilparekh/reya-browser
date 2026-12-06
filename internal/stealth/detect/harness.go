@@ -108,7 +108,7 @@ type Harness struct {
 	audit    *cdp.AuditLog
 	workDir  string
 	ownDir   bool
-	initErrs []string
+	initErrs []initFailure
 
 	// identityOff makes the identity hook do nothing, for the regression
 	// guard that proves the checks notice a target the hook missed.
@@ -267,8 +267,9 @@ func Start(ctx context.Context, o Options) (_ *Harness, err error) {
 		},
 		Emit: func(e targets.Event) {
 			if e.Type == targets.EventInitFailed {
+				hook, _ := e.Data["hook"].(string)
 				h.mu.Lock()
-				h.initErrs = append(h.initErrs, fmt.Sprint(e.Data))
+				h.initErrs = append(h.initErrs, initFailure{target: string(e.TargetID), hook: hook, text: fmt.Sprint(e.Data)})
 				h.mu.Unlock()
 			}
 		},
@@ -381,8 +382,15 @@ func (h *Harness) Audit() *cdp.AuditLog { return h.audit }
 // Headless reports the launch mode.
 func (h *Harness) Headless() bool { return h.opts.Headless }
 
-// initFailures returns the identity or core hook failures so far.
-func (h *Harness) initFailures() []string {
+// initFailure is one target.init_failed event.
+type initFailure struct {
+	target string
+	hook   string // the failed hook, "resume", or targets.HookWithheld
+	text   string
+}
+
+// initFailures returns the init pipeline's failure reports so far.
+func (h *Harness) initFailures() []initFailure {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.initErrs)

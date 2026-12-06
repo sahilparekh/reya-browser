@@ -2,6 +2,7 @@ package shot
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -266,8 +267,19 @@ func TestCaptureMasksSensitiveFields(t *testing.T) {
 		assertMasked(t, "full strips", img, true)
 	})
 	t.Run("unmeasurable frame is masked whole", func(t *testing.T) {
+		// Every cross-site frame's budget has run out before it is asked
+		// anything. (A FrameTimeout of 1ns is not enough on Windows, where
+		// the deadline can still be ahead while the frame answers: then
+		// the frame is measured, and its motion watch, which gets the same
+		// budget, fails.)
+		old := frameBudget
+		frameBudget = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx, cancel
+		}
+		defer func() { frameBudget = old }()
 		s2 := sens
-		s2.FrameTimeout = time.Nanosecond
 		m, err := Measure(tctx(t), s, s2)
 		if err != nil {
 			t.Fatal(err)

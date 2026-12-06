@@ -52,7 +52,7 @@ type observation struct {
 	popupsRan bool
 	popupErr  string
 	world     string
-	initFails []string
+	initFails []initFailure
 	windows   *windowPhase
 }
 

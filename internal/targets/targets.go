@@ -14,9 +14,18 @@
 //     session), page events, lifecycle events and inspector events. Other
 //     packages add their hooks: stealth at PriorityStealth, network capture at
 //     PriorityNetwork, tabs at PriorityTabs.
-//   - Runtime.runIfWaitingForDebugger always runs last, even when a hook
-//     failed or the deadline passed, so no target stays paused. A failure is
-//     reported as a target.init_failed event.
+//   - Runtime.runIfWaitingForDebugger runs last, even when a later hook
+//     (network capture, tabs, ...) failed or the deadline passed in it, so
+//     such a target does not stay paused. A failure is reported as a
+//     target.init_failed event.
+//   - The hooks at PriorityStealth or below prepare what the target's
+//     scripts can observe (the core hook's auto-attach makes its frames and
+//     workers wait for their own preparation). When one of them fails or
+//     does not finish before the deadline, a target that was paused at
+//     start is not run unprepared: a page is closed, any other target (it
+//     cannot be closed over the protocol) stays paused and goes away with
+//     its page. This is reported as a target.init_failed event with hook
+//     "withheld".
 //
 // The registry follows Target.targetCreated, targetInfoChanged,
 // targetDestroyed and the crash events, and answers Check with TAB_CRASHED
@@ -50,6 +59,11 @@ const (
 	PriorityStealth = 10
 	PriorityNetwork = 20
 	PriorityTabs    = 30
+
+	// PriorityPrepared is the highest priority of the hooks that prepare
+	// what a target's scripts can observe: a target paused at start is not
+	// run unless all of them finished (see the package documentation).
+	PriorityPrepared = PriorityStealth
 )
 
 // DefaultInitTimeout bounds the whole init pipeline of one target.
@@ -72,10 +86,18 @@ const (
 	// EventCrashed: a target's renderer crashed. Data: target_id, and status
 	// and error_code when the browser reported them.
 	EventCrashed = "target.crashed"
-	// EventInitFailed: an init hook failed or the init deadline passed. The
-	// target was resumed anyway. Data: target_id, type, hook, error.
+	// EventInitFailed: an init hook failed or the init deadline passed.
+	// Data: target_id, type, hook, error, url and opener (if any). Unless
+	// a hook at PriorityPrepared or below failed, the target was resumed
+	// anyway; if one did and the target was paused at start, a second event
+	// with hook HookWithheld follows: the target was kept from running
+	// (closed, or left paused).
 	EventInitFailed = "target.init_failed"
 )
+
+// HookWithheld is the hook name of the EventInitFailed event that reports a
+// target kept from running because its preparation did not finish.
+const HookWithheld = "withheld"
 
 // Event is something the manager reports to its owner.
 type Event struct {
@@ -167,6 +189,9 @@ type Target struct {
 	// heldUntilResumed).
 	deferred bool
 	ready    chan struct{}
+	// withheld: the target's preparation did not finish, so it was not run
+	// (set before ready is closed).
+	withheld bool
 
 	removers []func() // the manager's handlers on session; guarded by m.mu
 }
@@ -200,8 +225,20 @@ func (t *Target) Info() Info {
 }
 
 // Ready is closed once the init pipeline has finished and the target was
-// told to run.
+// told to run, or was kept from running (see Withheld).
 func (t *Target) Ready() <-chan struct{} { return t.ready }
+
+// Withheld reports, once Ready is closed, whether the target was kept from
+// running because a hook at PriorityPrepared or below failed or did not
+// finish in time (a page is then closed; any other target stays paused).
+func (t *Target) Withheld() bool {
+	select {
+	case <-t.ready:
+		return t.withheld
+	default:
+		return false
+	}
+}
 
 type record struct {
 	info       target.Info
@@ -622,9 +659,11 @@ func (m *Manager) clearCrashed(id target.ID) {
 }
 
 // initTarget runs the hooks for t under one deadline, then resumes it.
-// Whether to resume depends only on whether t's own session is still there:
-// a hook's error (even one about some other session) never leaves a live
-// target paused. Close stops the remaining hooks but still resumes.
+// A hook's error (even one about some other session) never leaves a live
+// target paused, except that a target paused at start whose preparation (a
+// hook at PriorityPrepared or below) failed or did not finish is withheld
+// instead of run unprepared. Close stops the remaining hooks but still
+// resumes.
 func (m *Manager) initTarget(t *Target) {
 	defer m.wg.Done()
 	defer close(t.ready)
@@ -637,7 +676,16 @@ func (m *Manager) initTarget(t *Target) {
 		done <-chan error
 	}
 	var held []running
-	for _, h := range m.hooksFor(t.typ) {
+	hooks := m.hooksFor(t.typ)
+	// unprepared counts the preparing hooks that have not finished (or, on
+	// a held target, sent their calls) without an error.
+	unprepared := 0
+	for _, h := range hooks {
+		if h.Priority <= PriorityPrepared {
+			unprepared++
+		}
+	}
+	for _, h := range hooks {
 		if m.ctx.Err() != nil || sessionEnded(t.session) {
 			break
 		}
@@ -655,7 +703,11 @@ func (m *Manager) initTarget(t *Target) {
 				var finished bool
 				err, finished = m.waitSentOrDone(ctx, t, since, done)
 				if !finished {
+					// Its calls reach the browser before the resume.
 					held = append(held, running{h.Name, done})
+					if h.Priority <= PriorityPrepared {
+						unprepared--
+					}
 					continue
 				}
 			} else {
@@ -663,6 +715,9 @@ func (m *Manager) initTarget(t *Target) {
 			}
 		}
 		if err == nil {
+			if h.Priority <= PriorityPrepared {
+				unprepared--
+			}
 			continue
 		}
 		if sessionEnded(t.session) {
@@ -674,8 +729,18 @@ func (m *Manager) initTarget(t *Target) {
 		if ctx.Err() != nil {
 			break // the shared deadline passed (or Close): skip the remaining hooks
 		}
+		if h.Priority <= PriorityPrepared && t.waiting {
+			break // it is withheld below: the remaining hooks would be wasted
+		}
 	}
 	if sessionEnded(t.session) {
+		return
+	}
+	if unprepared > 0 && t.waiting && m.ctx.Err() == nil {
+		// Running it now would let its scripts see what the preparing
+		// hooks hide. (On Close the target is resumed as before: the
+		// browser is going away with the session.)
+		m.withhold(t)
 		return
 	}
 	// Not bound to m.ctx: a target must be resumed even while the manager
@@ -808,11 +873,43 @@ func waitHook(ctx context.Context, done <-chan error) error {
 	}
 }
 
+// withhold keeps t, whose preparation did not finish, from running: a page
+// is closed (through the browser session, which answers at once); any
+// other target cannot be closed over the protocol and is left paused, so
+// it runs no script and goes away with its page.
+func (m *Manager) withhold(t *Target) {
+	t.withheld = true
+	what := "left paused"
+	if t.typ == "page" {
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		if _, err := cdproto.Call(ctx, m.conn.Browser(), target.CloseTarget, target.CloseTargetParams{TargetID: t.id}); err != nil {
+			what = fmt.Sprintf("left paused (closing it failed: %v)", err)
+		} else {
+			what = "closed"
+		}
+	}
+	msg := "its preparation did not finish, so it was " + what + " instead of run unprepared"
+	m.log.Warn("target withheld", "target", t.id, "type", t.typ, "outcome", what)
+	m.emitInitFailed(t, HookWithheld, msg)
+}
+
 func (m *Manager) initFailed(t *Target, hook string, err error) {
-	m.log.Warn("target init step failed; the target is resumed anyway", "target", t.id, "type", t.typ, "hook", hook, "err", err)
-	m.emit(Event{Type: EventInitFailed, TargetID: t.id, SessionID: t.session.ID(), Data: map[string]any{
-		"target_id": t.id, "type": t.typ, "hook": hook, "error": err.Error(),
-	}})
+	m.log.Warn("target init step failed", "target", t.id, "type", t.typ, "hook", hook, "err", err)
+	m.emitInitFailed(t, hook, err.Error())
+}
+
+// emitInitFailed reports an init failure of t, with where the target came
+// from (its URL and opener), which tells a slow target from a broken one.
+func (m *Manager) emitInitFailed(t *Target, hook, msg string) {
+	data := map[string]any{"target_id": t.id, "type": t.typ, "hook": hook, "error": msg}
+	if i, ok := m.Get(t.id); ok {
+		data["url"] = i.URL
+		if i.OpenerID != "" {
+			data["opener"] = i.OpenerID
+		}
+	}
+	m.emit(Event{Type: EventInitFailed, TargetID: t.id, SessionID: t.session.ID(), Data: data})
 }
 
 // coreHook prepares a page or frame: auto-attach for its own children
@@ -1083,6 +1180,10 @@ func (m *Manager) Open(ctx context.Context, url string, o OpenOptions) (*Target,
 	case <-t.Ready():
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if t.Withheld() {
+		return nil, action.New(CodeTabClosed, "the new tab could not be prepared, so it was closed before it ran",
+			"Open the tab again; if this repeats, the machine may be overloaded.")
 	}
 	if url == "" || url == "about:blank" {
 		return t, nil
