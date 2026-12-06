@@ -344,7 +344,10 @@ func checkAudit(t *testing.T, a *cdp.AuditLog, wantUpdateScreen bool) {
 		case "Emulation.updateScreen":
 			sawUpdate = true
 		case "Emulation.setTimezoneOverride":
-			t.Errorf("time zone override sent; TZ in the environment should do")
+			// Where the browser ignores TZ, the override is the only way.
+			if !tzEnvIgnored(runtime.GOOS) {
+				t.Errorf("time zone override sent; TZ in the environment should do")
+			}
 		}
 	}
 	if !sawUA || !sawWorkerUA {
