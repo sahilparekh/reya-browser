@@ -52,7 +52,11 @@ func (a *Agent) readCore(ctx context.Context, b *runtime.Browser, p tools.ReadPa
 	if err := b.Tabs.Blocked(tab); err != nil {
 		return nil, err
 	}
-	if err := b.EvaluateGuard(ctx, tab); err != nil {
+	// read follows the narrower rule (a document or history entry that holds a secret now), not
+	// the site rule of eval: its text is masked whole, and the agent cannot make the page
+	// transform a value before it is returned. A target selector is still checked against the
+	// site rule (page.Options.ScriptGuard).
+	if err := b.ReadGuard(ctx, tab); err != nil {
 		return nil, err
 	}
 	script := htmlScript

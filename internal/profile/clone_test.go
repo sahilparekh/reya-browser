@@ -120,3 +120,38 @@ func TestUnfinishedClonesAreSweptAtOpen(t *testing.T) {
 		t.Error("a clone in progress or a complete profile was removed")
 	}
 }
+
+// State files named by the caller go with the data into the copy; others stay behind.
+func TestCloneCarriesNamedState(t *testing.T) {
+	unixLocks(t)
+	s, _ := newStore(t)
+	if _, err := s.Create("work", CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Acquire("work", "s_aaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"secret-sites.json": `{"sites":1}`, "other-state.json": "x"} {
+		if err := b.WriteState(name, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Release()
+	if _, err := s.Clone("work", "copy", CloneOptions{CarryState: []string{"secret-sites.json", "scripted-sites.json"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.Root(), "copy", "secret-sites.json"))
+	if err != nil || string(got) != `{"sites":1}` {
+		t.Errorf("carried state = %q, %v", got, err)
+	}
+	if m := permtest.Perm(t, filepath.Join(s.Root(), "copy", "secret-sites.json")); m != 0o600 {
+		t.Errorf("carried state mode %v", m)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root(), "copy", "other-state.json")); !os.IsNotExist(err) {
+		t.Errorf("a state file not named was copied: %v", err)
+	}
+	if _, err := s.Clone("work", "bad", CloneOptions{CarryState: []string{"../x"}}); err == nil {
+		t.Error("a state name with a path was accepted")
+	}
+}

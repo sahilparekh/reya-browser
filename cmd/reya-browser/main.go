@@ -105,6 +105,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if isUnmarkCommand(args) {
 			return runUnmark(args[2:], config.ResolveDirs, stdout, stderr)
 		}
+		if isSecretSitesCommand(args) {
+			return runSecretSites(args[2:], config.ResolveDirs, stdout, stderr)
+		}
 		if isHITLCommand(args) {
 			return runHITL(args, stdout, stderr)
 		}
@@ -162,6 +165,9 @@ Commands:
   secret provide [SESSION NAME]    answer an agent's request for a secret (prompts for it)
   secret log [--json]              show which secrets were used, where and when (never values)
   profile unmark PROFILE SITE…     clear the marks of sites the agent scripted (* for all)
+  profile secret-sites PROFILE [--clear SITE…]
+                                   list (or clear) the sites a secret was typed on, where
+                                   scripts stay refused in the profile's later sessions
   profile cookies PROFILE [--site HOST] [--name NAME] [--format json|netscape] [--values]
                                    export a kept profile's cookies (values only with --values)
   key create NAME | list | revoke ID | rotate ID | test

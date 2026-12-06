@@ -334,6 +334,7 @@ Operator commands for kept profiles, and the agent's `profile` tool.
 ```text
 reya-browser profile check PROFILE SITE [--cookie NAME]… [--json]
 reya-browser profile unmark PROFILE SITE…
+reya-browser profile secret-sites PROFILE [--clear SITE…]
 reya-browser profile cookies PROFILE [--site HOST]… [--name NAME]… [--format json|netscape] [--values]
 reya-browser profile list                    (the agent tool: also get, create, clone,
                                              rename and delete)
@@ -355,6 +356,13 @@ expired or absent.
 `profile unmark PROFILE SITE…` clears the marks left where the agent ran script or rewrote
 responses, so secrets are typed there again. `*` clears every site, and also replaces a marks
 file that cannot be read. See [secrets.md](secrets.md).
+
+`profile secret-sites PROFILE` lists the sites a secret was typed on in sessions of the profile:
+script (`eval`) stays refused on them in its later sessions, because the site's storage may still
+hold the value (see [secrets.md](secrets.md#once-a-secret-is-typed)). `--clear SITE…` forgets
+sites (`*` for all, which also replaces a file that cannot be read); clear a site only once its
+stored data is gone or if you accept the risk. The profile must not be in use. No agent tool or
+route reaches either.
 
 `profile cookies` exports a kept profile's cookies while no session uses it. Without `--values` no
 cookie value is read: names, hosts, flags and expiry only. With `--values` the output holds the

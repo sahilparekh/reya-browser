@@ -98,12 +98,15 @@ type marksSite struct {
 // site, more storage keys for a site than a session keeps: maxKeys) is an error, never read as
 // "nothing marked" and never cut short (a cut list would leave partitions unwiped unseen); the
 // session then refuses to start until the operator replaces the file (profile unmark).
-func parseMarks(data []byte) (marksDoc, error) {
+func parseMarks(data []byte) (marksDoc, error) { return parseSitesDoc(data, "scripted-sites") }
+
+// parseSitesDoc is parseMarks for a sites file of the profile named what in errors.
+func parseSitesDoc(data []byte, what string) (marksDoc, error) {
 	if data == nil {
 		return marksDoc{Version: 1, Sites: map[string]marksSite{}}, nil
 	}
 	bad := func(why string) (marksDoc, error) {
-		return marksDoc{}, errors.New("the scripted-sites file of the profile is not valid: " + why)
+		return marksDoc{}, errors.New("the " + what + " file of the profile is not valid: " + why)
 	}
 	var d marksDoc
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -208,9 +211,23 @@ type marks struct {
 }
 
 // loadMarks reads a kept profile's marks into the session and keeps them written there from
-// now on (auto and refuse mode). It returns a function that stops the writing, for when the
+// now on (auto and refuse mode), and its secret sites (typed.go) in every mode. It returns a function that stops the writing, for when the
 // session lets go of the profile.
 func (s *Service) loadMarks(rt *Session, b *profile.Binding) (func(), error) {
+	stopTyped, err := s.loadTyped(rt, b)
+	if err != nil {
+		return nil, err
+	}
+	stop, err := s.loadScripted(rt, b)
+	if err != nil {
+		stopTyped()
+		return nil, err
+	}
+	return func() { stop(); stopTyped() }, nil
+}
+
+// loadScripted is loadMarks for the scripted-site marks alone.
+func (s *Service) loadScripted(rt *Session, b *profile.Binding) (func(), error) {
 	if b == nil || s.scriptedMode() == ScriptedOff {
 		return func() {}, nil
 	}
@@ -740,6 +757,12 @@ func UnmarkScriptedSites(store *profile.Store, profileName string, sites ...stri
 // site argument that is not a site is an error and nothing changes. A marks file that cannot be
 // read is replaced (no marks) only with "*"; otherwise it is an error.
 func UnmarkScriptedSitesReport(store *profile.Store, profileName string, sites ...string) (UnmarkReport, error) {
+	return clearSitesFile(store, profileName, scriptedFile, "scripted-sites", sites...)
+}
+
+// clearSitesFile clears sites ("*" for all of them) from a sites file of a kept profile (see
+// UnmarkScriptedSitesReport); what names the file in errors.
+func clearSitesFile(store *profile.Store, profileName, file, what string, sites ...string) (UnmarkReport, error) {
 	var r UnmarkReport
 	if len(sites) == 0 {
 		return r, errors.New("name at least one site, or * for all of them")
@@ -759,11 +782,11 @@ func UnmarkScriptedSitesReport(store *profile.Store, profileName string, sites .
 		return r, err
 	}
 	defer b.Release()
-	data, err := b.ReadState(scriptedFile)
+	data, err := b.ReadState(file)
 	if err != nil {
 		return r, err
 	}
-	d, err := parseMarks(data)
+	d, err := parseSitesDoc(data, what)
 	if err != nil {
 		if !wild {
 			return r, fmt.Errorf("%w (name * to replace the file with no marks)", err)
@@ -798,13 +821,13 @@ func UnmarkScriptedSitesReport(store *profile.Store, profileName string, sites .
 	}
 	r.Left = left
 	if !d.All && len(d.Sites) == 0 {
-		return r, b.RemoveState(scriptedFile)
+		return r, b.RemoveState(file)
 	}
 	raw, err := d.encode()
 	if err != nil {
 		return r, err
 	}
-	return r, b.WriteState(scriptedFile, raw)
+	return r, b.WriteState(file, raw)
 }
 
 // CheckSite returns an error when what an operator typed is neither a site (a site, a host or an

@@ -431,7 +431,13 @@ func TestEndToEndAgentFlows(t *testing.T) {
 	if !strings.Contains(text, "Export CSV") {
 		t.Errorf("read links:\n%s", text)
 	}
-	if text = e.must("eval", map[string]any{"expression": "document.title"}); !strings.Contains(text, "Downloads") {
+	// A secret was typed on app.test in this session: eval stays refused on the site, and works
+	// on another one.
+	if text, isErr := e.call("eval", map[string]any{"expression": "document.title"}); !isErr || !strings.Contains(text, "SECRET_EVALUATE_BLOCKED") {
+		t.Errorf("eval on the site a secret was typed on:\n%s", text)
+	}
+	e.must("open", map[string]any{"url": url("evil.test", "/e2e/login")})
+	if text = e.must("eval", map[string]any{"expression": "location.hostname"}); !strings.Contains(text, "evil.test") {
 		t.Errorf("eval:\n%s", text)
 	}
 	e.must("events", map[string]any{"since": 0})
@@ -500,14 +506,17 @@ func TestEndToEndBatchAndRefusals(t *testing.T) {
 
 	// Three fields where the second is refused: the first is typed, the third (a secret allowed
 	// here) is not, and the error names the field and the secret.
-	e.must("open", map[string]any{"url": url("app.test", "/e2e/three")})
-	snap := e.must("snapshot", map[string]any{})
+	// In a session of its own: a secret was typed on app.test in this one, so eval stays refused
+	// there, and the values are read with eval.
+	e.must("session", map[string]any{"action": "create", "name": "three"})
+	e.must("open", map[string]any{"url": url("app.test", "/e2e/three"), "session": "three"})
+	snap := e.must("snapshot", map[string]any{"session": "three"})
 	acct, partner, pw := ref(t, snap, "textbox", "Account"), ref(t, snap, "textbox", "Partner key"), ref(t, snap, "textbox", "Password")
-	text, isErr = e.call("fill", map[string]any{"fields": map[string]any{acct: "acme", partner: "<secret>EVIL_ONLY</secret>", pw: "<secret>APP_PASS</secret>"}})
+	text, isErr = e.call("fill", map[string]any{"fields": map[string]any{acct: "acme", partner: "<secret>EVIL_ONLY</secret>", pw: "<secret>APP_PASS</secret>"}, "session": "three"})
 	if !isErr || !strings.Contains(text, partner) || !strings.Contains(text, "EVIL_ONLY") {
 		t.Fatalf("three fields:\n%s", text)
 	}
-	vals := e.must("eval", map[string]any{"expression": "['account','partner','pw'].map((id, i) => i ? document.getElementById(id).value.length : document.getElementById(id).value).join('|')"})
+	vals := e.must("eval", map[string]any{"expression": "['account','partner','pw'].map((id, i) => i ? document.getElementById(id).value.length : document.getElementById(id).value).join('|')", "session": "three"})
 	if !strings.Contains(vals, "acme|0|0") {
 		t.Errorf("field values after the refusal:\n%s", vals)
 	}

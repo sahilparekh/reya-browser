@@ -346,6 +346,23 @@ type Secrets struct {
 	//
 	// off: marks last only as long as the session, and secrets are refused on a marked site.
 	ScriptedSites string `toml:"scripted_sites"`
+	// EvalGuard is how long script (eval) stays refused once a secret was typed.
+	//
+	// site (the default): once a secret has been typed on a site, eval is refused for the rest
+	// of the session on every tab that is on that site or can reach it (its frames, and the tabs
+	// linked to it by an opener), and copy, cut and drag of selected text are refused there too.
+	// A site counts by its registrable domain (example.com covers app.example.com). With a kept
+	// profile the sites are stored beside it and apply to its later sessions, until an operator
+	// clears them with `reya-browser profile secret-sites`.
+	//
+	// document: the older, weaker rule. Eval is refused only while a tab can reach the page, or
+	// the history entry, a secret was typed into, and is allowed again once the tab shows another
+	// one. It gives up protection against everything the site kept: a form sent with GET puts the
+	// value in the next page's address, and pages commonly keep what was typed in session or
+	// local storage, IndexedDB, cookies or window.name, or echo it back from the server. Script on
+	// the next page of the site, or in a later session of a kept profile, can then read the value
+	// and return it in a form masking does not recognise.
+	EvalGuard string `toml:"eval_guard"`
 }
 
 // MCP configures the MCP server.
@@ -638,7 +655,7 @@ func Default(d Dirs) Config {
 		Downloads: Downloads{Dir: filepath.Join(d.Data, "downloads")},
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
 			RedactHeaders: []string{}, RedactKeys: []string{}},
-		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto"},
+		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto", EvalGuard: "site"},
 		MCP:       MCP{Tools: "all", MaxTokens: 3000},
 		Update:    Update{Check: true, Channel: "stable"},
 		Webhooks:  Webhooks{URLs: []string{}, Events: []string{}, Timeout: Duration(10 * time.Second), MaxAttempts: 8, QueueSize: 1000},
@@ -762,6 +779,8 @@ func (c *Config) Validate() error {
 	oneOf("secrets.source", c.Secrets.Source, "vault", "host", "vault+host", "off")
 	c.Secrets.ScriptedSites = strings.ToLower(strings.TrimSpace(c.Secrets.ScriptedSites))
 	oneOf("secrets.scripted_sites", c.Secrets.ScriptedSites, "auto", "refuse", "off")
+	c.Secrets.EvalGuard = strings.ToLower(strings.TrimSpace(c.Secrets.EvalGuard))
+	oneOf("secrets.eval_guard", c.Secrets.EvalGuard, "site", "document")
 	if c.MCP.MaxTokens < 1 || c.MCP.MaxTokens > MaxObservationTokens {
 		bad("mcp.max_tokens", "%d must be between 1 and %d", c.MCP.MaxTokens, MaxObservationTokens)
 	}

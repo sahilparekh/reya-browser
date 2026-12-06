@@ -3470,7 +3470,7 @@
     {
       "code": "SECRET_EVALUATE_BLOCKED",
       "http_status": 200,
-      "meaning": "Page script evaluation while a field holds a filled secret.",
+      "meaning": "Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret was typed on the site this session (or a page holds one now).",
       "packages": [
         "vault"
       ]
@@ -4189,6 +4189,7 @@
       "scripted.marks_unsaved",
       "secret.provided",
       "secret.requested",
+      "secret.sites_unsaved",
       "session.closed",
       "session.crashed",
       "session.created",
@@ -4910,6 +4911,15 @@
         "REYA_BROWSER_SECRETS_SCRIPTED_SITES"
       ],
       "doc": "What happens when a secret is asked for on a site where the agent ran script (eval) or served content it wrote (a mock or modify route). Such a site is marked; the marks of a kept profile are stored beside it and outlive the session. auto (the default): before the first secret there, the site is cleaned and the fill is answered with SECRET_SITE_CLEANED, to be retried on the fresh page. Cleaning removes every mock and modify route of the session (block-only routes stay) and accepts no new one until a secret is typed or the agent runs script again; replaces every tab with a frame on the site by a fresh tab at the same address (new tab labels, no history, no window.name or session storage; popups those tabs opened are closed); wipes the site's service workers, cache storage, local storage, IndexedDB and other script-reachable storage (cookies are kept), also what its frames stored while other sites framed it; and clears the browser's HTTP cache. A site marked again while its fresh tabs load, or a fresh page of it that a service worker still answered, makes the cleaning fail; a failed cleaning keeps the mark. When the marks say every site (the sites could not be told), every site open or marked in the session is cleaned. Known limits: a site that keeps its login in storage (not in cookies) may sign the user out; unsaved page state on that site (half-filled forms, a POST result) is lost; script the agent got stored on the site's own servers is not removed; only the site's addresses seen in this browser, and its framed storage under top-level sites seen in the session or when it was marked, are wiped; the HTTP cache is cleared for every site. refuse: secrets stay refused on a marked site (SECRET_DOCUMENT_SCRIPTED), in later sessions of the profile too, until an operator clears the mark with `reya-browser profile unmark`. off: marks last only as long as the session, and secrets are refused on a marked site."
+    },
+    {
+      "key": "secrets.eval_guard",
+      "type": "string",
+      "default": "\"site\"",
+      "env": [
+        "REYA_BROWSER_SECRETS_EVAL_GUARD"
+      ],
+      "doc": "How long script (eval) stays refused once a secret was typed. site (the default): once a secret has been typed on a site, eval is refused for the rest of the session on every tab that is on that site or can reach it (its frames, and the tabs linked to it by an opener), and copy, cut and drag of selected text are refused there too. A site counts by its registrable domain (example.com covers app.example.com). With a kept profile the sites are stored beside it and apply to its later sessions, until an operator clears them with `reya-browser profile secret-sites`. document: the older, weaker rule. Eval is refused only while a tab can reach the page, or the history entry, a secret was typed into, and is allowed again once the tab shows another one. It gives up protection against everything the site kept: a form sent with GET puts the value in the next page's address, and pages commonly keep what was typed in session or local storage, IndexedDB, cookies or window.name, or echo it back from the server. Script on the next page of the site, or in a later session of a kept profile, can then read the value and return it in a form masking does not recognise."
     },
     {
       "key": "mcp.tools",
@@ -5716,6 +5726,12 @@
     {
       "command": "profile unmark",
       "flags": []
+    },
+    {
+      "command": "profile secret-sites",
+      "flags": [
+        "clear"
+      ]
     },
     {
       "command": "profile cookies",

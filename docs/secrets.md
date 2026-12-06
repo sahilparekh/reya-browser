@@ -239,24 +239,90 @@ cannot be recognised and is not masked. When the service cannot compute the mask
 screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.
 
 Typed text that holds a stored value in clear, on a site the secret does not allow, is refused with
-`SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself. Page script
-evaluation while a field holds a filled secret is refused with `SECRET_EVALUATE_BLOCKED`.
+`SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself.
 
-A field holds the secret beyond the page it was typed into. When a page is reloaded, or reached again through the
-tab's history (back, forward) without coming from the browser's back-forward cache, the browser loads it anew and
-puts back what its text fields held; password fields are not refilled, but a secret typed into a text field (an
-API key, a one-time code, a user name) is, in the top-level page and in its frames alike. So the guard follows the
-tab's history entry as well as the page: a tab holds a secret while it shows a document a secret was typed into, or
-the history entry such a document was on (including the entries it moved to by itself, with `pushState` or a
-fragment). Concretely:
+### Once a secret is typed
 
-- It is up from the fill on, across reloads of that page and whenever back or forward returns the tab to that entry.
-- It lifts when the tab shows another entry: the submitted form led to the next page, the agent opened another
-  address, or went back or forward to an entry where nothing was typed. Opening the same address again makes a new
-  entry, where nothing was typed, so the guard is down there.
-- An entry is forgotten when it leaves the tab's history (the tab navigates on from an earlier entry, or closes).
-- If the tab's history cannot be read when the secret is about to be typed, nothing is typed; if it cannot be read
-  when the guard is checked, the guard is up.
+A value typed into a page does not stay in the field it was typed into. A form sent with GET puts it in the next
+page's address; pages keep drafts of their forms in session or local storage, IndexedDB, cookies or `window.name`;
+servers echo it back on later pages. Script on any page of the site could read it there and return it reversed,
+sliced or encoded, past the masking. So the rule is about the site and the session, not the page:
+
+- **Which sites.** A site holds a secret from the moment a secret is typed on it: into a field by `fill` or
+  `act type`, as a one-time code, or as the answer to a prompt in `dialog`. Every site of the field's frame chain
+  counts (a sign-in frame of `idp.example` inside a page of `app.example` makes both hold it). A site also holds it
+  from the moment the session is seen to send a stored value to it (a request whose address, fragment included, or
+  body holds one in a form masking recognises, as a GET form or a redirect to another site does), or a tab is
+  found showing one in its address, title or history state when a guard is checked. A site is a registrable
+  domain: `app.example.com`, `login.example.com` and `example.com` are one site, since they share cookies set for
+  the domain and can reach each other's documents. A frame whose site cannot be told makes every site hold the secret.
+- **What is refused.** On every tab that is on such a site or can reach one (a frame of it in the tab, or a tab
+  linked to it by an opener, in either direction), for the rest of the session: `eval`
+  (`SECRET_EVALUATE_BLOCKED`), the selectors and replay lookups described in
+  [Questions about the page](#questions-about-the-page), mock and modify routes answering the tab's requests or
+  any request to the site (the request fails instead), and moving text out with the keyboard or the mouse (see
+  [Copy, paste and drag](#copy-paste-and-drag)). When the tab's sites cannot be read, it is refused too. Text
+  conditions (`text=`, `role=…[name=…]`, `wait` for text, title or URL) always compare masked text.
+- **What still works there:** `snapshot`, `read` (below), refs from a snapshot, `role=` and `text=` targets,
+  `click`, `fill`, `act type`, `wait`, screenshots. A tab on another site, that no tab of the site opened and that
+  no tab of the site was opened from, is not affected.
+- **For how long.** Until the session ends. A kept profile stores the sites beside it (`secret-sites.json`, readable
+  by its owner only; it holds sites, never a value), and its later sessions start with them, because the site's
+  storage may still hold what it kept. See and clear them with
+  `reya-browser profile secret-sites PROFILE [--clear SITE…]` while no session uses the profile (no agent tool or
+  route reaches it); clear a site only once its stored data is gone, or if you accept the risk. A copy of the
+  profile (`profile` tool, `clone`) takes the file along; deleting the profile removes it. A throwaway profile's storage is deleted with it, and so are its sites. If the file cannot
+  be read, sessions on the profile refuse to start until it is cleared (`--clear '*'`).
+
+`read` keeps a narrower rule, because it cannot be made to transform a value: it returns the page's text in one of
+a few fixed conversions (markdown, text, HTML), masked whole, and runs nothing the agent wrote. It is refused (with
+`SECRET_EVALUATE_BLOCKED`) only while the tab can reach a page that holds a typed secret right now:
+
+- the document a secret was typed into, across reloads of that page and whenever back or forward returns the tab to
+  that history entry (the browser loads it anew and puts back what its text fields held: password fields are not
+  refilled, but a secret typed into a text field is, in the top-level page and in its frames alike), including the
+  entries it moved to by itself with `pushState` or a fragment;
+- a site that held a secret when the session's browser was restarted after a crash, for the rest of the session.
+
+An entry is forgotten when it leaves the tab's history (the tab navigates on from an earlier entry, or closes). If
+the tab's history cannot be read when the secret is about to be typed, nothing is typed; if it cannot be read when
+the guard is checked, the guard is up. A `read` whose `target` is a selector is checked against the site rule like
+any other selector.
+
+**The operator's opt-out.** `secrets.eval_guard = "document"` (or `REYA_BROWSER_SECRETS_EVAL_GUARD=document`) brings
+back the older rule for `eval`, selectors, routes, copy, cut and drag: refused only while the tab can reach a page
+or history entry that holds the secret (the `read` rule above), allowed again once the tab shows another entry or
+a fresh visit of the page. It gives up everything the site kept: the next page of a GET form, the site's storage,
+cookies, `window.name` and pages the server echoes the value into, in this session and in later sessions of a kept
+profile, are all open to script, which can return the value in a form masking does not recognise. The sites are
+still recorded and stored, and paste stays refused as below. Only the operator can set it (configuration file,
+environment or flag); no tool argument changes it.
+
+### Copy, paste and drag
+
+Text moved through the clipboard or by dragging is not typed text, so the site rules never see it: a value copied
+from a field on one site and pasted on another would be readable there by `eval`. So:
+
+- On a tab where `eval` is refused (above), copy and cut chords in `act press` (and in `batch` steps and replays)
+  are refused with `SECRET_EVALUATE_BLOCKED`, in every spelling: Control or Meta with C or X (with any other
+  modifier), `ControlOrMeta+C`, Control+Insert, Shift+Delete, and the macOS editing commands sent with a chord.
+  Select-all is not refused: selecting moves nothing.
+- On such a tab, a drag (`act drag`) that starts on a form field or an editable element, or while text is selected,
+  is refused, and so is a raw `act mouse` press while text is selected (pressing on a selection starts dragging it).
+  Other drags work.
+- Paste chords (Control or Meta with V, Shift+Insert, the macOS paste commands) are refused on every tab of a
+  session that has typed a secret (or whose kept profile carries secret sites), since what the clipboard holds
+  cannot be told; and in every session with a window, whose clipboard is the person's own and may hold a password
+  they copied. On Linux a middle click pastes the primary selection, so a middle click is refused in the same
+  sessions. A headless session that has typed no secret may paste: headless Chrome keeps a clipboard of its own, apart
+  from the desktop's.
+- No tool grants a page the clipboard permissions (`clipboard-read`, `clipboard-write`), and the service grants
+  none at launch (the `permissions` setting of a new session is stored, not applied, in this release). A page's own
+  script needs such a permission and the focus to read the clipboard; in a session with a window, the browser asks
+  the person, and no agent tool can answer the browser's own permission prompt.
+- In a session with a window, a copy writes the person's real clipboard, and a paste would read it; that is one
+  reason paste is refused there. On Linux, selecting text in a page's text field also sets the desktop's primary
+  selection, which other programs on the desktop (not the agent) can paste with a middle click.
 
 The browser's autofill and autocomplete are turned off in every profile the service launches (with the password
 manager), so a value typed into a submitted form is not kept by the browser and offered in another page's field.
@@ -268,7 +334,7 @@ masked. Many pages copy what is typed into an input's `value` attribute (React d
 `css=#pw[value^="a"]` would ask whether a typed password starts with "a". The service therefore answers such
 questions only as far as a snapshot would:
 
-- While a tab can reach a page that holds a typed secret (the same rule as for `eval` above), a target or wait that
+- On a tab where `eval` is refused (see [Once a secret is typed](#once-a-secret-is-typed)), a target or wait that
   tests what elements hold is refused with `SECRET_EVALUATE_BLOCKED`, in every tool that takes a selector (`click`,
   `fill`, `act`, `wait`, `screenshot`, `snapshot` scope, and the steps of a `batch`): any XPath; any CSS
   attribute selector that tests part of a value (`~=`, `|=`, `^=`, `$=`, `*=`) or takes a flag (`i`, `s`); `=` on
@@ -296,7 +362,7 @@ questions only as far as a snapshot would:
   value that would be masked (the request goes on unchanged), since whether a rule applied can be seen; a rule
   without a `url` pattern applies as usual.
 
-What is not covered: while no field holds a typed secret, CSS attribute selectors and XPath are not refused, so on
+What is not covered: on a tab where `eval` is allowed, CSS attribute selectors and XPath are not refused, so on
 a page that displays a stored value (an API key on a settings page, say) a selector such as
 `xpath=//p[starts-with(., 'ab')]` can still test guesses of it one character at a time, though snapshots and page
 text mask it. Preventing that would mean refusing ordinary selectors on every page, and refusing only the ones that
@@ -356,7 +422,20 @@ the proxy, so the browser never sees the credentials. See [Stealth](stealth.md#p
 - Proxy credentials: they stay in the service's forwarder; the browser and the agent see neither.
 - The vault key, the operator token and the dashboard's sign-in link.
 
-The limits: a screenshot can show a secret drawn in a canvas, an image or a video; a page the agent may reach
-can display a value it learned some other way; and while no field holds a typed secret, a CSS attribute selector or
-an XPath can test guesses of a value such a page displays (see [Questions about the page](#questions-about-the-page)).
+The limits, which the rules above do not close:
+
+- A screenshot can show a secret drawn in a canvas, an image or a video, and a page can draw a typed value that
+  way.
+- A site that displays a typed value back as text in a form masking does not recognise (reversed, hashed, split by
+  markup it does not join, or partly) shows it in snapshots and `read`, though no agent script can make it do so.
+- A value the site sends on in a form masking does not recognise (hashed, encrypted, or inside a request body the
+  browser does not report, such as a large upload), or that its servers pass to another site, does not make the
+  receiving site hold the secret: script there is allowed.
+- A site that never received a typed value but displays a stored one (a settings page showing an API key) is open
+  to `eval`, and to CSS attribute selectors and XPath that test guesses (see
+  [Questions about the page](#questions-about-the-page)).
+- With `secrets.eval_guard = "document"`, everything listed under the opt-out above.
+- In a session with a window, the person's own clipboard and, on Linux, the desktop's primary selection are shared
+  with other programs.
+
 Grant each secret the narrowest sites and sessions that work.

@@ -33,7 +33,7 @@ const (
 	CodeTargetChanged action.Code = "SECRET_TARGET_CHANGED"
 	// CodePlaintextDenied: typed text holds a stored value in clear on a non-allowed origin.
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
-	// CodeEvaluateBlocked: page script evaluation while a field holds a filled secret.
+	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret was typed on the site this session (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
 	// CodeRequestDeclined: the human declined the request.
 	CodeRequestDeclined action.Code = "SECRET_REQUEST_DECLINED"
@@ -92,7 +92,7 @@ var hints = map[action.Code]string{
 	CodeTargetNotEditable:     "take a new snapshot and target an editable field",
 	CodeTargetChanged:         "check the page again, then retry",
 	CodePlaintextDenied:       "use the <secret>NAME</secret> placeholder",
-	CodeEvaluateBlocked:       "submit the form or navigate first",
+	CodeEvaluateBlocked:       "use snapshot, refs, click and fill here; scripts stay refused on the site for the session",
 	CodeRequestDeclined:       "do not ask for this secret again",
 	CodeRequestTimeout:        "the request stays open; call again later",
 	CodeRequestLimit:          "wait for an open request to be answered",

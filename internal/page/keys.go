@@ -49,6 +49,9 @@ func (p *Page) Press(ctx context.Context, o PressOptions) *action.Result {
 		if n < 1 || n > 50 {
 			return action.InvalidArgs("press", "repeat", "must be between 1 and 50", "1")
 		}
+		if err := p.clipboardKeys(ctx, chords); err != nil {
+			return err
+		}
 		if strings.TrimSpace(o.Target) != "" {
 			sp, err := o.spec()
 			if err != nil {

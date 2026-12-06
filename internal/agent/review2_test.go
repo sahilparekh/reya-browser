@@ -84,7 +84,9 @@ func TestReviewPromptGuardAfterBackNavigation(t *testing.T) {
 	r.must("dialog", `{"action":"accept","text":"<secret>APP_PASS</secret>"}`)
 	r.call("eval", `{"expression":"1"}`) // blocked; records the prompt's document
 	r.must("open", `{"url":"https://app.test/r2/plain"}`)
-	r.must("eval", `{"expression":"1"}`) // the guard sees a new document and forgets the prompt
+	// The guard sees a new document and forgets the prompt's document; the site rule keeps eval
+	// refused on the site anyway.
+	r.call("eval", `{"expression":"1"}`)
 	r.must("open", `{"go":"back"}`)
 	text, res := r.call("eval", `{"expression":"typeof window.kept === 'string' ? window.kept.split('').reverse().join('') : 'gone'"}`)
 	if !res.IsError() && strings.Contains(text, reverse(reviewPass)) {

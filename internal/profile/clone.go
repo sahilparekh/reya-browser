@@ -27,6 +27,10 @@ type CloneOptions struct {
 	// NewFingerprint returns a fresh fingerprint id for FingerprintNew. Nil leaves the id empty,
 	// so the stealth layer assigns one at first launch.
 	NewFingerprint func() string
+	// CarryState names state files beside the profile (see WriteState) that go with its data
+	// into the copy: what Reya Browser keeps about the sites in that data. Missing ones are
+	// skipped.
+	CarryState []string
 }
 
 // skipCopy reports whether a file or directory of a profile is left out of a clone: the
@@ -107,6 +111,25 @@ func (s *Store) Clone(name, to string, o CloneOptions) (_ Info, err error) {
 
 	if err := copyTree(src.UserDataDir(), filepath.Join(toDir, UserDataDir)); err != nil {
 		return Info{}, err
+	}
+	for _, st := range o.CarryState {
+		if err := stateName(st); err != nil {
+			return Info{}, err
+		}
+		from := filepath.Join(src.Dir(), st)
+		fi, err := os.Lstat(from)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Info{}, ioErr(err, "read "+from)
+		}
+		if !fi.Mode().IsRegular() {
+			return Info{}, action.New(CodePathRefused, "refusing to copy "+from+": it is not a regular file", "Remove it.")
+		}
+		if err := copyFile(from, filepath.Join(toDir, st)); err != nil {
+			return Info{}, err
+		}
 	}
 	m.Name = toName
 	m.CreatedAt = s.now().UTC()

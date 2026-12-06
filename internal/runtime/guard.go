@@ -17,10 +17,14 @@ import (
 
 // Two rules keep a secret away from code the agent wrote.
 //
-// The evaluate guard: while any tab of the session holds a secret, no caller-supplied script
-// runs and no raw page text is read on any tab that can reach that tab's documents (see
-// reach.go). Script could read the value back in a form no masker recognises (reversed,
-// sliced, encoded, or sent elsewhere).
+// The evaluate guard: no caller-supplied script runs on a tab that is on, or can reach, a site a
+// secret was typed on in this session or an earlier session of its kept profile (the site rule,
+// typed.go; secrets.eval_guard = document narrows it to the next paragraph). Script could read
+// the value back in a form no masker recognises (reversed, sliced, encoded, or sent elsewhere),
+// from the field or from wherever the site kept it. Besides, while any tab of the session holds
+// a secret, no raw page text is read on any tab that can reach that tab's documents (ReadGuard,
+// see reach.go), and with secrets.eval_guard = document that is also the whole of the rule for
+// script.
 //
 // Taint (taint.go): a site on which the agent ran script (eval) or served content it wrote (a
 // mock or modify route) is tainted for the rest of the session, and no secret is typed into a
@@ -284,7 +288,19 @@ func (b *Browser) forget(tab string) {
 	}
 }
 
-func evaluateBlocked(here bool) error {
+func evaluateBlocked(here, siteRule bool) error {
+	if siteRule {
+		// Script stays refused on the site for the session (typed.go); this is the read tool's
+		// narrower rule.
+		if here {
+			return action.New(vault.CodeEvaluateBlocked,
+				"a field on this page holds a secret, so raw reads of the page are refused on this tab until it shows another page",
+				"Use snapshot to look at the page meanwhile, and act with refs, click or fill; read works again once the tab shows another page.")
+		}
+		return action.New(vault.CodeEvaluateBlocked,
+			"another tab of this session holds a secret, and this tab can reach that page (it opened it, was opened by it, or is on the same site), so raw reads of the page are refused here",
+			"Use snapshot to look at this page meanwhile; read works again once that tab shows another page.")
+	}
 	if here {
 		return action.New(vault.CodeEvaluateBlocked,
 			"a field on this page holds a secret, so scripts and raw reads are refused on this tab until it loads another page",
@@ -301,9 +317,33 @@ func evaluateBlocked(here bool) error {
 // the guard while holding a request, so it can afford to wait longer than frameReadTimeout.
 const guardReadTimeout = 10 * time.Second
 
-// EvaluateGuard refuses caller-supplied script and raw reads on a tab ("" means the active tab)
-// that can reach a document holding a secret.
+// EvaluateGuard refuses caller-supplied script on a tab ("" means the active tab), and the
+// selectors that test what elements hold (see page.Options.ScriptGuard). With the site rule (the
+// default, typed.go) that is every tab on, or reaching, a site a secret was typed on in this
+// session or an earlier session of its kept profile; in every mode it is also every tab that can
+// reach a document or history entry holding a secret (ReadGuard).
 func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
+	if tab == "" {
+		tab = b.Tabs.ActiveTab()
+	}
+	if _, err := b.Tabs.Target(tab); err != nil {
+		b.forget(tab)
+		return nil // the caller reports the missing tab
+	}
+	if b.rt.svc.siteRule() {
+		if err := b.typedGuard(ctx, tab); err != nil {
+			return err
+		}
+	}
+	return b.ReadGuard(ctx, tab)
+}
+
+// ReadGuard refuses raw reads of page text (the read tool) on a tab ("" means the active tab)
+// that can reach a document holding a secret: a field a secret is in now, the history entry it
+// was typed in, a prompt answer, or a site carried over from an earlier browser of the session.
+// It is narrower than EvaluateGuard: what read returns is masked whole, and the agent cannot
+// make the page transform it.
+func (b *Browser) ReadGuard(ctx context.Context, tab string) error {
 	if tab == "" {
 		tab = b.Tabs.ActiveTab()
 	}
@@ -323,7 +363,7 @@ func (b *Browser) EvaluateGuard(ctx context.Context, tab string) error {
 	r := b.reacherWithin(ctx, guardReadTimeout)
 	for _, h := range holders {
 		if r.reaches(tab, h) {
-			return evaluateBlocked(h == tab)
+			return evaluateBlocked(h == tab, b.rt.svc.siteRule())
 		}
 	}
 	return nil

@@ -49,6 +49,12 @@ type Session struct {
 	// carried is the sites that held a secret when an earlier browser of the session went away
 	// (see carryHeld).
 	carried taintSet
+	// typed is the sites that held a secret in this session, or in an earlier session of its kept
+	// profile (see typed.go); typedHere is set once this session typed a secret. typedStore keeps
+	// typed beside a kept profile.
+	typed      taintSet
+	typedHere  atomic.Bool
+	typedStore marks
 	// routeHold is set from the start of a cleaning until the session next types a secret or
 	// the agent runs script again: no new mock or modify route is accepted meanwhile (see
 	// scripted.go).
@@ -117,7 +123,7 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	rt.Recorder = network.New(network.Config{
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
-		OnDocument: rt.pace.observe, Private: rt.private,
+		OnDocument: rt.pace.observe, OnRequest: rt.observeRequest, Private: rt.private,
 	})
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
 		BeforeChange: rt.beforeChange})
@@ -302,6 +308,9 @@ func (rt *Session) Notices() []action.Notice {
 	if n := rt.marksNotice(); n != nil {
 		out = append(out, *n)
 	}
+	if n := rt.typedNotice(); n != nil {
+		out = append(out, *n)
+	}
 	if n := rt.proxyNoticeLocked(); n != nil {
 		out = append(out, *n)
 	}
@@ -405,19 +414,20 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		return e.p, tab, nil
 	}
 	p, err := page.New(tg, page.Options{
-		Manager:       b.inst.Targets,
-		Worlds:        b.inst.Worlds,
-		Driver:        b.rt.driver(tab, tg.Session()),
-		Platform:      input.HostPlatform,
-		Network:       b.rt.Recorder,
-		TextTransform: b.rt.transform(tab),
-		SecretArmed:   b.rt.armed(tab),
-		SecretField:   b.rt.markSecretField,
-		ScriptGuard:   func(ctx context.Context) error { return b.EvaluateGuard(ctx, tab) },
-		Mask:          b.rt.svc.Mask,
-		Tab:           tab,
-		Activation:    activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
-		Logger:        b.rt.svc.log,
+		Manager:        b.inst.Targets,
+		Worlds:         b.inst.Worlds,
+		Driver:         b.rt.driver(tab, tg.Session()),
+		Platform:       input.HostPlatform,
+		Network:        b.rt.Recorder,
+		TextTransform:  b.rt.transform(tab),
+		SecretArmed:    b.rt.armed(tab),
+		SecretField:    b.rt.markSecretField,
+		ScriptGuard:    func(ctx context.Context) error { return b.EvaluateGuard(ctx, tab) },
+		ClipboardGuard: b.rt.ClipboardGuard(tab),
+		Mask:           b.rt.svc.Mask,
+		Tab:            tab,
+		Activation:     activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
+		Logger:         b.rt.svc.log,
 	})
 	if err != nil {
 		return nil, tab, err

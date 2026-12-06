@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -379,6 +380,7 @@ type cdpResponse struct {
 
 type cdpRequest struct {
 	URL             string       `json:"url"`
+	URLFragment     string       `json:"urlFragment"`
 	Method          string       `json:"method"`
 	Headers         jsonv2.Value `json:"headers"`
 	HasPostData     bool         `json:"hasPostData"`
@@ -409,6 +411,9 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	sid := ts.t.ID()
+	if f := r.cfg.OnRequest; f != nil {
+		defer f(requestSeen(p.Request)) // runs after the unlock below
+	}
 	var doc *DocumentResponse
 	defer func() { r.reportDocument(doc) }() // runs after the unlock below
 	r.mu.Lock()
@@ -741,6 +746,23 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 	doc := r.documentLocked(ts, e)
 	r.mu.Unlock()
 	r.reportDocument(doc)
+}
+
+// requestSeen is what OnRequest is told of a request: its address with the fragment, and the
+// body as far as the browser reported it.
+func requestSeen(q cdpRequest) RequestSeen {
+	rs := RequestSeen{URL: q.URL + q.URLFragment, BodyUnknown: q.HasPostData && len(q.PostDataEntries) == 0}
+	var body []byte
+	for _, e := range q.PostDataEntries {
+		b, err := base64.StdEncoding.DecodeString(e.Bytes)
+		if err != nil {
+			rs.BodyUnknown = true
+			continue
+		}
+		body = append(body, b...)
+	}
+	rs.Body = body
+	return rs
 }
 
 // documentLocked returns e as a main-frame document response of a tab, or nil.

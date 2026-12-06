@@ -265,7 +265,7 @@ func (a *Agent) profile(ctx context.Context, c *tools.Call) (*tools.Result, erro
 	case "create":
 		data, err = st.Create(p.Name, profile.CreateOptions{})
 	case "clone":
-		data, err = st.Clone(p.Name, p.To, profile.CloneOptions{})
+		data, err = st.Clone(p.Name, p.To, profile.CloneOptions{CarryState: runtime.ProfileSiteState()})
 	case "rename":
 		data, err = st.Rename(p.Name, p.To)
 	case "delete":

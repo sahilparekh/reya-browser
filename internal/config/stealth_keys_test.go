@@ -102,3 +102,21 @@ func TestScriptedSitesKey(t *testing.T) {
 		t.Errorf("a bad mode: %v", err)
 	}
 }
+
+// secrets.eval_guard: site by default; one of site, document.
+func TestEvalGuardKey(t *testing.T) {
+	c := Default(testDirs(t))
+	if c.Secrets.EvalGuard != "site" {
+		t.Errorf("default = %q", c.Secrets.EvalGuard)
+	}
+	l, err := rload(t, "[secrets]\neval_guard = \"Document\"\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Config.Secrets.EvalGuard != "document" {
+		t.Errorf("loaded = %q", l.Config.Secrets.EvalGuard)
+	}
+	if _, err := rload(t, "[secrets]\neval_guard = \"never\"\n", nil); err == nil || !strings.Contains(err.Error(), "secrets.eval_guard") {
+		t.Errorf("a bad value: %v", err)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/runtime"
 )
 
 // The evaluate guard follows the document a secret was typed into: it drops when that document
@@ -68,40 +70,49 @@ func sec3RestorePages(r *rig) {
 }
 
 // A reload loads a new document into the same history entry, and the browser refills its text
-// fields; going back and forward reaches the entry again. The guard is up whenever the tab shows
-// the entry the secret was typed in, and down on the other entries.
+// fields; going back and forward reaches the entry again. With the site rule (the default) the
+// guard stays up on every page of the site; with secrets.eval_guard = document it is up whenever
+// the tab shows the entry the secret was typed in, and down on the other entries.
 func TestReviewGuardFollowsReloadAndHistory(t *testing.T) {
-	r := startRig(t)
-	sec3RestorePages(r)
-	blocked := func(when string) {
-		t.Helper()
-		text, res := r.call("eval", sec3ReadKey)
-		if strings.Contains(text, reverse(reviewPass)) {
-			t.Errorf("%s: eval read the typed secret (reversed):\n%s", when, text)
-		}
-		if codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
-			t.Errorf("%s: eval code %q, want SECRET_EVALUATE_BLOCKED:\n%s", when, codeOf(res), text)
-		}
+	for _, mode := range []string{runtime.EvalGuardSite, runtime.EvalGuardDocument} {
+		t.Run(mode, func(t *testing.T) {
+			r := startRigWith(t, func(o *runtime.Options) { o.Config.Secrets.EvalGuard = mode })
+			sec3RestorePages(r)
+			blocked := func(when string) {
+				t.Helper()
+				text, res := r.call("eval", sec3ReadKey)
+				if strings.Contains(text, reverse(reviewPass)) {
+					t.Errorf("%s: eval read the typed secret (reversed):\n%s", when, text)
+				}
+				if codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
+					t.Errorf("%s: eval code %q, want SECRET_EVALUATE_BLOCKED:\n%s", when, codeOf(res), text)
+				}
+			}
+			other := func(when string) {
+				t.Helper()
+				if mode == runtime.EvalGuardSite {
+					blocked(when + " (same site)")
+					return
+				}
+				if text, res := r.call("eval", `{"expression":"document.title"}`); res.IsError() {
+					t.Errorf("%s: eval refused:\n%s", when, text)
+				}
+			}
+			r.must("open", `{"url":"https://app.test/sec3/restore"}`)
+			r.must("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>"}`)
+			blocked("after the fill")
+			r.must("open", `{"go":"reload"}`)
+			blocked("after a reload")
+			r.must("open", `{"url":"https://app.test/sec3/next"}`)
+			other("on the next page")
+			r.must("open", `{"go":"back"}`)
+			blocked("back on the page")
+			r.must("open", `{"go":"forward"}`)
+			other("forward again on the next page")
+			r.must("open", `{"go":"back"}`)
+			blocked("back on the page a second time")
+		})
 	}
-	allowed := func(when string) {
-		t.Helper()
-		if text, res := r.call("eval", `{"expression":"document.title"}`); res.IsError() {
-			t.Errorf("%s: eval refused:\n%s", when, text)
-		}
-	}
-	r.must("open", `{"url":"https://app.test/sec3/restore"}`)
-	r.must("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>"}`)
-	blocked("after the fill")
-	r.must("open", `{"go":"reload"}`)
-	blocked("after a reload")
-	r.must("open", `{"url":"https://app.test/sec3/next"}`)
-	allowed("on the next page")
-	r.must("open", `{"go":"back"}`)
-	blocked("back on the page")
-	r.must("open", `{"go":"forward"}`)
-	allowed("forward again on the next page")
-	r.must("open", `{"go":"back"}`)
-	blocked("back on the page a second time")
 }
 
 // A secret typed into a field of a frame: going back to the page reloads the frame, whose field
@@ -139,30 +150,5 @@ func TestReviewGuardFollowsFramedFieldRestore(t *testing.T) {
 	}
 	if codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
 		t.Errorf("eval on the restored page with the framed field: code %q, want SECRET_EVALUATE_BLOCKED:\n%s", codeOf(res), text)
-	}
-}
-
-// The ordinary case: the person's form is submitted and the site moves on. The guard drops on the
-// page the form led to, and a fresh visit of the form's page (a new history entry, with nothing
-// typed in it) does not bring it back. Only the old entry, reached through history, holds it.
-func TestReviewGuardLiftsAfterSubmit(t *testing.T) {
-	r := startRig(t)
-	sec3RestorePages(r)
-	r.must("open", `{"url":"https://app.test/sec3/restore"}`)
-	r.must("fill", `{"target":"#key","value":"<secret>APP_PASS</secret>","submit":"enter"}`)
-	waitSnapshot(r, "Saved", 10*time.Second)
-	if text, res := r.call("eval", `{"expression":"document.getElementById('done').textContent"}`); res.IsError() {
-		t.Fatalf("eval refused on the page the submitted form led to:\n%s", text)
-	}
-	r.must("open", `{"url":"https://app.test/sec3/restore"}`)
-	if text, res := r.call("eval", sec3ReadKey); res.IsError() {
-		t.Errorf("eval refused on a fresh visit of the form's page:\n%s", text)
-	} else if strings.Contains(text, reverse(reviewPass)) {
-		t.Errorf("a fresh visit of the form's page holds the secret:\n%s", text)
-	}
-	r.must("open", `{"go":"back"}`) // the "Saved" page
-	r.must("open", `{"go":"back"}`) // the entry the secret was typed in
-	if res := r.quietCall("eval", sec3ReadKey); codeOf(res) != "SECRET_EVALUATE_BLOCKED" {
-		t.Errorf("eval on the entry the secret was typed in: code %q, want SECRET_EVALUATE_BLOCKED", codeOf(res))
 	}
 }

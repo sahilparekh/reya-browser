@@ -151,7 +151,9 @@ func TestReviewRouteAfterFillCannotInject(t *testing.T) {
 // Taint is per site: eval on one site does not stop a secret on an unrelated site in another
 // tab, and on its own site it lasts for the session, across reloads.
 func TestReviewTaintIsPerSiteAndLasts(t *testing.T) {
-	r := startRig(t)
+	// The test runs eval on the site after a secret was typed there, which the site rule refuses
+	// (see review_sec4_lift_test.go); it is about the taint, so it takes the document rule.
+	r := startRigWith(t, evalGuardDocument)
 	review2Pages(r)
 	r.must("open", `{"url":"https://evil.test/agent-review/form"}`)
 	r.must("eval", `{"expression":"1"}`)

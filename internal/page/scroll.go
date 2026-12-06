@@ -287,6 +287,9 @@ func (p *Page) Drag(ctx context.Context, o DragOptions) *action.Result {
 		if src, err = p.actionable(ctx, from, actOpts{timeout: t, hit: true, enabled: true}); err != nil {
 			return err
 		}
+		if err := p.dragGuard(ctx, src.h); err != nil {
+			return err
+		}
 		steps := o.Steps
 		if steps <= 0 {
 			steps = 12
@@ -332,6 +335,17 @@ func (p *Page) Mouse(ctx context.Context, o MouseOptions) *action.Result {
 			return action.InvalidArgs("mouse", "button", "must be left, right or middle", "left")
 		}
 		count := max(o.Count, 1)
+		if a := strings.ToLower(o.Action); a == "" || a == "click" || a == "down" {
+			if err := p.middlePaste(ctx, btn); err != nil {
+				return err
+			}
+		}
+		if strings.EqualFold(o.Action, "down") {
+			// A press on selected text starts dragging it.
+			if err := p.dragGuard(ctx, nil); err != nil {
+				return err
+			}
+		}
 		switch strings.ToLower(o.Action) {
 		case "", "click":
 			var q input.Quad

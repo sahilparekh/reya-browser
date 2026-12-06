@@ -536,13 +536,24 @@ func (b *Browser) changeMarks(ctx context.Context, c network.Change) (m pending,
 			known = false
 		}
 	}
-	if holders := b.secretHolders(ctx); len(holders) > 0 || !rt.carried.empty() {
+	typed := rt.svc.siteRule() && !rt.typed.empty()
+	if holders := b.secretHolders(ctx); len(holders) > 0 || !rt.carried.empty() || typed {
 		if !known || !reqOK {
 			return m, "", false
 		}
 		r := b.reacher(ctx)
 		if b.reachesCarried(ctx, c.Tab) || rt.carried.hit(map[string]bool{reqSite: true}) != "" {
 			return m, "", false
+		}
+		if typed {
+			// The site rule (typed.go): content the agent wrote is script on that site.
+			if rt.typed.hit(map[string]bool{reqSite: true}) != "" {
+				return m, "", false
+			}
+			linked, ok := b.linkedSites(ctx, c.Tab)
+			if !ok || rt.typed.hit(linked) != "" {
+				return m, "", false
+			}
 		}
 		for _, h := range holders {
 			if r.reaches(c.Tab, h) {
@@ -673,10 +684,20 @@ type heldRec struct {
 // origins.
 func (b *Browser) recordHeld(tab string, origins []string) {
 	sites := map[string]bool{}
+	unknown := len(origins) == 0
 	for _, o := range origins {
-		if s, ok := siteOf(o); ok {
+		if s, ok := siteOf(o); ok && s != "" {
 			sites[s] = true
+		} else {
+			unknown = true
 		}
+	}
+	// The sites hold the secret for the rest of the session (typed.go); a frame whose site
+	// cannot be told makes every site hold it.
+	if unknown {
+		b.rt.noteTyped(nil)
+	} else {
+		b.rt.noteTyped(sites)
 	}
 	l := b.knownLoader(tab)
 	b.guard.mu.Lock()

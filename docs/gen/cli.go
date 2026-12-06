@@ -43,7 +43,7 @@ var commands = []struct {
 	{"secret", []string{"add", "remove", "provide", "log"}},
 	{"session", []string{"pause", "resume", "takeover", "handback"}},
 	{"login", nil},
-	{"profile", []string{"check", "unmark", "cookies"}},
+	{"profile", []string{"check", "unmark", "secret-sites", "cookies"}},
 	{"key", []string{"create", "list", "revoke", "rotate", "test"}},
 	{"node", []string{"add", "list", "test", "drain", "undrain", "remove"}},
 	{"webhook", []string{"list", "secret", "rotate", "test"}},

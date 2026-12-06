@@ -110,6 +110,9 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 		if err != nil {
 			return err
 		}
+		if err := p.middlePaste(ctx, btn); err != nil {
+			return err
+		}
 		rd, err := p.actionable(ctx, sp, actOpts{timeout: o.timeout(defaultActionTimeout), hit: true, enabled: true,
 			force: o.Force, position: o.Position})
 		if err != nil {

@@ -197,7 +197,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_AUTH_REJECTED` | 200 | after acting on the hint | The server rejected the credentials we answered an auth challenge with. | vault |
 | `SECRET_DOCUMENT_SCRIPTED` | 200 | after acting on the hint | A secret is not typed into a page that agent-supplied script ran on (or that such a page can reach), since that script may be waiting to copy it. | action |
 | `SECRET_DOMAIN_DENIED` | 200 | after acting on the hint | The target frame's origin is not in the secret's domains. | vault |
-| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script evaluation while a field holds a filled secret. | vault |
+| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret was typed on the site this session (or a page holds one now). | vault |
 | `SECRET_EXISTS` | 200 | after acting on the hint | The name belongs to a secret that exists already; a request only ever creates a new one. | runtime |
 | `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not. | vault |
 | `SECRET_INSECURE_ORIGIN` | 200 | after acting on the hint | An http: origin and the pattern did not opt in to http. | vault |

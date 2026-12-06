@@ -266,6 +266,50 @@ func EditCommands(c Chord, p Platform) []string {
 	return macCommands[key]
 }
 
+// ClipboardOp returns what a chord does with the clipboard on platform p: "copy", "cut",
+// "paste", or "" for none. It covers every spelling a browser takes on any platform, whatever p
+// is (Control or Meta with C, X or V, with or without other modifiers; Control+Insert,
+// Shift+Insert and Shift+Delete), and the macOS editing commands the chord is sent with on p.
+func ClipboardOp(c Chord, p Platform) string {
+	for _, cmd := range EditCommands(c, p) {
+		switch {
+		case cmd == "copy":
+			return "copy"
+		case cmd == "cut":
+			return "cut"
+		case strings.HasPrefix(cmd, "paste"):
+			return "paste"
+		}
+	}
+	primary := c.Mods&(ModCtrl|ModMeta) != 0
+	switch c.Key.Code {
+	case "KeyC":
+		if primary {
+			return "copy"
+		}
+	case "KeyX":
+		if primary {
+			return "cut"
+		}
+	case "KeyV":
+		if primary {
+			return "paste"
+		}
+	case "Insert":
+		switch {
+		case c.Mods&ModShift != 0:
+			return "paste"
+		case primary:
+			return "copy"
+		}
+	case "Delete":
+		if c.Mods&ModShift != 0 {
+			return "cut"
+		}
+	}
+	return ""
+}
+
 // ParseMods parses modifier names ("Shift", "Control", "Alt", "Meta",
 // "ControlOrMeta" and their aliases) into a bit field.
 func ParseMods(names []string, p Platform) (Mods, error) {

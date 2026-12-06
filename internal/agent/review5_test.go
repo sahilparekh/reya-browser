@@ -644,7 +644,9 @@ func TestReviewRequestHeaderModifyMarksSite(t *testing.T) {
 // https://idp.test:8443 for a page on a third site; https://app.test and https://idp.test are
 // then marked.
 func TestReviewMarkIgnoresSchemeAndPort(t *testing.T) {
-	r := startRig5(t)
+	// The control fills type the secret on both sites; with the site rule no mock could then
+	// answer there at all. This test is about the marks, so it takes the document rule.
+	r := newRig5(t, startRigWith(t, evalGuardDocument))
 	for _, h := range []string{"app.test", "idp.test"} { // both take the secret before
 		r.must("open", `{"url":"https://`+h+`/r5/form"}`)
 		if text, res := fillPW(r, "MIX"); res.IsError() {

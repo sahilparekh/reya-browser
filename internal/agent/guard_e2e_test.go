@@ -36,9 +36,17 @@ func guardPages(r *rig) {
 }
 
 // Once a secret is typed into a page, scripts and raw reads are refused on that tab for as long
-// as that document lives: same-document navigation keeps the block, a new document lifts it.
+// as that document lives: same-document navigation keeps the block. A new document of the site
+// lifts the block on raw reads; scripts stay refused on the site (secrets.eval_guard = site),
+// unless the operator chose the document rule, where a new document lifts both.
 func TestEvaluateGuardFollowsTheDocument(t *testing.T) {
-	r := startRig(t)
+	for _, mode := range []string{runtime.EvalGuardSite, runtime.EvalGuardDocument} {
+		t.Run(mode, func(t *testing.T) { evaluateGuardFollowsTheDocument(t, mode) })
+	}
+}
+
+func evaluateGuardFollowsTheDocument(t *testing.T, mode string) {
+	r := startRigWith(t, func(o *runtime.Options) { o.Config.Secrets.EvalGuard = mode })
 	guardPages(r)
 	r.must("open", `{"url":"https://app.test/guard/form"}`)
 	r.must("fill", `{"target":"#pw","value":"<secret>APP_PASS</secret>"}`)
@@ -61,8 +69,12 @@ func TestEvaluateGuardFollowsTheDocument(t *testing.T) {
 	blocked("after a same-document navigation")
 	r.must("click", `{"target":"#away"}`)
 	r.must("wait", `{"for":"title","value":"Plain"}`)
-	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() || !strings.Contains(text, "2") {
-		t.Errorf("eval on the next document:\n%s", text)
+	text, res := r.call("eval", `{"expression":"1+1"}`)
+	switch {
+	case mode == runtime.EvalGuardSite && (res.Error == nil || res.Error.Code != vault.CodeEvaluateBlocked):
+		t.Errorf("eval on the next document of the site (site rule) = %+v:\n%s", res.Error, text)
+	case mode == runtime.EvalGuardDocument && (res.IsError() || !strings.Contains(text, "2")):
+		t.Errorf("eval on the next document (document rule):\n%s", text)
 	}
 	if text, res := r.call("read", `{}`); res.IsError() || !strings.Contains(text, "Nothing secret") {
 		t.Errorf("read on the next document:\n%s", text)
@@ -137,7 +149,10 @@ func TestPromptAnswerWithSecret(t *testing.T) {
 		t.Errorf("eval after a secret prompt answer = %+v", res.Error)
 	}
 	r.must("open", `{"url":"https://app.test/guard/plain"}`)
-	if text, res := r.call("eval", `{"expression":"1+1"}`); res.IsError() {
-		t.Errorf("eval on the next document: %s", text)
+	if _, res := r.call("eval", `{"expression":"1+1"}`); res.Error == nil || res.Error.Code != vault.CodeEvaluateBlocked {
+		t.Errorf("eval on the next document of the site the prompt answer went to = %+v", res.Error)
+	}
+	if text, res := r.call("read", `{}`); res.IsError() || !strings.Contains(text, "Nothing secret") {
+		t.Errorf("read on the next document: %s", text)
 	}
 }

@@ -110,6 +110,11 @@ type Options struct {
 	// or any XPath) is refused too, since its answer, found or not found, could spell out the
 	// secret one guess at a time (see selguard.go).
 	ScriptGuard func(ctx context.Context) error
+	// ClipboardGuard, if set, is asked before input that would move text through the clipboard
+	// or by dragging it: op is "copy", "cut" or "paste" for a key chord that does that (see
+	// input.ClipboardOp; a middle click on Linux pastes too), and "drag" for a drag that would
+	// start on selected text or a form field. An error refuses the input, and nothing is sent.
+	ClipboardGuard func(ctx context.Context, op string) error
 	// Mask, if set, is applied to every text returned to the agent.
 	Mask func(string) string
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).

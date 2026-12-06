@@ -67,7 +67,9 @@ func fillInner(t *testing.T, r *rig, url string) (string, error) {
 // Fields inside a sandboxed iframe, a srcdoc iframe and a blob: iframe, on a clean and then on a
 // tainted parent: the sandboxed frame never gets the secret; the others follow their parent.
 func TestReviewSecretInOpaqueAndInheritedFrames(t *testing.T) {
-	r := startRig(t)
+	// The test taints the site with eval after secrets were typed there, which the site rule
+	// refuses; it is about the frames, so it takes the document rule.
+	r := startRigWith(t, evalGuardDocument)
 	review2Pages(r)
 	review4Pages(r)
 	for _, p := range []string{"sandboxed", "srcdoc", "blob"} {
