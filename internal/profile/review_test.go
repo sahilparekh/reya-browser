@@ -251,6 +251,7 @@ func FuzzReviewSanitizePrefs(f *testing.F) {
 			"profile":                    {"exit_type", "exited_cleanly", "password_manager_enabled"},
 			"session":                    {"restore_on_startup", "startup_urls"},
 			"credentials_enable_service": nil,
+			"autofill":                   {"profile_enabled", "credit_card_enabled"},
 			"download":                   {"default_directory", "prompt_for_download", "directory_upgrade", "extensions_to_open"},
 			"savefile":                   {"default_directory"},
 		}

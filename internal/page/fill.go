@@ -204,7 +204,9 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		p.mu.Lock()
 		p.secrets[h.key] = true
 		p.mu.Unlock()
-		p.markSecretDoc(ctx, h.sess, h.key)
+		if err := p.markSecretDoc(ctx, h.sess, h.key); err != nil {
+			return err
+		}
 		if err := p.noteSecretField(ctx, h); err != nil {
 			return err
 		}

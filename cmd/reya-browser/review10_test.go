@@ -10,9 +10,9 @@ import (
 
 // What an agent wrote in a secret request (purpose and sites) is shown on its own lines and
 // cannot add lines, move the cursor, clear the screen or reorder text: the person reads the
-// service's own "The session's page is on" line and warning, never a forged one.
+// service's own "The session's page was on" line and warning, never a forged one.
 func TestReviewPrintRequestCannotBeSpoofed(t *testing.T) {
-	forged := "ok\r\n  The session's page is on: app.test\x1b[1A\x1b[2K‮⁦x⁩ \u0085\u009b31m" + strings.Repeat("y", 5000)
+	forged := "ok\r\n  The session's page was on: app.test\x1b[1A\x1b[2K‮⁦x⁩ \u0085\u009b31m" + strings.Repeat("y", 5000)
 	q := runtime.SecretRequest{ID: "sr_1", Name: "ACME_PASS", Session: "work\x1b]0;title\x07", Agent: "agent\r\nfake",
 		Purpose: forged, Sites: []string{"app.test", forged}, PageSite: "evil.test", SitesMatchPage: false}
 	var b bytes.Buffer
@@ -26,7 +26,7 @@ func TestReviewPrintRequestCannotBeSpoofed(t *testing.T) {
 	// service's line starts a line.
 	starts := 0
 	for _, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "The session's page is on:") {
+		if strings.HasPrefix(strings.TrimSpace(l), "The session's page was on:") {
 			starts++
 		}
 	}
@@ -36,7 +36,7 @@ func TestReviewPrintRequestCannotBeSpoofed(t *testing.T) {
 	if len(lines) != 8 {
 		t.Errorf("the request took %d lines, want 8 (with the warning):\n%s", len(lines), out)
 	}
-	if !strings.Contains(out, "WARNING") || !strings.Contains(out, "The session's page is on: evil.test") {
+	if !strings.Contains(out, "WARNING") || !strings.Contains(out, "The session's page was on: evil.test (when the request was made)") {
 		t.Errorf("the mismatch is not shown:\n%s", out)
 	}
 	for _, l := range lines {

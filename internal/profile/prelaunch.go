@@ -57,7 +57,10 @@ func prefsPath(userData string) string { return filepath.Join(userData, "Default
 // SanitizePrefs prepares the preferences of a profile for a clean launch: the last exit counts
 // as normal (no "restore pages?" bubble and no restored tabs after a kill), startup opens a new
 // tab page instead of restoring the last session, and the password manager does not offer to
-// save passwords (its bubble covers page elements). Unknown keys are kept. A corrupt file is
+// save passwords (its bubble covers page elements). Autofill and autocomplete are off too: the
+// browser would otherwise keep what was typed into a submitted form's text fields (a secret
+// typed into a field such as an API key box among them) in the profile, and offer it back in
+// another page's field, where no guard follows it. Unknown keys are kept. A corrupt file is
 // renamed to Preferences.corrupt-<time> and replaced.
 func SanitizePrefs(userData string) error {
 	return editPrefs(userData, func(p map[string]any) {
@@ -67,7 +70,19 @@ func SanitizePrefs(userData string) error {
 		setPref(p, "session.startup_urls", []any{})
 		setPref(p, "credentials_enable_service", false)
 		setPref(p, "profile.password_manager_enabled", false)
+		autofillOff(p)
 	})
+}
+
+// DisableAutofill turns the browser's autofill and autocomplete off in a profile, as
+// SanitizePrefs does; throwaway profiles get only this.
+func DisableAutofill(userData string) error {
+	return editPrefs(userData, autofillOff)
+}
+
+func autofillOff(p map[string]any) {
+	setPref(p, "autofill.profile_enabled", false)
+	setPref(p, "autofill.credit_card_enabled", false)
 }
 
 // WriteDownloadPrefs makes the browser save downloads to dir without asking. The browser reads

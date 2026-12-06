@@ -219,21 +219,6 @@ if(e.tagName==='IFRAME'){try{if(scan(e.contentDocument,depth+1))return true}catc
 return false}
 return scan(document,0)}`
 
-// jsTextSegments returns the text jsTextPresent looks through, piece by piece
-// and unfolded (at most about 4 MB of it), so that it can be masked before it
-// is compared.
-const jsTextSegments = `function(){var out=[],total=0;
-function add(t){if(!t||total>4000000)return;t=String(t);out.push(t);total+=t.length}
-function scan(root,depth){if(depth>5||!root)return;
-var body=root.body||root;add(body.innerText!==undefined?body.innerText:body.textContent);
-var all=(root.querySelectorAll?root:document).querySelectorAll('*');
-for(var i=0;i<all.length;i++){var e=all[i];
-if(e.shadowRoot){var parts=e.shadowRoot.querySelectorAll('*');for(var j=0;j<parts.length;j++){var p=parts[j];
-if(p.childElementCount===0&&p.textContent&&p.getClientRects().length)add(p.textContent)}
-scan(e.shadowRoot,depth+1)}
-if(e.tagName==='IFRAME'){try{scan(e.contentDocument,depth+1)}catch(x){}}}}
-scan(document,0);return out}`
-
 // jsQuery finds elements by CSS selector (looking into open shadow roots)
 // or XPath. With i < 0 it returns the number of matches, else the i-th.
 const jsQuery = `function(kind,sel,i){

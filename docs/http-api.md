@@ -232,8 +232,8 @@ These take the operator token only. Agents never hold it. Every operator route u
 
 | method and path | body | what it does |
 |---|---|---|
-| `GET /v1/secrets/requests` | none | open secret requests from agents: `data.requests`, `data.count` |
-| `POST /v1/secrets/requests/{id}` | `{"value": "…", "domains": ["site"]}` | answer a request; `domains` defaults to the requested sites |
+| `GET /v1/secrets/requests` | none | open secret requests from agents: `data.requests`, `data.count`; each request's `sites` have their hosts in ASCII (punycode) form, `page_origin` and `own_sites` are as the request was made, and `page_moved` with `current_origin` say the session's page has moved since |
+| `POST /v1/secrets/requests/{id}` | `{"value": "…", "domains": ["site"]}` | answer a request; without `domains` only the requested site that is the page's own https origin when the request was made is taken, and the answer is refused (`SECRET_SCOPE_INVALID`) if the session's page has moved since |
 | `PUT /v1/sessions/{id}/secrets` | a JSON list of `{"name", "value", "kind", "domains", "any_domain", "embed_origins"}` | replace the session's host secrets (needs `secrets.source` `host` or `vault+host`, else `HOST_SECRETS_OFF`) |
 | `DELETE /v1/sessions/{id}/secrets` | none | forget the session's host secrets |
 

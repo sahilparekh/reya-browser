@@ -1079,10 +1079,11 @@ func wildcardMatch(pattern, s string) bool {
 // nextMatch returns the first rule that matches p and has not been tried on
 // it yet, counting the hit.
 func (r *Router) nextMatch(p *Paused) *rule {
+	held := r.urlHoldsSecret(p.URL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, ru := range r.rules {
-		if slices.Contains(p.tried, ru.id) || !ru.match(p) {
+		if slices.Contains(p.tried, ru.id) || !ru.match(p, held) {
 			continue
 		}
 		p.tried = append(p.tried, ru.id)
@@ -1104,7 +1105,20 @@ func (r *Router) nextMatch(p *Paused) *rule {
 	return nil
 }
 
-func (ru *rule) match(p *Paused) bool {
+// urlHoldsSecret reports whether a request's URL holds a value results mask.
+func (r *Router) urlHoldsSecret(u string) bool {
+	rec := r.cfg.Recorder
+	return rec != nil && rec.masker != nil && u != "" && rec.masker.MaskString(u) != u
+}
+
+// match reports whether the rule applies to p. held says p's URL holds a value results mask: a
+// rule with a url pattern then never applies, whatever the pattern. Whether a rule applied is
+// seen (its hits, the request's outcome), so matching the pattern against such a URL would
+// answer whether the hidden value holds what the pattern tests, a character at a time.
+func (ru *rule) match(p *Paused, held bool) bool {
+	if held && !ru.url.Empty() {
+		return false
+	}
 	if ru.spec.Tab != "" && ru.spec.Tab != p.Tab {
 		return false
 	}

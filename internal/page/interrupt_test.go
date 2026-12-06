@@ -123,14 +123,14 @@ func TestHoldsSecretFollowsDocuments(t *testing.T) {
 		}
 	})
 	waitText(t, p, "Password")
-	if p.HoldsSecret() {
+	if p.HoldsSecret(tctx(t)) {
 		t.Fatal("holds a secret before any was typed")
 	}
 	changed := p.SecretChanged()
 	txt := snap(t, p, SnapshotOptions{})
 	ref := refFor(t, txt, `"Password"`)
 	mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: ref}, Text: "<secret>pw</secret>", Common: Common{Observe: "none"}}))
-	if !p.HoldsSecret() {
+	if !p.HoldsSecret(tctx(t)) {
 		t.Fatal("no secret held after a secret fill")
 	}
 	select {
@@ -146,13 +146,15 @@ func TestHoldsSecretFollowsDocuments(t *testing.T) {
 	case <-time.After(scaled(10 * time.Second)):
 		t.Fatal("SecretChanged did not fire when the field's frame navigated")
 	}
-	if p.HoldsSecret() {
+	if p.HoldsSecret(tctx(t)) {
 		t.Fatal("still holds a secret after the field's document went away")
 	}
 }
 
-// A top-level navigation takes the secret away; a back-forward cache
-// restore brings it back.
+// A top-level navigation takes the secret away; going back brings it back,
+// whether the page comes from the back-forward cache (the same document) or
+// is loaded again (a new document the browser refills from the history
+// entry).
 func TestHoldsSecretAcrossHistory(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -164,21 +166,67 @@ func TestHoldsSecretAcrossHistory(t *testing.T) {
 		}
 	})
 	mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: "#pw"}, Text: "<secret>pw</secret>", Common: Common{Observe: "none"}}))
-	if !p.HoldsSecret() {
+	if !p.HoldsSecret(tctx(t)) {
 		t.Fatal("no secret held after a secret fill")
 	}
 	mustOK(t, p.Eval(tctx(t), EvalOptions{Expression: `document.documentElement.dataset.mark='1'`, Common: Common{Observe: "none"}}))
 	mustOK(t, p.Navigate(tctx(t), NavigateOptions{URL: site + "/act/next.html", Common: Common{Observe: "none"}}))
-	if p.HoldsSecret() {
+	if p.HoldsSecret(tctx(t)) {
 		t.Fatal("still holds a secret after the page navigated away")
 	}
 	mustOK(t, p.Back(tctx(t), Common{Observe: "none"}))
 	var restored bool
 	evalIso(t, p, `function(){return document.documentElement.dataset.mark==='1'}`, &restored)
-	if restored != p.HoldsSecret() {
-		t.Fatalf("restored from the back-forward cache = %v, holds secret = %v", restored, p.HoldsSecret())
+	if !p.HoldsSecret(tctx(t)) {
+		t.Fatalf("back on the entry the secret was typed in (restored from the back-forward cache: %v), holds no secret", restored)
 	}
 	t.Logf("restored from the back-forward cache: %v", restored)
+	// A fresh navigation to the same address is a new entry: nothing was typed there.
+	mustOK(t, p.Navigate(tctx(t), NavigateOptions{URL: site + "/act/next.html", Common: Common{Observe: "none"}}))
+	mustOK(t, p.Navigate(tctx(t), NavigateOptions{URL: site + "/act/pw.html", Common: Common{Observe: "none"}}))
+	if p.HoldsSecret(tctx(t)) {
+		t.Fatal("a fresh visit of the page the secret was typed in counts as holding it")
+	}
+}
+
+// A document that holds a secret and moves to another history entry by
+// itself (pushState) saves the field's value into that entry when it is
+// left; reaching that entry again refills the field, so it holds the secret
+// too.
+func TestHoldsSecretAcrossSameDocumentEntries(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.handle("app.test", "/act/push.html", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, `<!doctype html><meta charset=utf-8><label>Key <input id="k" type="text"></label>`)
+	})
+	// A page kept with no-store leaves the back-forward cache when a cookie changes: going back
+	// loads a new document.
+	e.handle("app.test", "/act/cookie.html", func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "seen", Value: "1", Path: "/"})
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><p>Next page</p>`)
+	})
+	p := e.open(t, site+"/act/push.html", func(o *Options) {
+		o.TextTransform = func(ctx context.Context, f FieldContext, text string) ([]Segment, error) {
+			return []Segment{{Text: hopSecret, Secret: true, Name: "pw"}}, nil
+		}
+	})
+	mustOK(t, p.Fill(tctx(t), FillOptions{Locator: Locator{Target: "#k"}, Text: "<secret>pw</secret>", Common: Common{Observe: "none"}}))
+	mustOK(t, p.Eval(tctx(t), EvalOptions{Expression: `history.pushState(null, '', '?step=2')`, Common: Common{Observe: "none"}}))
+	mustOK(t, p.Navigate(tctx(t), NavigateOptions{URL: site + "/act/cookie.html", Common: Common{Observe: "none"}}))
+	if p.HoldsSecret(tctx(t)) {
+		t.Fatal("still holds a secret after the page navigated away")
+	}
+	mustOK(t, p.Back(tctx(t), Common{Observe: "none"}))
+	if !p.HoldsSecret(tctx(t)) {
+		t.Fatal("back on the entry the holding document pushed, holds no secret")
+	}
+	mustOK(t, p.Back(tctx(t), Common{Observe: "none"}))
+	if !p.HoldsSecret(tctx(t)) {
+		t.Fatal("back on the entry the secret was typed in, holds no secret")
+	}
 }
 
 // A targeted Eval sees the element as el.

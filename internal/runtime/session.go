@@ -393,6 +393,7 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	prev := b.pages[tab]
 	for id, e := range b.pages {
 		select {
 		case <-e.tgt.Session().Done():
@@ -420,6 +421,11 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 	})
 	if err != nil {
 		return nil, tab, err
+	}
+	if prev != nil {
+		// The tab has a new target: the history entries a secret was typed in are still the
+		// tab's, and a reload or history traversal there would refill the field.
+		p.AdoptSecretEntries(prev.p)
 	}
 	b.pages[tab] = &pageEntry{p: p, tgt: tg}
 	_, _ = b.watch(tab) // follow its documents from now on (see guard.go)

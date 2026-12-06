@@ -169,6 +169,7 @@ func TestSanitizePrefs(t *testing.T) {
 	want := map[string]string{
 		"profile.exit_type": "Normal", "profile.exited_cleanly": "true", "session.restore_on_startup": "5",
 		"session.startup_urls": "[]", "credentials_enable_service": "false", "profile.password_manager_enabled": "false",
+		"autofill.profile_enabled": "false", "autofill.credit_card_enabled": "false",
 		"profile.name": "Person 1", "extensions.settings.abc.x": "1", "big": "12345678901234567890",
 	}
 	for k, v := range want {

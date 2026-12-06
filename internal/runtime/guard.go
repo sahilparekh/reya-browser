@@ -10,6 +10,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/targets"
 	"github.com/sahilparekh/reya-browser/internal/vault"
 )
@@ -29,7 +30,8 @@ import (
 // a page loads back from storage), so neither navigation nor reload clears the taint; only
 // cleaning the site does (scripted.go, secrets.scripted_sites).
 //
-// Secrets typed into fields are tracked by the page engine per document (Page.HoldsSecret).
+// Secrets typed into fields are tracked by the page engine per document and per history entry
+// (Page.HoldsSecret).
 // Prompt answers are typed by the runtime, not the page engine, so the guard records those
 // itself, by the main frame's loader id. Same-document navigations keep a loader id, and a
 // document restored from the back-forward cache comes back with its own.
@@ -174,6 +176,15 @@ func (b *Browser) knownLoader(tab string) string {
 // seen yet, the next check takes the document current then.
 func (b *Browser) markPrompt(tab string, frames []string) {
 	b.recordHeld(tab, frames)
+	// The page may copy the answer into a field, which a reload or a history traversal back
+	// to this entry would fill again: the entry counts as holding a secret, as a field's does.
+	// The browser answers this, not the blocked page. If it cannot, the loader record below
+	// still guards the document itself.
+	if p, _, err := b.Page(tab); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = p.NoteSecretEntry(ctx)
+		cancel()
+	}
 	l := b.knownLoader(tab)
 	b.guard.mu.Lock()
 	defer b.guard.mu.Unlock()
@@ -220,23 +231,26 @@ func (b *Browser) promptHeld(ctx context.Context, tab string) bool {
 }
 
 // secretHolders returns the tabs of the session whose current documents hold a secret: a field
-// a secret was typed into, or a prompt answer with one.
+// a secret was typed into (or the history entry it was typed in, which a reload or history
+// traversal fills again, see Page.HoldsSecret), or a prompt answer with one.
 func (b *Browser) secretHolders(ctx context.Context) []string {
 	type entry struct {
-		tab  string
-		held bool
+		tab string
+		p   *page.Page
 	}
 	b.mu.Lock()
 	var pages []entry
 	for tab, e := range b.pages {
-		tg, err := b.Tabs.Target(tab)
-		pages = append(pages, entry{tab, err == nil && tg == e.tgt && e.p.HoldsSecret()})
+		if tg, err := b.Tabs.Target(tab); err == nil && tg == e.tgt {
+			pages = append(pages, entry{tab, e.p})
+		}
 	}
 	b.mu.Unlock()
 	var holders []string
 	seen := map[string]bool{}
 	for _, e := range pages {
-		if e.held {
+		// Asked outside b.mu: a tab that showed a page a secret was typed in reads its history.
+		if e.p.HoldsSecret(ctx) {
 			holders = append(holders, e.tab)
 			seen[e.tab] = true
 		}

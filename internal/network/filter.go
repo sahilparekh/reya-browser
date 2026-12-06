@@ -407,8 +407,12 @@ func (m *StatusMatcher) Match(e *Entry) bool {
 	return false
 }
 
-// matchMeta checks everything except scope, cursors and q.
-func (f *Filter) matchMeta(e *Entry) bool {
+// matchMeta checks everything except scope, cursors and q. The URL is matched as results show
+// it, masked again with m (see renderMask): an entry stored before a value became known shows
+// it as [secret:NAME], and a url pattern must not tell, through which entries it lists, what
+// the stored URL holds there. The other fields are matched as exact values the agent is shown
+// whole (method, type, status, tab), never as text it could probe part of.
+func (f *Filter) matchMeta(e *Entry, m Masker) bool {
 	if e.Private {
 		return false
 	}
@@ -418,7 +422,7 @@ func (f *Filter) matchMeta(e *Entry) bool {
 	if f.Tab != "" && e.Tab != f.Tab {
 		return false
 	}
-	if f.URL != nil && !f.URL.Match(e.URL) {
+	if f.URL != nil && !f.URL.Empty() && !f.URL.Match(renderMask(m, e.URL)) {
 		return false
 	}
 	if f.Methods != nil && !f.Methods[e.Method] {

@@ -76,7 +76,7 @@ func (r *Recorder) matchLocked(f *Filter, e *Entry) bool {
 			return false
 		}
 	}
-	return f.matchMeta(e)
+	return f.matchMeta(e, r.masker)
 }
 
 type candidate struct {

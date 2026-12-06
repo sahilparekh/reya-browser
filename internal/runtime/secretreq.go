@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"sort"
@@ -63,10 +65,15 @@ type SecretRequest struct {
 	OwnSites []string `json:"own_sites"`
 	// SitesMatchPage is false when a requested site is anything other than the page's own
 	// origin over https: another host, a wildcard or dot pattern, plain http, another port.
-	SitesMatchPage bool      `json:"sites_match_page"`
-	Agent          string    `json:"agent"`
-	OpenedAt       time.Time `json:"opened_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	SitesMatchPage bool `json:"sites_match_page"`
+	// PageSite, PageOrigin, OwnSites and SitesMatchPage are as they were when the request was
+	// made, and an answer that names no sites is bound to them. PageMoved says the session's
+	// page is no longer on PageOrigin; CurrentOrigin is where it is now ("" for no web page).
+	PageMoved     bool      `json:"page_moved,omitempty"`
+	CurrentOrigin string    `json:"current_origin,omitempty"`
+	Agent         string    `json:"agent"`
+	OpenedAt      time.Time `json:"opened_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }
 
 type openRequest struct {
@@ -256,26 +263,67 @@ const (
 const maxOpenTotal = 20
 
 // requestSites checks the sites an agent names: each one a host (or *.host) that is a site of
-// its own, never a public suffix, a bare wildcard or empty.
+// its own, never a public suffix, a bare wildcard or empty. They come back with the host in its
+// ASCII form (A-label, punycode), so a person shown them sees xn--pple-43d.com, not a lookalike
+// of apple.com written in other scripts.
 func requestSites(sites []string) ([]string, error) {
 	out := []string{}
 	for _, d := range sites {
 		d = strings.ToLower(cleanText(d, 200))
-		host := strings.TrimPrefix(d, "*.")
-		if u, err := url.Parse(d); err == nil && u.Host != "" {
-			host = u.Hostname()
-		}
-		h, err := cookiestore.NormalizeHost(host)
-		if d == "" || err != nil || h == "" || strings.Contains(host, "*") || cookiestore.IsPublicSuffix(h) {
+		n, h, err := asciiSite(d)
+		if d == "" || err != nil || h == "" || cookiestore.IsPublicSuffix(h) {
 			return nil, action.New(vault.CodeScopeInvalid,
 				fmt.Sprintf("%q is not a site a secret can be used on", d),
 				"Name each site by its own host, such as app.example.com; never a bare *, *.com or com.")
 		}
-		if !slices.Contains(out, d) && len(out) < 10 {
-			out = append(out, d)
+		if !slices.Contains(out, n) && len(out) < 10 {
+			out = append(out, n)
 		}
 	}
 	return out, nil
+}
+
+// asciiSite rewrites a site pattern ([scheme://][*. or .]host[:port]) with its host in ASCII
+// form, and returns that host. Anything else (a path, a query, a login, a wildcard elsewhere) is
+// not a site.
+func asciiSite(d string) (pattern, host string, err error) {
+	scheme, rest := "", d
+	if i := strings.Index(d, "://"); i >= 0 {
+		scheme, rest = d[:i+3], d[i+3:]
+		if s := d[:i]; s != "http" && s != "https" {
+			return "", "", fmt.Errorf("scheme %q", s)
+		}
+	}
+	if strings.ContainsAny(rest, "/?#@\\ ") {
+		return "", "", fmt.Errorf("not a host")
+	}
+	prefix := ""
+	switch {
+	case strings.HasPrefix(rest, "*."):
+		prefix, rest = "*.", rest[2:]
+	case strings.HasPrefix(rest, "."):
+		prefix, rest = ".", rest[1:]
+	}
+	name, port := rest, ""
+	if h, p, err := net.SplitHostPort(rest); err == nil {
+		name, port = h, p
+	}
+	if strings.Contains(name, "*") || name == "" {
+		return "", "", fmt.Errorf("not a host")
+	}
+	h, err := cookiestore.NormalizeHost(name)
+	if err != nil || h == "" {
+		return "", "", fmt.Errorf("not a host")
+	}
+	shown := h
+	if strings.Contains(h, ":") {
+		shown = "[" + h + "]"
+	}
+	pattern = scheme + prefix + shown
+	if port != "" {
+		pattern += ":" + port
+	}
+	return pattern, h, nil
 }
 
 // matchesPage reports whether every site is exactly the page's origin over https (see
@@ -510,13 +558,12 @@ func (s *Service) SecretRequests() []SecretRequest {
 	s.hitl.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].OpenedAt.Before(out[j].OpenedAt) })
 	for i := range out {
-		// The page may have moved on since the request.
+		// The page may have moved on since the request. What the request was made on stays
+		// what an answer without sites is bound to; the person is told where the page is now.
 		if s.findSession(out[i].SessionID) != nil {
-			out[i].PageSite = s.currentPageSite(out[i].SessionID)
-			origin := s.currentPageOrigin(out[i].SessionID)
-			out[i].PageOrigin = origin
-			out[i].OwnSites = ownSites(out[i].Sites, origin)
-			out[i].SitesMatchPage = matchesPage(out[i].Sites, origin)
+			if cur := s.currentPageOrigin(out[i].SessionID); cur != out[i].PageOrigin {
+				out[i].PageMoved, out[i].CurrentOrigin = true, cur
+			}
 		}
 	}
 	return out
@@ -574,12 +621,22 @@ func (s *Service) ProvideSecret(id string, value []byte, domains []string) (Secr
 	}
 	if len(domains) == 0 {
 		// Only the page's own origin over https is taken without being named: a broader
-		// pattern, another host or plain http needs the person to name it.
-		origin := s.currentPageOrigin(r.SessionID)
-		if origin == "" {
-			origin = r.PageOrigin
+		// pattern, another host or plain http needs the person to name it. That origin is the
+		// one the request was made on, as the person was shown it; if the session's page has
+		// moved since, the agent may have taken it elsewhere between the listing and this
+		// answer, and the answer must name its sites.
+		if cur := s.currentPageOrigin(r.SessionID); s.findSession(r.SessionID) != nil && cur != r.PageOrigin {
+			putBack()
+			where := cur
+			if where == "" {
+				where = "no web page"
+			}
+			return SecretRequest{}, "", action.New(vault.CodeScopeInvalid,
+				fmt.Sprintf("the session's page has moved from %s to %s since %s was requested, so no site is taken without being named",
+					cmp.Or(r.PageOrigin, "no web page"), s.Mask(where), r.Name),
+				"Check what the session shows, then answer again naming the sites the value may be typed on (domains, or --domains).")
 		}
-		domains = ownSites(r.Sites, origin)
+		domains = r.OwnSites
 	}
 	list, err := requestSites(domains)
 	if err == nil && len(list) == 0 {

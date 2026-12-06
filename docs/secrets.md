@@ -197,9 +197,14 @@ exactly the origin of the https page the session shows: the same host, with no w
 `http://`, and no port or the page's own (a pattern without a port allows every port, so it counts only for a page
 on the default one). Such a site is taken; every other one (a sibling subdomain, a wildcard or dot pattern, plain
 http, another port, another site, or any site when the page is not https) is shown with a warning and asked about
-(without a terminal it is left out unless `--domains` names it). An answer that names no sites (the operator route,
-the dashboard) stores only the page's own origin, and is refused when no requested site is that. `--domains`
-replaces the requested sites. The agent learns only that the secret was provided (`secret.provided`).
+(without a terminal it is left out unless `--domains` names it). The page is the one the session showed when the
+request was made: the listing, the command line and the dashboard show that origin, and say so when the session's
+page has moved since (and where to). An answer that names no sites (the operator route) stores only that origin, and
+is refused when no requested site is that, or with `SECRET_SCOPE_INVALID` when the session's page has moved since
+the request (the agent could take it elsewhere between the listing and the answer); name the sites then.
+`--domains` replaces the requested sites. Requested sites are kept and shown with their hosts in ASCII form
+(`xn--pple-43d.com` for an `apple.com` written with a Cyrillic letter), so a lookalike host shows as what it is. The
+agent learns only that the secret was provided (`secret.provided`).
 
 The purpose and sites of a request were written by the agent. Check them against the page the session shows before
 you answer.
@@ -222,10 +227,12 @@ to test guesses of a secret one character at a time. Text is masked whole before
 never leaves the start of a value showing.
 
 A page can show a value split over several text nodes, as the usual one-time-code widget does (one digit per box).
-Snapshots join runs of short text nodes and mask the join, so a typed code drawn that way is hidden like any other
-text; DOM recordings join the text of each element the same way. Response and request bodies in UTF-16 (by byte
-order mark or declared charset) are decoded before they are masked; a text body that cannot be decoded, or that
-holds NUL bytes, is shown as binary (described, not printed).
+Snapshots join runs of short text nodes (up to four characters each, with and without their white space) and mask
+the join, so a typed code drawn that way is hidden like any other text: the nodes the masked part covers show the
+label once and nothing else, and the short nodes around it keep their text. DOM recordings join the text of each
+element the same way. Response and request bodies in UTF-16 (by byte order mark or declared charset) are decoded
+before they are masked; a text body that cannot be decoded, or that holds NUL bytes, is shown as binary (described,
+not printed).
 
 Screenshots are masked by covering text that holds a secret. Text a page draws into a canvas, an image or a video
 cannot be recognised and is not masked. When the service cannot compute the mask reliably it refuses the
@@ -234,6 +241,25 @@ screenshot with `SCREENSHOT_MASK_FAILED` rather than return it unmasked.
 Typed text that holds a stored value in clear, on a site the secret does not allow, is refused with
 `SECRET_PLAINTEXT_DENIED`: an agent cannot bypass the site rules by typing the value itself. Page script
 evaluation while a field holds a filled secret is refused with `SECRET_EVALUATE_BLOCKED`.
+
+A field holds the secret beyond the page it was typed into. When a page is reloaded, or reached again through the
+tab's history (back, forward) without coming from the browser's back-forward cache, the browser loads it anew and
+puts back what its text fields held; password fields are not refilled, but a secret typed into a text field (an
+API key, a one-time code, a user name) is, in the top-level page and in its frames alike. So the guard follows the
+tab's history entry as well as the page: a tab holds a secret while it shows a document a secret was typed into, or
+the history entry such a document was on (including the entries it moved to by itself, with `pushState` or a
+fragment). Concretely:
+
+- It is up from the fill on, across reloads of that page and whenever back or forward returns the tab to that entry.
+- It lifts when the tab shows another entry: the submitted form led to the next page, the agent opened another
+  address, or went back or forward to an entry where nothing was typed. Opening the same address again makes a new
+  entry, where nothing was typed, so the guard is down there.
+- An entry is forgotten when it leaves the tab's history (the tab navigates on from an earlier entry, or closes).
+- If the tab's history cannot be read when the secret is about to be typed, nothing is typed; if it cannot be read
+  when the guard is checked, the guard is up.
+
+The browser's autofill and autocomplete are turned off in every profile the service launches (with the password
+manager), so a value typed into a submitted form is not kept by the browser and offered in another page's field.
 
 ### Questions about the page
 
@@ -259,7 +285,16 @@ questions only as far as a snapshot would:
   placeholder, text and XPath meanwhile, and without a CSS path of the kind above: by test id, name attribute,
   role and name, or a CSS path that passes the check.
 - `text=` and `role=…[name=…]` targets, and `wait` for text, title or URL, always compare with the text as the
-  agent is shown it, masked: a value the snapshot hides cannot be matched, whole or in part.
+  agent is shown it, masked: a value the snapshot hides cannot be matched, whole or in part. Text conditions look
+  in the page's text the way a snapshot captures it, so a value split over short text nodes (a code drawn one digit
+  per box) is masked as a snapshot masks it before anything is compared. A text wait therefore finds only text a
+  snapshot shows; text the snapshot leaves out (hidden from assistive technology, say) is not found.
+- The network log's filters ask about requests the same way. A `url` filter (in a listing, a `wait` for a request,
+  or an export to HAR) is matched against the address as it is shown, masked with every value known at that moment,
+  as the text search `q` is: a request sent before its value became a secret lists as `[secret:NAME]` and its
+  characters cannot be tested. A route rule with a `url` pattern does not apply to a request whose address holds a
+  value that would be masked (the request goes on unchanged), since whether a rule applied can be seen; a rule
+  without a `url` pattern applies as usual.
 
 What is not covered: while no field holds a typed secret, CSS attribute selectors and XPath are not refused, so on
 a page that displays a stored value (an API key on a settings page, say) a selector such as

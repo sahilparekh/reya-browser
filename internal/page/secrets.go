@@ -177,9 +177,12 @@ const splitPiece = 4
 // over a row of boxes), a card or key number previewed in groups. No text node holds the value,
 // so masking them one by one shows it. Runs of consecutive short text nodes, in document order,
 // are joined (as they are and with white space left out) and masked whole: when the join hides
-// more than its pieces do, the first node shows the masked join and the others nothing. This is
-// the masker's ordinary rule applied to the joined text (whole values, and the starts and ends
-// of typed ones), so it tells nothing the masker does not tell about any other text.
+// more than its pieces do, the nodes show the masked join (see spreadMasked). This is the
+// masker's ordinary rule applied to the joined text (whole values, and the starts and ends of
+// typed ones), so it tells nothing the masker does not tell about any other text.
+//
+// Every comparison of an agent's text with page text (text=, a role's name, wait for text) is
+// made against a tree this has run on, so it sees what a snapshot shows (shownTextContains).
 func hideSplitText(t *snapshot.Tree, clean func(string) string) {
 	var run []*snapshot.Node
 	flush := func() {
@@ -206,24 +209,84 @@ func hideSplitText(t *snapshot.Tree, clean func(string) string) {
 
 // hideRun masks one run of short text nodes whole when that hides more than masking each did.
 func hideRun(run []*snapshot.Node, clean func(string) string) {
-	var raw, bare, each strings.Builder
-	for _, n := range run {
-		raw.WriteString(n.Name)
-		bare.WriteString(strings.Join(strings.Fields(n.Name), ""))
-		each.WriteString(clean(n.Name))
+	raw := make([]string, len(run))
+	bare := make([]string, len(run))
+	labels := 0
+	for i, n := range run {
+		raw[i] = n.Name
+		bare[i] = strings.Join(strings.Fields(n.Name), "")
+		labels += strings.Count(clean(n.Name), "[secret")
 	}
-	labels := strings.Count(each.String(), "[secret")
-	for _, joined := range []string{raw.String(), bare.String()} {
+	for _, pieces := range [][]string{raw, bare} {
+		joined := strings.Join(pieces, "")
 		m := clean(joined)
 		if m == joined || strings.Count(m, "[secret") <= labels {
 			continue
 		}
-		run[0].Name = m
-		for _, n := range run[1:] {
-			n.Name = ""
-		}
+		spreadMasked(run, pieces, joined, m)
 		return
 	}
+}
+
+// spreadMasked shows m, the masked form of joined (the run's pieces put together), over the run's
+// nodes. Nodes wholly before or after the part masking changed keep their text; the first node
+// that part touches shows it, masked, and the other nodes it touches show nothing. Read in order,
+// the nodes show exactly m: what the masker shows of the joined text, and no more, but a value
+// found in a long run no longer hides the run's other nodes.
+func spreadMasked(run []*snapshot.Node, pieces []string, joined, m string) {
+	pre := 0
+	for pre < len(joined) && pre < len(m) && joined[pre] == m[pre] {
+		pre++
+	}
+	for pre > 0 && pre < len(joined) && !utf8.RuneStart(joined[pre]) {
+		pre--
+	}
+	suf := 0
+	for suf < len(joined)-pre && suf < len(m)-pre && joined[len(joined)-1-suf] == m[len(m)-1-suf] {
+		suf++
+	}
+	end := len(joined) - suf
+	for end < len(joined) && !utf8.RuneStart(joined[end]) {
+		end++
+	}
+	suf = len(joined) - end
+	mid := m[pre : len(m)-suf]
+	starts := make([]int, len(pieces)+1)
+	for i, pc := range pieces {
+		starts[i+1] = starts[i] + len(pc)
+	}
+	first, last := -1, -1
+	for i := range pieces {
+		s, e := starts[i], starts[i+1]
+		if first < 0 && (e > pre || i == len(pieces)-1) {
+			first = i
+		}
+		if s < end || i == first {
+			last = i
+		}
+	}
+	for i := first; i <= last; i++ {
+		run[i].Name = ""
+	}
+	run[first].Name = joined[starts[first]:pre] + mid + joined[end:starts[last+1]]
+}
+
+// shownTextContains reports whether the text of a scrubbed tree (see scrubTree), as a snapshot
+// shows it, contains want (folded, see foldText). The text nodes are read in document order,
+// with and without a space between them, as text runs across elements either way; every piece
+// is the masked one the snapshot prints, so no way of putting them together shows more than the
+// snapshot does.
+func shownTextContains(t *snapshot.Tree, want string) bool {
+	var spaced, tight strings.Builder
+	t.Walk(func(n *snapshot.Node) {
+		if n.Role != "StaticText" || n.Name == "" {
+			return
+		}
+		spaced.WriteString(n.Name)
+		spaced.WriteByte(' ')
+		tight.WriteString(n.Name)
+	})
+	return strings.Contains(foldText(spaced.String()), want) || strings.Contains(foldText(tight.String()), want)
 }
 
 // cleanResult applies the secret scrub and Options.Mask to every string in

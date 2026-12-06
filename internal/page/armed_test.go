@@ -22,9 +22,9 @@ func TestSecretArmedBeforeFirstCharacter(t *testing.T) {
 			p = e.open(t, site+"/act/armed.html", func(o *Options) {
 				o.Driver = &input.Plain{}
 				secretTransform("Armed-Secret-31")(o)
-				o.SecretArmed = func(_ context.Context, f FieldContext) error {
+				o.SecretArmed = func(ctx context.Context, f FieldContext) error {
 					calls++
-					held = p.HoldsSecret() && f.Tool == tool
+					held = p.HoldsSecret(ctx) && f.Tool == tool
 					return refuse
 				}
 			})

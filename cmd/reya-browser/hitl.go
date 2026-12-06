@@ -487,9 +487,10 @@ const provideUsage = `Usage: reya-browser secret provide [SESSION NAME] [--domai
 Answer an agent's request for a secret. Without arguments it lists the open requests. With a
 session and a name it shows the request and asks for the value without echo (or reads it from
 stdin with --stdin); the value is handed to the session (host secrets) or stored in the vault.
-It is usable only on the sites you confirm: a requested site that is the page's own site is
-taken, each other one is shown with a warning and asked about (without a terminal it is left
-out unless --domains names it). --domains replaces the requested sites altogether. A name that
+It is usable only on the sites you confirm: a requested site that is exactly the https origin of
+the page the session showed when the request was made is taken, each other one is shown with a
+warning and asked about (without a terminal it is left out unless --domains names it). If the
+session's page has moved since, you are told where to. --domains replaces the requested sites altogether. A name that
 exists already is refused: change existing secrets with the secret commands. The agent is only told the secret was
 provided; it never sees the value.
 
@@ -625,7 +626,12 @@ func printRequest(w io.Writer, q runtime.SecretRequest, sites []string) {
 	if page == "" {
 		page = "(no web page)"
 	}
-	fmt.Fprintf(w, "  The session's page is on: %s\n", safeText(page, 120))
+	fmt.Fprintf(w, "  The session's page was on: %s (when the request was made)\n", safeText(page, 120))
+	if q.PageMoved {
+		fmt.Fprintf(w, "  WARNING: the session's page has moved since, to %s. The agent may have taken it elsewhere:\n",
+			safeText(cmp.Or(q.CurrentOrigin, "no web page"), 120))
+		fmt.Fprintln(w, "  check what the session shows before you answer.")
+	}
 	if !q.SitesMatchPage {
 		fmt.Fprintln(w, "  WARNING: the agent named sites other than the page's own https origin (another host, a wildcard,")
 		fmt.Fprintln(w, "  plain http or another port). A page can ask an agent to fetch a secret: allow only sites you expect.")

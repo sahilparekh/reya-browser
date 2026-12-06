@@ -61,6 +61,13 @@ func newEphemeralDir(root, id string) (*ephemeralDir, error) {
 		return nil, action.Wrap(err, CodeConfigInvalid, "cannot create the throwaway profile "+dir+": "+err.Error(),
 			"Check the permissions and free space of Reya Browser's cache directory.")
 	}
+	// What is typed into a submitted form is not kept by the browser and offered back in
+	// another page's field, where the secret guards do not follow it.
+	if err := profile.DisableAutofill(e.userData()); err != nil {
+		e.remove(slog.New(slog.DiscardHandler))
+		return nil, action.Wrap(err, CodeConfigInvalid, "cannot prepare the throwaway profile "+dir+": "+err.Error(),
+			"Check the permissions and free space of Reya Browser's cache directory.")
+	}
 	return e, nil
 }
 

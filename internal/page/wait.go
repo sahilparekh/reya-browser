@@ -267,12 +267,15 @@ func (p *Page) elementState(ctx context.Context, sp spec, state string) (bool, e
 }
 
 // textPresent looks for visible text in the page and its frames. The text is compared as the
-// agent is shown it, masked: a page that shows a stored secret (masked in every snapshot) must
-// not answer whether it shows a guessed part of it. The page looks first; only text it finds is
-// read back and checked masked (masking only hides text, so what the page does not find cannot
-// be there masked).
+// agent is shown it: the page looks first (cheaply, in its own text), and only when it finds the
+// text is the page captured as a snapshot captures it, masked the same way (whole values, the
+// starts and ends of typed ones, and values split over short text nodes, see hideSplitText), and
+// the text looked for there. Masking only hides text, so what the page does not find cannot be
+// there masked. A page that shows a stored secret, whole or split one character per box, then
+// answers no more about it than its snapshot does.
 func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
 	want := foldText(needle)
+	found := false
 	for _, s := range p.sessions() {
 		var ok bool
 		err := p.o.Worlds.CallValue(ctx, s, "", jsTextPresent, []any{needle}, &ok)
@@ -282,26 +285,22 @@ func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
 			}
 			continue
 		}
-		if !ok {
-			continue
-		}
-		if want == "" {
-			return true, nil
-		}
-		var segs []string
-		if err := p.o.Worlds.CallValue(ctx, s, "", jsTextSegments, nil, &segs); err != nil {
-			if s == p.s {
-				return false, nil
-			}
-			continue
-		}
-		for _, t := range segs {
-			if strings.Contains(foldText(p.Mask(t)), want) {
-				return true, nil
-			}
+		if ok {
+			found = true
+			break
 		}
 	}
-	return false, nil
+	if !found {
+		return false, nil
+	}
+	if want == "" {
+		return true, nil
+	}
+	t, err := p.capture(ctx)
+	if err != nil {
+		return false, nil // check again
+	}
+	return shownTextContains(t, want), nil
 }
 
 // textMatcher builds a matcher from a substring, a glob with *, or a
