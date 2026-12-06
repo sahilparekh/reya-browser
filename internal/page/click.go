@@ -119,6 +119,10 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 			return err
 		}
 		p.noteHandle(ctx, r, rd.h)
+		// A press on a locked number field would step its value (see fieldlock.go).
+		if err := p.pressLock(ctx, rd.point); err != nil {
+			return err
+		}
 		if o.Position != nil {
 			ctx = exact(ctx) // the agent chose the point
 		}

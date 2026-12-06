@@ -273,10 +273,21 @@ func (p *Page) elementState(ctx context.Context, sp spec, state string) (bool, e
 // the text looked for there. Masking only hides text, so what the page does not find cannot be
 // there masked. A page that shows a stored secret, whole or split one character per box, then
 // answers no more about it than its snapshot does.
+//
+// In a tab under the secret rules (fieldlock.go) the page is not asked first: its own text
+// holds what the snapshot hides (what its fields hold, the values masking covers), and how long
+// the answer took would tell whether the text looked for is among it. Only the capture is
+// looked at there, every time.
 func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
 	want := foldText(needle)
-	found := false
+	if want == "" {
+		return true, nil
+	}
+	found := p.UnderSecretRules(ctx)
 	for _, s := range p.sessions() {
+		if found {
+			break
+		}
 		var ok bool
 		err := p.o.Worlds.CallValue(ctx, s, "", jsTextPresent, []any{needle}, &ok)
 		if err != nil {
@@ -285,16 +296,10 @@ func (p *Page) textPresent(ctx context.Context, needle string) (bool, error) {
 			}
 			continue
 		}
-		if ok {
-			found = true
-			break
-		}
+		found = ok
 	}
 	if !found {
 		return false, nil
-	}
-	if want == "" {
-		return true, nil
 	}
 	t, err := p.capture(ctx)
 	if err != nil {

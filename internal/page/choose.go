@@ -121,7 +121,7 @@ func (p *Page) selectByKeys(ctx context.Context, h *handle, want int, label stri
 	}
 	// Every key is checked to go to the select (fieldlock.go): the page may
 	// move the focus.
-	guard := p.lockGuard(h.key, h.sess, h.obj)
+	guard := p.lockGuard(ctx, h.key, h.sess, h.obj)
 	// A leading space would open the popup instead.
 	label = strings.TrimSpace(label)
 	if label != "" {
@@ -279,8 +279,12 @@ func (p *Page) fillDirect(ctx context.Context, r *action.Result, h *handle, f fi
 		return err
 	}
 	if got != text {
-		return action.New(action.CodeTypeVerifyFailed, fmt.Sprintf("%s rejected %q (it shows %q)", h.desc(), p.clip(text, 40), p.clip(got, 40)),
-			directFormat(f.Type))
+		msg := fmt.Sprintf("%s rejected %q (it shows %q)", h.desc(), p.clip(text, 40), p.clip(got, 40))
+		if p.UnderSecretRules(ctx) {
+			// What a field holds is not repeated in a tab under the secret rules (fieldlock.go).
+			msg = fmt.Sprintf("%s rejected %q", h.desc(), p.clip(text, 40))
+		}
+		return action.New(action.CodeTypeVerifyFailed, msg, directFormat(f.Type))
 	}
 	r.Set("value", got)
 	untrusted(r, fmt.Sprintf("%s is a %s input and its value was set by script", h.desc(), f.Type))
@@ -416,7 +420,7 @@ func (p *Page) typeDate(ctx context.Context, h *handle, parts map[string]string,
 		twelve = twelve || fl.kind == "ampm"
 	}
 	// Every key is checked to go to the input (fieldlock.go).
-	guard := p.lockGuard(h.key, h.sess, h.obj)
+	guard := p.lockGuard(ctx, h.key, h.sess, h.obj)
 	for _, fl := range fields {
 		v, ok := parts[fl.kind]
 		if want != "" && !ok {

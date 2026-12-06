@@ -20,8 +20,9 @@ import (
 )
 
 // htmlScript returns an element's (el) or the page body's HTML for the html format. The other
-// formats serialize the rendered page with markdown.SerializeScript and convert it in Go. Both
-// run in the isolated world, so the page cannot see or change them.
+// formats serialize the rendered page with markdown.SerializeScript and convert it in Go, and so
+// does the html format in a tab under the secret rules. Both run in the isolated world, so the
+// page cannot see or change them.
 const htmlScript = `(function(el){
 const root = el || document.body || document.documentElement;
 return root ? root.outerHTML : '';
@@ -59,18 +60,33 @@ func (a *Agent) readCore(ctx context.Context, b *runtime.Browser, p tools.ReadPa
 	if err := b.ReadGuard(ctx, tab); err != nil {
 		return nil, err
 	}
-	script := htmlScript
-	if format != "html" {
-		// The serializer stops at the same cap the fetch does, so a cut page is still whole HTML
-		// up to the cut.
-		script = "((el) => (" + markdown.SerializeScript + ")(el, " + strconv.Itoa(maxReadChars) + "))"
-	}
 	// The text comes back unmasked, by a path the agent's eval cannot reach, and is masked
 	// with the page's full scrub (whole values and the pieces of typed ones) once it is whole:
 	// masking fetched pieces one by one would cut a value split by markup into parts the
 	// converter could no longer recognise.
-	raw, total, ar := pg.ReadRaw(ctx, page.ReadRawOptions{Common: page.Common{Observe: "none", TimeoutMS: 15000},
-		Locator: page.Locator{Target: p.Target}, Script: script, Max: maxReadChars})
+	//
+	// In a tab under the secret rules (a typed secret may have reached it, page.UnderSecretRules)
+	// nothing a field holds is read: the serializer never writes form values, and there it
+	// leaves out what editable elements hold too, and the html format is the serializer's HTML
+	// (the page as shown) instead of the document's own, whose attributes and scripts may hold
+	// a field's value in any form. The rule is checked again after the read: a tab that came
+	// under the rules meanwhile is read again that way.
+	under := pg.UnderSecretRules(ctx)
+	readPage := func() (string, int, *action.Result) {
+		script := htmlScript
+		if format != "html" || under {
+			// The serializer stops at the same cap the fetch does, so a cut page is still whole
+			// HTML up to the cut.
+			script = "((el) => (" + markdown.SerializeScript + ")(el, " + strconv.Itoa(maxReadChars) + ", " + strconv.FormatBool(under) + "))"
+		}
+		return pg.ReadRaw(ctx, page.ReadRawOptions{Common: page.Common{Observe: "none", TimeoutMS: 15000},
+			Locator: page.Locator{Target: p.Target}, Script: script, Max: maxReadChars})
+	}
+	raw, total, ar := readPage()
+	if ar.Error == nil && !under && pg.UnderSecretRules(ctx) {
+		under = true
+		raw, total, ar = readPage()
+	}
 	if ar.Error != nil {
 		r := fromAction(ar)
 		r.Tab = tab
@@ -78,6 +94,10 @@ func (a *Agent) readCore(ctx context.Context, b *runtime.Browser, p tools.ReadPa
 	}
 	r := &tools.Result{OK: true, Tab: tab, URL: ar.URL, Title: ar.Title}
 	addActionNotices(r, ar.Notices)
+	if under && format == "html" {
+		r.Notices = append(r.Notices, tools.Notice{Type: "read.reduced",
+			Text: "a typed secret may have reached this tab, so the HTML is the page as it is shown: without scripts, styles, form values, the text of editable elements, or attributes other than a fixed list"})
+	}
 	budget := 0
 	if !p.Save {
 		budget = a.budget(p.MaxTokens)

@@ -46,6 +46,9 @@ func (p *Page) Find(ctx context.Context, q FindQuery) (*FindResult, error) {
 		return nil, err
 	}
 	defer unlock()
+	if err := p.lookGuard(ctx); err != nil {
+		return nil, err
+	}
 	if open, _ := p.dialogOpen(); open {
 		return nil, action.New(action.CodeDialogOpen, "a JavaScript dialog is open", "Answer it with the dialog tool first.")
 	}
@@ -919,8 +922,10 @@ const vis=el=>{try{if(!el.isConnected)return false;if(el.tagName==='INPUT'&&el.t
    if((x2-x1)*(y2-y1)<4||x2<=x1||y2<=y1)return false}}
  return true}catch(e){return false}};
 const esc=s=>(win.CSS&&win.CSS.escape)?win.CSS.escape(s):String(s);
+const ED=` + jsEditable + `;
 const text=(n,max,nodes)=>{let s='',k=0;const w=doc.createTreeWalker(n,4);let x;
- while((x=w.nextNode())){if(++k>nodes)return{s:s,cut:true};const v=x.nodeValue||'';
+ while((x=w.nextNode())){if(++k>nodes)return{s:s,cut:true};const pe=x.parentElement;
+  if(pe&&(pe.tagName==='TEXTAREA'||ED(pe)))continue;const v=x.nodeValue||'';
   if(s.length+v.length>max)return{s:s+v.slice(0,max-s.length),cut:true};s+=v}
  return{s:s,cut:false}};
 let scope=doc,scoped=true;

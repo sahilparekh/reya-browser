@@ -73,6 +73,9 @@ func (r *Recorder) requestBodyLocked(ts *targetState, e *Entry, req *cdpRequest)
 		}
 	}
 	if ok && len(buf) > 0 && int64(len(buf)) < r.lim.MaxPostData {
+		if in, how, did := Inflate(buf, headerValue(e.ReqHeaders, "content-encoding"), r.lim.BodyMax); did {
+			buf, note = in, joinNotes("decompressed ("+how+")", note)
+		}
 		buf, binary := textBody(buf, e.reqCT, true, false)
 		ref, n := r.storeBody(buf, e.reqCT, e.URL, binary)
 		ref.Note = note
@@ -82,6 +85,13 @@ func (r *Recorder) requestBodyLocked(ts *targetState, e *Entry, req *cdpRequest)
 	}
 	e.ReqBody = &BodyRef{State: BodyPendingS, Note: note}
 	r.spawnLocked(func() { r.fetchPostData(ts, e.ID, e.CDPRequestID, note) })
+}
+
+func joinNotes(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
 }
 
 func (r *Recorder) spawnLocked(fn func()) {
@@ -115,11 +125,20 @@ func (r *Recorder) fetchPostData(ts *targetState, id, cdpID, note string) {
 			}
 		}
 		r.mu.Lock()
-		ct, u := "", ""
+		ct, u, ce := "", "", ""
 		if e := r.byID[id]; e != nil {
-			ct, u = e.reqCT, e.URL
+			ct, u, ce = e.reqCT, e.URL, headerValue(e.ReqHeaders, "content-encoding")
 		}
 		r.mu.Unlock()
+		// The request was announced without this body, so OnRequest has not seen it yet.
+		if f := r.cfg.OnRequest; f != nil && u != "" && len(data) > 0 {
+			f(RequestSeen{URL: destOf(u), Headers: []Header{{Name: "Content-Encoding", Value: ce}}, Body: data})
+		}
+		if raw {
+			if in, how, did := Inflate(data, ce, r.lim.BodyMax); did {
+				data, note = in, joinNotes("decompressed ("+how+")", note)
+			}
+		}
 		data, binary := textBody(data, ct, raw, false)
 		ref, n = r.storeBody(data, ct, u, binary)
 	}

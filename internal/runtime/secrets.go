@@ -283,6 +283,12 @@ func (rt *Session) secretGuard(ctx context.Context, tab string, origins []string
 // meanwhile back to its start (taint.go).
 func (rt *Session) armed(tab string) func(context.Context, page.FieldContext) error {
 	return func(ctx context.Context, f page.FieldContext) error {
+		if br := rt.current(); br != nil {
+			if _, now := br.Tabs.TextDirective(tab); now {
+				return directiveArmed()
+			}
+		}
+		rt.markTypedSince()
 		rt.armMu.Lock()
 		if rt.taint.empty() {
 			rt.armGen++

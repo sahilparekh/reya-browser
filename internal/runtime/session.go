@@ -55,6 +55,10 @@ type Session struct {
 	typed      taintSet
 	typedHere  atomic.Bool
 	typedStore marks
+	// typedSince is the moment this session's first secret was about to be typed (nil until
+	// then), and typedCarried says its profile brought secret sites along: see heldSince.
+	typedSince   atomic.Pointer[time.Time]
+	typedCarried atomic.Bool
 	// coverAt is when a tab of the session was first covered (cover.go); zero for never.
 	coverMu sync.Mutex
 	coverAt time.Time
@@ -437,6 +441,8 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		SecretArmed:    b.rt.armed(tab),
 		SecretField:    b.rt.markSecretField,
 		ScriptGuard:    func(ctx context.Context) error { return b.EvaluateGuard(ctx, tab) },
+		SecretRules:    func(ctx context.Context) (bool, error) { return b.secretRules(ctx, tab) },
+		LookGuard:      func(ctx context.Context) error { return b.lookGuard(ctx, tab) },
 		ClipboardGuard: b.rt.ClipboardGuard(tab),
 		Mask:           b.rt.svc.Mask,
 		Tab:            tab,

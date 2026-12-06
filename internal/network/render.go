@@ -478,11 +478,9 @@ func (r *Recorder) renderBody(ctx context.Context, b *strings.Builder, e *Entry,
 		kind = bodyKind(e.Mime, data.Ref.Binary)
 	}
 	if data.Ref.Binary {
-		sha := data.Ref.SHA256
-		if len(sha) > 12 {
-			sha = sha[:12] + "…"
-		}
-		fmt.Fprintf(b, "%s: <%s %s sha256:%s; use save_to>\n", label, kind, HumanBytes(int64(len(data.Data))), sha)
+		// Described by type and size alone: a digest would be computed from bytes no masking
+		// could read, and would let a guess of what they hold be tested.
+		fmt.Fprintf(b, "%s: <%s %s; use save_to>\n", label, kind, HumanBytes(int64(len(data.Data))))
 		return
 	}
 	text := data.Data

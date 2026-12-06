@@ -371,10 +371,11 @@ type Secrets struct {
 	// to, or in a later session of a kept profile, can then read the value and return it in a
 	// form masking does not recognise.
 	//
-	// Neither setting changes the lock on the text fields of a tab that holds a typed secret:
-	// keys, typing, appending, undo and drops that would change part of a field are refused
-	// under both (except in fields holding the tool's own plain text), and a fill replaces a
-	// whole value.
+	// Neither setting changes the rules for text fields in a tab a typed secret may have reached
+	// (a tab that holds one, a covered tab, a tab showing a site one reached): there, under
+	// both, a field holding text the tool did not put there is hidden and takes only a fill
+	// that replaces its whole value, and keys, typing, appending, undo and drops that would
+	// change part of it are refused.
 	EvalGuard string `toml:"eval_guard"`
 }
 

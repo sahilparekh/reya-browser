@@ -35,6 +35,14 @@ var lab=(f.labels&&f.labels[0]&&f.labels[0].innerText)||f.getAttribute('aria-lab
 req.push(String(lab).trim().replace(/\s+/g,' ').slice(0,40))}}}
 return {disabled:dis,required:req}}`
 
+// jsEditable is a script function that reports whether the browser lets a person edit what an
+// element contains: it is contenteditable or inside such an element, its document is in design
+// mode, or a style sheet made it so (-webkit-user-modify), which isContentEditable does not tell.
+// Every script that asks whether an element is a text field asks it this way, so that what
+// counts as a field is the same for the lock, for what is shown and for what is recorded.
+const jsEditable = `function(e){if(!e||e.nodeType!==1)return false;if(e.isContentEditable)return true;
+try{var w=e.ownerDocument&&e.ownerDocument.defaultView,m=w&&w.getComputedStyle(e).webkitUserModify;return !!m&&m.indexOf('read-write')===0}catch(x){return false}}`
+
 // jsField describes what kind of field the element is.
 const jsField = `function(){
 var el=this,tag=el.tagName||'',t=(el.type||'').toLowerCase(),role=(el.getAttribute&&el.getAttribute('role'))||'';
@@ -44,7 +52,7 @@ var kind='other';
 if(tag==='SELECT')kind='select';
 else if(tag==='TEXTAREA')kind='textarea';
 else if(tag==='INPUT'){if(text[t])kind='text';else if(t==='checkbox'||t==='radio')kind=t;else if(t==='file')kind='file';else if(direct[t])kind='direct';else kind='button'}
-else if(el.isContentEditable)kind='contenteditable';
+else if((` + jsEditable + `)(el))kind='contenteditable';
 else if(role==='textbox'||role==='searchbox')kind='ariatext';
 else if(role==='checkbox'||role==='switch'||role==='menuitemcheckbox')kind='ariacheck';
 else if(role==='radio'||role==='menuitemradio')kind='ariaradio';
@@ -56,16 +64,25 @@ restricted:!!(el.getAttribute&&(el.getAttribute('pattern')||el.getAttribute('inp
 
 // jsFocusState finds the deep active element (through open shadow roots
 // and same-origin frames) and reports whether it is this element or inside
-// it, whether it is a text field, and a short description.
+// it, whether it is a text field, and a description: the element, and its
+// name (label, placeholder, or the text of an element that is not a field),
+// which the caller masks whole before shortening it. The name of a field
+// never holds what the field holds: it goes into messages, where a value
+// the page put in a field must not show.
 const jsFocusState = `function(){
-function editable(a){if(!a)return false;if(a.isContentEditable)return true;var tag=a.tagName,t=(a.type||'').toLowerCase();
+var ED=` + jsEditable + `;
+function editable(a){if(!a)return false;if(ED(a))return true;var tag=a.tagName,t=(a.type||'').toLowerCase();
 if(tag==='TEXTAREA')return !a.readOnly&&!a.disabled;
 if(tag==='INPUT'){var ok={'':1,text:1,email:1,password:1,search:1,tel:1,url:1,number:1};return !!ok[t]&&!a.readOnly&&!a.disabled}
 var r=a.getAttribute&&a.getAttribute('role');return r==='textbox'||r==='searchbox'}
 function desc(a){if(!a)return 'nothing';var tag=(a.tagName||'').toLowerCase();if(tag==='body'||tag==='html')return 'the page body';
-var name=(a.getAttribute&&(a.getAttribute('aria-label')||a.getAttribute('placeholder')))||(a.labels&&a.labels[0]&&a.labels[0].innerText)||a.innerText||a.value||'';
-name=String(name).trim().replace(/\s+/g,' ').slice(0,40);var r=a.getAttribute&&a.getAttribute('role');
-return '<'+tag+(r?' role='+r:'')+'>'+(name?' "'+name+'"':'')}
+var r=a.getAttribute&&a.getAttribute('role');return '<'+tag+(r?' role='+r:'')+'>'}
+function nameOf(a){if(!a)return '';var tag=(a.tagName||'').toLowerCase();if(tag==='body'||tag==='html')return '';
+var ro=(a.getAttribute&&a.getAttribute('role'))||'';
+var field=tag==='input'||tag==='textarea'||tag==='select'||ED(a)||ro==='textbox'||ro==='searchbox'||ro==='combobox'||ro==='spinbutton';
+var lab=a.labels&&a.labels[0];if(lab&&lab.querySelector('textarea,[contenteditable]'))lab=null;
+var name=(a.getAttribute&&(a.getAttribute('aria-label')||a.getAttribute('placeholder')))||(lab&&lab.innerText)||(!field&&a.innerText)||'';
+return String(name).trim().replace(/\s+/g,' ').slice(0,4096)}
 var t=this,root=t.getRootNode?t.getRootNode():document,self=false;
 if(root.activeElement===t){self=true;var h=root.host;
 while(h){var hr=h.getRootNode();if(hr.activeElement!==h){self=false;break}h=hr.host}}
@@ -74,7 +91,36 @@ for(var i=0;i<20&&a;i++){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadow
 if(a.tagName==='IFRAME'||a.tagName==='FRAME'){try{var cd=a.contentDocument;if(cd&&cd.activeElement&&cd.activeElement!==cd.body){a=cd.activeElement;continue}}catch(e){}}break}
 if(self)a=t;
 var inside=self;if(!inside&&a){for(var n=a;n;n=n.parentNode||n.host){if(n===t){inside=true;break}}}
-return {inside:inside,editable:editable(a),desc:desc(a),self:self}}`
+return {inside:inside,editable:editable(a),desc:desc(a),name:nameOf(a),self:self}}`
+
+// jsNameHoldsField reports whether name, the accessible name the browser computed for this
+// element, repeats what a text field holds: the element itself, a field inside it (through open
+// shadow roots), inside one of its labels, or inside an element aria-labelledby names. A text of
+// four characters or more counts anywhere in the name, a shorter one where it stands as a word.
+// It only reads, in our isolated world, and answers yes when there is too much to look through.
+const jsNameHoldsField = `function(name){
+var Q='input,textarea,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
+var SKIP=['checkbox','radio','button','submit','reset','file','image','range','color','hidden','password'];
+function txt(f){var t=(f.tagName||'').toUpperCase();
+if(t==='INPUT'){if(SKIP.indexOf((f.type||'text').toLowerCase())>=0)return '';return f.value||''}
+if(t==='TEXTAREA')return f.value||'';return f.textContent||''}
+function fold(s){return String(s).replace(/\s+/g,' ').trim()}
+var nm=fold(name),seen=0,W=/[\p{L}\p{N}]/u;
+function hit(f){var v=fold(txt(f));if(!v)return false;if(v.length>=4)return nm.indexOf(v)>=0;
+for(var i=nm.indexOf(v);i>=0;i=nm.indexOf(v,i+1)){var a=i>0?nm[i-1]:' ',b=i+v.length<nm.length?nm[i+v.length]:' ';
+if(!W.test(a)&&!W.test(b))return true}return false}
+function scan(root){if(!root)return false;
+if(root.nodeType===1&&root.matches(Q)&&hit(root))return true;
+var all=root.querySelectorAll('*');
+for(var i=0;i<all.length;i++){if(++seen>400)return true;var e=all[i];
+if(e.matches(Q)&&hit(e))return true;
+if(e.shadowRoot&&scan(e.shadowRoot))return true}
+return false}
+if(scan(this)||(this.shadowRoot&&scan(this.shadowRoot)))return true;
+var ls=this.labels||[];for(var i=0;i<ls.length;i++)if(scan(ls[i]))return true;
+var ids=((this.getAttribute&&this.getAttribute('aria-labelledby'))||'').split(/\s+/),r=this.getRootNode?this.getRootNode():document;
+for(var j=0;j<ids.length;j++){if(!ids[j])continue;var t=r.getElementById?r.getElementById(ids[j]):document.getElementById(ids[j]);if(t&&scan(t))return true}
+return false}`
 
 // jsFocusEditableIn focuses the first text field inside the element
 // (looking into open shadow roots) and describes it; null when none.
@@ -90,18 +136,18 @@ if(!e)return null;e.focus();return true}`
 
 // jsValue reads the element's current text.
 const jsValue = `function(){var el=this;if('value' in el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'||el.tagName==='SELECT'))return String(el.value);
-if(el.isContentEditable)return el.innerText.replace(/\n$/,'');return el.textContent||''}`
+if((` + jsEditable + `)(el))return el.innerText.replace(/\n$/,'');return el.textContent||''}`
 
 // jsFocusedValue reads the text of the deep active element.
 const jsFocusedValue = `function(){var a=document.activeElement;
 for(var i=0;i<20&&a;i++){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadowRoot.activeElement;continue}break}
 if(!a)return '';if('value' in a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))return String(a.value);
-if(a.isContentEditable)return a.innerText.replace(/\n$/,'');return ''}`
+if((` + jsEditable + `)(a))return a.innerText.replace(/\n$/,'');return ''}`
 
 // jsSetValue sets a field's value through the native setter and fires
 // input and change, as a person's edit would.
 const jsSetValue = `function(v){var el=this;var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
-var d=Object.getOwnPropertyDescriptor(proto,'value');if(el.isContentEditable&&!('value' in el)){el.textContent=v}else if(d&&d.set){d.set.call(el,v)}else{el.value=v}
+var d=Object.getOwnPropertyDescriptor(proto,'value');if((` + jsEditable + `)(el)&&!('value' in el)){el.textContent=v}else if(d&&d.set){d.set.call(el,v)}else{el.value=v}
 el.dispatchEvent(new Event('input',{bubbles:true,composed:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
 return ('value' in el)?String(el.value):el.textContent}`
 
@@ -260,12 +306,12 @@ return Math.max(0,x2-x1)*Math.max(0,y2-y1)}`
 // jsValueIs compares the element's text with v without returning it (for
 // fields holding a secret): exact, or equal with whitespace folded.
 const jsValueIs = `function(v){var el=this,x;if('value' in el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))x=String(el.value);
-else if(el.isContentEditable)x=el.innerText.replace(/\n$/,'');else x=el.textContent||'';
+else if((` + jsEditable + `)(el))x=el.innerText.replace(/\n$/,'');else x=el.textContent||'';
 function f(s){return s.replace(/\s+/g,' ').trim()}return x===v||f(x)===f(v)}`
 
 // jsFocusedValueIs is jsValueIs for the deep active element.
 const jsFocusedValueIs = `function(v){var a=document.activeElement;
 for(var i=0;i<20&&a;i++){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadowRoot.activeElement;continue}break}
 if(!a)return v==='';var x='';if('value' in a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))x=String(a.value);
-else if(a.isContentEditable)x=a.innerText.replace(/\n$/,'');
+else if((` + jsEditable + `)(a))x=a.innerText.replace(/\n$/,'');
 function f(s){return s.replace(/\s+/g,' ').trim()}return x===v||f(x)===f(v)}`

@@ -386,9 +386,12 @@ func cutRunes(s string, n int) string {
 }
 
 // jsLocators reads what a locator bundle needs about this element. It runs in our isolated world
-// and only reads: attributes, text (never of an editable field), the element's place in the tree
-// and its box. It never reads a value and never changes the page. Values are returned as the
-// page has them, cut at CAP characters with "…"; the Go side masks them before anything else.
+// and only reads: attributes, text (never of an editable field, nor the text inside a text area,
+// an editable element or an element with a text box's role that the element or its label
+// contains), the element's place in the tree and its box. It never returns what a field holds,
+// and reads it only to leave out an aria-label or a placeholder of the field that repeats it. It
+// never changes the page. Values are returned as the page has them, cut at CAP characters with
+// "…"; the Go side masks them before anything else.
 // Its work is bounded: text is read node by node up to a limit (never a whole large subtree),
 // loops over siblings and same-tag elements are capped, and it stops early when its time budget
 // is spent.
@@ -400,8 +403,12 @@ const R=s=>{s=s==null?'':String(s);return s.length>CAP?s.slice(0,CAP)+'\u2026':s
 const GEN=/\d{3,}|[a-f0-9]{8,}|^:r|^\d/i;
 const TEST=['data-testid','data-test','data-qa','data-cy'];
 const N=s=>s.replace(/\s+/g,' ').trim();
+const BOX='[role~="textbox"],[role~="searchbox"]';
+const ED=` + jsEditable + `;
+const NOTEXT={checkbox:1,radio:1,button:1,submit:1,reset:1,file:1,image:1,range:1,color:1,hidden:1};
 const text=(n,max,nodes)=>{let s='',k=0;const w=doc.createTreeWalker(n,4);let x;
- while((x=w.nextNode())){if(++k>nodes)return{s:s,cut:true};const v=x.nodeValue||'';
+ while((x=w.nextNode())){if(++k>nodes)return{s:s,cut:true};const pe=x.parentElement;
+  if(pe&&(pe.tagName==='TEXTAREA'||ED(pe)||pe.closest(BOX)))continue;const v=x.nodeValue||'';
   if(s.length+v.length>max)return{s:s+v.slice(0,max-s.length),cut:true};s+=v}
  return{s:s,cut:false}};
 const esc=s=>(win.CSS&&win.CSS.escape)?win.CSS.escape(s):String(s).replace(/[^\w-]/g,'\\$&');
@@ -412,10 +419,14 @@ const scope=root&&root.querySelectorAll?root:doc;
 const count=s=>{try{return scope.querySelectorAll(s).length}catch(e){return -1}};
 const out={tag:tag};
 for(const a of TEST){const v=el.getAttribute(a);if(v){out.testid={attr:a,value:R(v)};break}}
-const editable=el.isContentEditable||tag==='input'||tag==='textarea'||tag==='select';
+const box=ED(el)||el.matches(BOX);
+const editable=box||tag==='input'||tag==='textarea'||tag==='select';
+let held='';
+try{held=N(String(tag==='textarea'||(tag==='input'&&!NOTEXT[(el.getAttribute('type')||'').toLowerCase()])?el.value:box?el.textContent:''))}catch(e){}
+const rep=v=>held.length>=4&&N(v).indexOf(held)>=0;
 try{if(el.labels&&el.labels.length){const l=text(el.labels[0],CAP,500);out.label=l.cut?l.s+'\u2026':l.s}}catch(e){}
-const al=el.getAttribute('aria-label');if(al)out.aria_label=R(al);
-const ph=el.getAttribute('placeholder');if(ph)out.placeholder=R(ph);
+const al=el.getAttribute('aria-label');if(al&&!rep(al))out.aria_label=R(al);
+const ph=el.getAttribute('placeholder');if(ph&&!rep(ph))out.placeholder=R(ph);
 const nm=el.getAttribute('name');if(nm)out.name_attr=R(nm);
 const ty=el.getAttribute('type');if(ty)out.type=R(ty);
 let own=null;
@@ -425,7 +436,7 @@ const step=n=>{const t=n.tagName.toLowerCase(),st={tag:t};let sel=null;
  if(!sel)for(const a of TEST){const v=n.getAttribute(a);if(v&&v.length<=CAP){st.test={attr:a,value:v};sel=t+'['+a+'='+aq(v)+']';break}}
  const anchor=!!sel;
  if(!sel){const v=n.getAttribute('name');if(v&&v.length<=CAP){st.name=v;sel=t+'[name='+aq(v)+']'}}
- if(!sel){const v=n.getAttribute('aria-label');if(v&&v.length<=60){st.aria=v;sel=t+'[aria-label='+aq(v)+']'}}
+ if(!sel){const v=n.getAttribute('aria-label');if(v&&v.length<=60&&!(n===el&&rep(v))){st.aria=v;sel=t+'[aria-label='+aq(v)+']'}}
  if(!sel){sel=t;const v=n.getAttribute('type');if(v&&v.length<=30&&(t==='input'||t==='button')){st.type=v;sel+='[type='+aq(v)+']'}
   const p=n.parentElement;if(p&&p.children.length<=5000){let i=0,k=0;for(const c of p.children){if(c.tagName===n.tagName){k++;if(c===n)i=k}}if(k>1){st.nth=i;sel+=':nth-of-type('+i+')'}}}
  return{st:st,sel:sel,anchor:anchor}};

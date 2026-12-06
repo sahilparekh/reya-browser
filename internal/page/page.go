@@ -110,6 +110,18 @@ type Options struct {
 	// or any XPath) is refused too, since its answer, found or not found, could spell out the
 	// secret one guess at a time (see selguard.go).
 	ScriptGuard func(ctx context.Context) error
+	// SecretRules, if set, reports whether the tab is under the secret rules (fieldlock.go) for a
+	// reason the page engine cannot see by itself: a secret typed in this session, or in an
+	// earlier session of its kept profile, may have reached the tab (it held one, is linked to a
+	// tab that did, or shows a site one reached, in its page or in a frame). The page engine
+	// knows only the documents and history entries a secret was typed in. An error means it
+	// could not be told, which counts as yes.
+	SecretRules func(ctx context.Context) (bool, error)
+	// LookGuard, if set, says whether nothing of what the tab shows may be told any more: it
+	// returns that refusal, or nil. It is asked when an action or a reading of the page begins
+	// and again before its result is made, so a page that came to be refused while the call ran
+	// is not described either.
+	LookGuard func(ctx context.Context) error
 	// ClipboardGuard, if set, is asked before input that would move text through the clipboard
 	// or by dragging it: op is "copy", "cut" or "paste" for a key chord that does that (see
 	// input.ClipboardOp; a middle click on Linux pastes too), and "drag" for a drag that would
@@ -315,7 +327,7 @@ func (p *Page) childFrames(s *cdp.Session) []*cdp.Session {
 
 // check returns TARGET_CLOSED (or the manager's crash error) when the tab
 // cannot take an action.
-func (p *Page) check() error {
+func (p *Page) check(ctx context.Context) error {
 	select {
 	case <-p.s.Done():
 		return action.TargetClosed(p.o.Tab)
@@ -329,7 +341,15 @@ func (p *Page) check() error {
 			return err
 		}
 	}
-	return nil
+	return p.lookGuard(ctx)
+}
+
+// lookGuard is Options.LookGuard: the refusal to tell anything of what the tab shows, or nil.
+func (p *Page) lookGuard(ctx context.Context) error {
+	if p.o.LookGuard == nil {
+		return nil
+	}
+	return p.o.LookGuard(ctx)
 }
 
 // Common are the parameters every action takes.
@@ -410,7 +430,7 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	}
 	defer unlock()
 	r := &action.Result{Tool: tool}
-	if err := p.check(); err != nil {
+	if err := p.check(ctx); err != nil {
 		r.Error = action.AsError(err)
 		return p.finish(r, start)
 	}
@@ -459,6 +479,10 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 		r.AddNotice("tab_activated", "the tab was in the background and was brought to the front for input", nil)
 	}
 	p.mu.Unlock()
+	if err := p.lookGuard(ctx); err != nil {
+		// The action took the tab to a page that may not be looked at: the result says only so.
+		return p.finish(action.Fail(tool, err), start)
+	}
 	p.observe(ctx, r, c, before, w)
 	return p.finish(r, start)
 }
@@ -519,6 +543,10 @@ func (p *Page) capture(ctx context.Context) (*snapshot.Tree, error) {
 	p.reg.Observe(t.Docs)
 	locked, err := p.lockOn(ctx)
 	p.scrubTree(t, locked || err != nil)
+	// Asked after the page was read: a page that came to be refused meanwhile is not told.
+	if err := p.lookGuard(ctx); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 

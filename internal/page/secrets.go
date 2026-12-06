@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
@@ -129,9 +130,13 @@ func (p *Page) secretField(k snapshot.NodeKey) bool {
 // names, values and titles afterwards, and a value cut in two there could no
 // longer be recognised.
 //
-// locked says the tab holds a typed secret (fieldlock.go): then every text field holding text the
-// tool did not leave there is shown like a password too, since the page may have put the secret
-// in it, as it was or re-rendered, copied, reformatted or restored.
+// locked says the tab is under the secret rules (fieldlock.go): then every field (an input, a
+// text area, an editable element) holding text the tool did not leave there is shown like a
+// password too, since the page may have put the secret in it, as it was or re-rendered, copied,
+// reformatted, restored or shown again. A field that is hidden is hidden whole (hideField): the
+// text nodes inside it are emptied, so that nothing that reads the tree (a text wait, text=, a
+// row's or a label's text) finds what the line does not show, and its text is taken out of the
+// names the browser computed from it (hiddenNames).
 func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -152,21 +157,49 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 		}
 		return p.fragLocked(s)
 	}
+	// Fields first, on the text as the page has it: which are hidden, and what they held.
+	var hidden []hiddenField
+	inside := map[*snapshot.Node]bool{} // nodes inside a field already looked at
+	t.Walk(func(n *snapshot.Node) {
+		if inside[n] {
+			return
+		}
+		text, rich, field := fieldText(n)
+		if !field {
+			// An element that is not a field but has a value (a select, a slider), or that a
+			// secret was typed through (the wrapper of a field): its value is not printed.
+			if !n.Password && (p.secrets[n.Key] || contains(n.Value)) {
+				n.Password = true
+				n.ValueLen = len(n.Value)
+				if n.ValueLen == 0 && p.secrets[n.Key] {
+					n.ValueLen = 1
+				}
+				n.Value = ""
+			}
+			return
+		}
+		hide := n.Password || p.secrets[n.Key] || contains(text)
+		if !hide && locked && strings.TrimSpace(text) != "" {
+			known, ok := p.sd.clean[n.Key]
+			hide = !ok || !sameText(known, text, rich)
+		}
+		if !hide {
+			return
+		}
+		if !n.Password {
+			n.Password = true
+			n.ValueLen = max(len(text), 1) // only whether it is empty is ever printed
+		}
+		n.Value = ""
+		for _, c := range n.Children {
+			markInside(c, inside)
+		}
+		hideField(n)
+		hidden = append(hidden, hiddenField{n: n, text: text})
+	})
+	hiddenNames(t, hidden)
 	t.Title, t.URL = clean(t.Title), clean(t.URL)
 	t.Walk(func(n *snapshot.Node) {
-		unknown := false
-		if locked && n.Value != "" && textField(n) {
-			v, ok := p.sd.clean[n.Key]
-			unknown = !ok || v != n.Value
-		}
-		if !n.Password && (p.secrets[n.Key] || unknown || contains(n.Value)) {
-			n.Password = true
-			n.ValueLen = len(n.Value)
-			if n.ValueLen == 0 && p.secrets[n.Key] {
-				n.ValueLen = 1 // contenteditable fields keep their text in children
-			}
-			n.Value = ""
-		}
 		n.Name, n.Value, n.URL = clean(n.Name), clean(n.Value), clean(n.URL)
 		for k, v := range n.Attrs {
 			n.Attrs[k] = clean(v)
@@ -178,8 +211,14 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 	hideSplitText(t, clean)
 }
 
+// hiddenField is a field scrubTree hid, with the text it held.
+type hiddenField struct {
+	n    *snapshot.Node
+	text string
+}
+
 // textField reports a node that holds text a person types: a text input, a text area, or an
-// editable element.
+// element with a text field's role.
 func textField(n *snapshot.Node) bool {
 	switch n.Tag {
 	case "TEXTAREA":
@@ -198,6 +237,158 @@ func textField(n *snapshot.Node) bool {
 		return true
 	}
 	return false
+}
+
+// fieldText returns the text a field holds: its value, or, for an editable element that has
+// none, the text nodes inside it. rich says the node is not an input or a text area, so its text
+// is compared with white space left out (line breaks are elements there). field is false for a
+// node that is not a field: neither a text field (textField) nor the outermost editable element
+// of an editable region.
+func fieldText(n *snapshot.Node) (text string, rich, field bool) {
+	editableRoot := n.Has(snapshot.FlagEditable) && (n.Parent == nil || !n.Parent.Has(snapshot.FlagEditable))
+	if !textField(n) && !editableRoot {
+		return "", false, false
+	}
+	rich = n.Tag != "INPUT" && n.Tag != "TEXTAREA"
+	if n.Value != "" || !rich {
+		return n.Value, rich, true
+	}
+	if !n.Has(snapshot.FlagEditable) && n.Role != "textbox" && n.Role != "searchbox" {
+		// A widget with a combo box's or a spin button's role that takes no text and reports
+		// no value: what it shows is page text (the option chosen from a list).
+		return "", rich, true
+	}
+	var b strings.Builder
+	var walk func(x *snapshot.Node)
+	walk = func(x *snapshot.Node) {
+		if x.Role == "StaticText" {
+			b.WriteString(x.Name)
+			b.WriteByte(' ')
+			return
+		}
+		for _, c := range x.Children {
+			walk(c)
+		}
+	}
+	for _, c := range n.Children {
+		walk(c)
+	}
+	return strings.TrimSpace(b.String()), rich, true
+}
+
+func markInside(n *snapshot.Node, set map[*snapshot.Node]bool) {
+	set[n] = true
+	for _, c := range n.Children {
+		markInside(c, set)
+	}
+}
+
+// sameText reports whether a field's text is the text the tool left in it. In an editable
+// element white space is left out: line breaks are elements there, and the two texts are read
+// in different ways.
+func sameText(known, text string, rich bool) bool {
+	if !rich {
+		return known == text
+	}
+	strip := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	return strip(known) == strip(text)
+}
+
+// hideField empties everything inside a hidden field: the text nodes that repeat its value, and
+// the names and values of the elements an editable element holds.
+func hideField(n *snapshot.Node) {
+	for _, c := range n.Children {
+		c.Name, c.Value, c.URL = "", "", ""
+		hideField(c)
+	}
+}
+
+// Shortest texts of a hidden field (in characters) that are taken out of names: anywhere in the
+// names of the field and of the elements around it, and, for a longer text, in the name of any
+// element. A shorter text is taken out of the names around it where it stands as a word.
+const (
+	hiddenNear = 4
+	hiddenAny  = 8
+)
+
+// hiddenNames takes the text of hidden fields out of the names the browser computed from them.
+// The accessible name of an element can include what a field inside it holds (a label around a
+// field, a table cell or a row, an element named by aria-labelledby), and so can a title or an
+// aria-label a page copies the value into. The names are still as the page has them here, so
+// the field's text is looked for as it is, and with its white space folded as a name has it.
+// Text nodes are left alone: page text is masked by the masker's own rules.
+func hiddenNames(t *snapshot.Tree, hidden []hiddenField) {
+	var any []string
+	for _, h := range hidden {
+		forms := []string{strings.TrimSpace(h.text)}
+		if f := strings.Join(strings.Fields(h.text), " "); f != forms[0] {
+			forms = append(forms, f)
+		}
+		for _, x := range forms {
+			n := utf8.RuneCountInString(x)
+			if n == 0 {
+				continue
+			}
+			cut := func(s string) string {
+				if n >= hiddenNear {
+					return strings.ReplaceAll(s, x, snapshot.MaskedValue)
+				}
+				return replaceWord(s, x, snapshot.MaskedValue)
+			}
+			h.n.Name = cut(h.n.Name)
+			for k, v := range h.n.Attrs {
+				h.n.Attrs[k] = cut(v)
+			}
+			for a := h.n.Parent; a != nil; a = a.Parent {
+				a.Name, a.Value = cut(a.Name), cut(a.Value)
+			}
+			if n >= hiddenAny {
+				any = append(any, x)
+			}
+		}
+	}
+	if len(any) == 0 {
+		return
+	}
+	sort.SliceStable(any, func(i, j int) bool { return len(any[i]) > len(any[j]) })
+	t.Walk(func(n *snapshot.Node) {
+		if n.Role == "StaticText" || n.Name == "" {
+			return
+		}
+		for _, x := range any {
+			if strings.Contains(n.Name, x) {
+				n.Name = strings.ReplaceAll(n.Name, x, snapshot.MaskedValue)
+			}
+		}
+	})
+}
+
+// replaceWord replaces x in s where it stands alone: not next to a letter or a digit.
+func replaceWord(s, x, with string) string {
+	if x == "" || !strings.Contains(s, x) {
+		return s
+	}
+	wordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		j := strings.Index(s[i:], x)
+		if j < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		j += i
+		end := j + len(x)
+		before, _ := utf8.DecodeLastRuneInString(s[:j])
+		after, _ := utf8.DecodeRuneInString(s[end:])
+		if (j == 0 || !wordRune(before)) && (end == len(s) || !wordRune(after)) {
+			b.WriteString(s[i:j])
+			b.WriteString(with)
+		} else {
+			b.WriteString(s[i:end])
+		}
+		i = end
+	}
+	return b.String()
 }
 
 // splitPiece is the longest text node (in runes) hideSplitText joins with its neighbours.

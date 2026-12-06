@@ -43,7 +43,8 @@ type ScreenshotOptions struct {
 // Screenshot captures the tab. Every field that received secret characters in this page, and
 // every node that renders a secret the page would hide in output (text, generated content,
 // field values, attributes such as placeholders), is painted over together with the fields shot
-// finds by itself (passwords, one-time codes, masked text). What is rendered is matched again at
+// finds by itself (passwords, one-time codes, masked text); in a tab under the secret rules
+// (fieldlock.go), so is every input and text area that holds text and every editable element. What is rendered is matched again at
 // every measurement, before and after the capture, so a node the page replaces meanwhile fails
 // the capture closed rather than showing. Text drawn into a canvas, an image or a video is not
 // recognised. There is no unmasked capture. The result carries the page's URL and title, or the error (with the
@@ -60,7 +61,7 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		r.Error = p.mapErr(err)
 		return nil, p.finish(r, start)
 	}
-	if err := p.check(); err != nil {
+	if err := p.check(ctx); err != nil {
 		return fail(err)
 	}
 	if open, msg := p.dialogOpen(); open {
@@ -88,15 +89,19 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		return fail(action.Wrap(err, shot.CodeMaskFailed, "the fields that may show a secret could not be located, so no image was taken",
 			"Retry; if it keeps failing, use snapshot instead."))
 	}
-	// In a tab that holds a typed secret every field that holds text is covered: the page may
-	// have put the secret in any of them (fieldlock.go).
-	locked, lerr := p.lockOn(ctx)
-	locked = locked || lerr != nil
-	so.Sensitive = shot.Sensitive{Fields: fields, Children: p.childFrames, Worlds: p.o.Worlds,
+	// In a tab under the secret rules every field that holds text, and every editable element,
+	// is covered: the page may have put the secret in any of them (fieldlock.go).
+	locked := p.UnderSecretRules(ctx)
+	var styles []string
+	if locked {
+		styles = []string{userModify}
+	}
+	so.Sensitive = shot.Sensitive{Fields: fields, Children: p.childFrames, Worlds: p.o.Worlds, Styles: styles,
 		Match: func(_ *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int {
 			out := renderedMatches(d, strs, p.Mask)
 			if locked {
 				out = append(out, filledFields(d, strs)...)
+				out = append(out, editableHosts(d, strs)...)
 				slices.Sort(out)
 				out = slices.Compact(out)
 			}
@@ -110,6 +115,9 @@ func (p *Page) Screenshot(ctx context.Context, o ScreenshotOptions) (*shot.Image
 		so.Overlay = marks
 	}
 	img, err := shot.Capture(ctx, p.s, so)
+	if err == nil {
+		err = p.lookGuard(ctx) // asked again once the image is taken
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -134,10 +142,23 @@ func (p *Page) Mask(s string) string {
 }
 
 // filledFields returns the indexes of the inputs and text areas of a snapshot document that hold
-// text.
+// text. An input of a type that takes none (a check box, a radio button, a button, a slider, a
+// colour or a file) is not one: what it shows is not text a page could put a value into.
 func filledFields(d *domsnapshot.DocumentSnapshot, strs []string) []int {
 	if d == nil || d.Nodes == nil {
 		return nil
+	}
+	typeOf := func(node int) string {
+		if node < 0 || node >= len(d.Nodes.Attributes) {
+			return ""
+		}
+		attrs := d.Nodes.Attributes[node]
+		for k := 0; k+1 < len(attrs); k += 2 {
+			if n, v := int(attrs[k]), int(attrs[k+1]); n >= 0 && n < len(strs) && v >= 0 && v < len(strs) && strings.EqualFold(strs[n], "type") {
+				return strings.ToLower(strings.TrimSpace(strs[v]))
+			}
+		}
+		return ""
 	}
 	var out []int
 	for _, rare := range []*domsnapshot.RareStringData{d.Nodes.InputValue, d.Nodes.TextValue} {
@@ -145,10 +166,67 @@ func filledFields(d *domsnapshot.DocumentSnapshot, strs []string) []int {
 			continue
 		}
 		for j, idx := range rare.Index {
-			if j < len(rare.Value) {
-				if v := rare.Value[j]; v >= 0 && int(v) < len(strs) && strs[v] != "" {
-					out = append(out, int(idx))
+			if j >= len(rare.Value) {
+				continue
+			}
+			if v := rare.Value[j]; v < 0 || int(v) >= len(strs) || strs[v] == "" {
+				continue
+			}
+			switch typeOf(int(idx)) {
+			case "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color", "hidden":
+				continue
+			}
+			out = append(out, int(idx))
+		}
+	}
+	return out
+}
+
+// userModify is the computed style that says whether an element's content can be edited: the
+// browser sets it for contenteditable elements and for a document in design mode, and a style
+// sheet can set it too. A capture under the secret rules asks for it (shot.Sensitive.Styles).
+const userModify = "-webkit-user-modify"
+
+// editableHosts returns the indexes of the elements of a snapshot document that are editable
+// regions: those with a contenteditable attribute other than "false", those with the role of a
+// text box or a search box, and the outermost elements whose content the browser lets a person
+// edit, however that came about (the first computed style of the layout boxes, userModify).
+func editableHosts(d *domsnapshot.DocumentSnapshot, strs []string) []int {
+	if d == nil || d.Nodes == nil {
+		return nil
+	}
+	str := func(i domsnapshot.StringIndex) string {
+		if i < 0 || int(i) >= len(strs) {
+			return ""
+		}
+		return strs[i]
+	}
+	var out []int
+	for i, attrs := range d.Nodes.Attributes {
+		for k := 0; k+1 < len(attrs); k += 2 {
+			name, val := str(domsnapshot.StringIndex(attrs[k])), strings.TrimSpace(str(domsnapshot.StringIndex(attrs[k+1])))
+			host := strings.EqualFold(name, "contenteditable") && !strings.EqualFold(val, "false")
+			if strings.EqualFold(name, "role") {
+				if roles := strings.Fields(strings.ToLower(val)); len(roles) > 0 {
+					host = roles[0] == "textbox" || roles[0] == "searchbox"
 				}
+			}
+			if host {
+				out = append(out, i)
+				break
+			}
+		}
+	}
+	if l := d.Layout; l != nil {
+		writable := map[int]bool{}
+		for li, st := range l.Styles {
+			if li < len(l.NodeIndex) && len(st) > 0 && strings.HasPrefix(str(domsnapshot.StringIndex(st[0])), "read-write") {
+				writable[int(l.NodeIndex[li])] = true
+			}
+		}
+		for i := range writable {
+			if i < 0 || i >= len(d.Nodes.ParentIndex) || !writable[int(d.Nodes.ParentIndex[i])] {
+				out = append(out, i)
 			}
 		}
 	}

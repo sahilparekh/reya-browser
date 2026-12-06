@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,6 +303,82 @@ func (b *Browser) tabCovered(tab string) bool {
 	b.coverSitesGrew()
 	b.coverTabs(nil)
 	return b.coveredWhy(tab) != ""
+}
+
+// secretRules is the page engine's Options.SecretRules for tab: whether a typed secret may have
+// reached the tab, so that its fields are locked and hidden (page/fieldlock.go). That is so for a
+// covered tab, and for a tab that shows a covered site in its page or in a frame, which makes it
+// a covered tab. It is the same under either secrets.eval_guard setting: the setting decides
+// what script may do, not what a field shows. The tab's frames are read from the browser each
+// time, so that a page the tab layer has not reported yet counts; when they cannot be read the
+// answer is yes, with the error. A session that typed no secret, on a profile that carries no
+// covered site, asks the browser nothing.
+func (b *Browser) secretRules(ctx context.Context, tab string) (bool, error) {
+	rt := b.rt
+	if !rt.holdsTyped() && !b.anyCovered() {
+		return false, nil
+	}
+	if b.tabCovered(tab) {
+		return true, nil
+	}
+	if rt.typed.empty() {
+		return false, nil
+	}
+	sites, ok := b.tabSitesWithin(ctx, tab, guardReadTimeout)
+	if !ok {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		return true, errors.New("the tab's frames could not be read")
+	}
+	if h := rt.typed.hit(sites); h != "" {
+		why := "it showed " + h + ", which held a secret"
+		if h == "*" {
+			why = "a secret was typed on a site that could not be told"
+		}
+		b.coverTabs(map[string]string{tab: why})
+		return true, nil
+	}
+	return false, nil
+}
+
+// Text directives. An address can end in a text directive ("#:~:text=…"): the browser then looks
+// for that text in the page it loads, in what its text fields and editors hold too, scrolls to
+// the first match and marks it. The page's scripts never see the directive, and no masking sees
+// the question: where the page stands afterwards answers whether the text is there, one word of
+// a guess at a time. The agent can ask it with an address it gives, with a link on a page it
+// wrote, or with a redirect from a server it runs. So:
+//
+//   - an address the agent gives is loaded without its directive (targets.StripTextDirective);
+//   - a secret is not typed into a page that was reached with a directive (directiveArmed): the
+//     browser goes on looking for the text for a while after the page loaded;
+//   - a tab under the secret rules whose own page commits an address with a directive, once the
+//     session may hold a typed secret, is not looked at again (lookGuard): no action, snapshot,
+//     screenshot or wait on it is answered, until it closes. The directive of a navigation that
+//     happened before the session held any secret asked about a page that held none.
+//
+// Frames take no directive, and password fields are not searched.
+
+// lookGuard is the page engine's Options.LookGuard for tab.
+func (b *Browser) lookGuard(ctx context.Context, tab string) error {
+	at, _ := b.Tabs.TextDirective(tab)
+	if at.IsZero() || at.Before(b.rt.heldSince()) {
+		return nil
+	}
+	if on, _ := b.secretRules(ctx, tab); !on {
+		return nil
+	}
+	return action.New(vault.CodeEvaluateBlocked,
+		"this tab was taken to an address with a text directive (\"#:~:text=…\"), which makes the browser look for that text in the page, in what its fields hold too, and scroll to it. A secret of this session may have reached the tab, so what it shows now would answer a guess about the secret: the tab answers no more calls",
+		"Close it with tabs(action=close) and open the address in a new tab with tabs(action=new): an address given to open or tabs is loaded without its text directive.")
+}
+
+// directiveArmed is the refusal to type a secret into a page that was reached with a text
+// directive.
+func directiveArmed() error {
+	return action.New(vault.CodeEvaluateBlocked,
+		"this page was opened with a text directive in its address (\"#:~:text=…\"), which makes the browser look for that text in the page, in what its fields hold too, and scroll to it; a secret typed here could answer it, so no secret is typed into this page",
+		"Open the page's address in a new tab with tabs(action=new) (an address given to open or tabs is loaded without its text directive) and type the secret there.")
 }
 
 // coverAtGuard brings coverage up to date for a guard on tab, reading the frames of the tabs

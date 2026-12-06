@@ -289,6 +289,7 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 				var dirs []string
 				update(func(r *tabRec) {
 					r.url = u
+					r.committed(u)
 					// The page that was given upload copies is gone.
 					dirs = t.dropSnapshotsLocked(r.id)
 				})
@@ -360,6 +361,11 @@ func (t *Tracker) onInfoChanged(info *target.Info) {
 			r.title = info.Title
 			if r.url == "" || r.url == "about:blank" {
 				r.url = info.URL
+			}
+			// The browser's own record of the address: it keeps a text directive a page's
+			// script cannot see, and tells of it even when the frame's event was missed.
+			if !r.directiveDoc && targets.HasTextDirective(info.URL) {
+				r.committed(info.URL)
 			}
 			t.notifyLocked()
 			return nil

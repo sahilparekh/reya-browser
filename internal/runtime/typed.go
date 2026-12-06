@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strings"
+	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/sahilparekh/reya-browser/internal/action"
@@ -59,12 +61,31 @@ func (s *Service) siteRule() bool { return s.cfg.Secrets.EvalGuard != EvalGuardD
 
 // noteTyped records that a secret is typed on sites (none known: every site).
 func (rt *Session) noteTyped(sites map[string]bool) {
+	rt.markTypedSince()
 	rt.typedHere.Store(true)
 	if len(sites) == 0 {
 		rt.typed.setAllWhy("a secret was typed in a frame whose site could not be told")
 		return
 	}
 	rt.typed.addWhy(sites, nil, "a secret was typed there")
+}
+
+// markTypedSince notes the moment the session's first secret is about to be typed.
+func (rt *Session) markTypedSince() {
+	if rt.typedSince.Load() == nil {
+		now := time.Now()
+		rt.typedSince.CompareAndSwap(nil, &now)
+	}
+}
+
+// heldSince returns the moment from which a page of the session may hold a typed secret: when
+// its first secret was about to be typed. It is the zero time when the session's profile brought
+// secret sites along, or when the moment is not known.
+func (rt *Session) heldSince() time.Time {
+	if t := rt.typedSince.Load(); t != nil && !rt.typedCarried.Load() {
+		return *t
+	}
+	return time.Time{}
 }
 
 // holdsTyped reports whether the session has typed a secret, or its profile carries sites that
@@ -89,7 +110,10 @@ func (rt *Session) observeRequest(q network.RequestSeen) {
 }
 
 // requestHolds reports whether a request carries a known value in a form masking recognises.
-// Header values are checked as sent and percent-decoded.
+// Header values are checked as sent and percent-decoded; a body as sent and, when it is gzip or
+// deflate, decompressed. Raw deflate has no header to tell it by, so it is tried on every body
+// here, named by Content-Encoding or not: a body that is none decompresses to nothing that
+// holds a value.
 func (rt *Session) requestHolds(q network.RequestSeen) bool {
 	holds := func(s string) bool {
 		if s == "" {
@@ -114,7 +138,24 @@ func (rt *Session) requestHolds(q network.RequestSeen) bool {
 			return true
 		}
 	}
-	return len(q.Body) > 0 && !bytes.Equal(rt.svc.MaskBytes(q.Body), q.Body)
+	if len(q.Body) == 0 {
+		return false
+	}
+	if !bytes.Equal(rt.svc.MaskBytes(q.Body), q.Body) {
+		return true
+	}
+	// A body the page compressed itself is looked at decompressed.
+	enc := ""
+	for _, h := range q.Headers {
+		if strings.EqualFold(h.Name, "content-encoding") {
+			enc = h.Value
+		}
+	}
+	in, _, ok := network.Inflate(q.Body, enc, 0)
+	if !ok {
+		in, _, ok = network.Inflate(q.Body, "deflate", 0)
+	}
+	return ok && !bytes.Equal(rt.svc.MaskBytes(in), in)
 }
 
 // noteHeldTabs covers the tabs whose address or title holds a known value, and the tabs ever
@@ -301,6 +342,9 @@ func (s *Service) loadTyped(rt *Session, b *profile.Binding) (func(), error) {
 		d.Sites[k] = marksSite{} // only the sites are kept
 	}
 	rt.typed.load(d)
+	if len(d.Sites) > 0 || !rt.typed.empty() {
+		rt.typedCarried.Store(true)
+	}
 	rt.typedStore.mu.Lock()
 	rt.typedStore.b = b
 	rt.typedStore.mu.Unlock()

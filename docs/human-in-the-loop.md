@@ -156,7 +156,9 @@ ran out.
 
 **When the agent asks.** The human tool's `login` action opens `url` in the session and waits for a person to sign
 in, with the same `until` conditions (`LOGIN_TIMEOUT` when the time runs out, `CONDITION_INVALID` for a bad
-condition). With `hitl.login_private` on, the page is private while the person signs in.
+condition). The agent's address and title conditions are matched against what `tabs` lists, with secrets masked
+(see [Secrets](secrets.md#questions-about-the-page)). With `hitl.login_private` on, the page is private while the
+person signs in.
 
 ```bash
 reya-browser human login --url https://app.example.com/login --until cookie:session_id

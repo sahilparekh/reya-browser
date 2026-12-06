@@ -33,9 +33,9 @@ const (
 	CodeTargetChanged action.Code = "SECRET_TARGET_CHANGED"
 	// CodePlaintextDenied: typed text holds a stored value in clear on a non-allowed origin.
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
-	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
+	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, a text directive in an address, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
-	// CodeFieldEditRefused: keys, text, undo, a drop or a one-box fill that could change part of a field that may hold a typed secret; only a fill that replaces the whole value changes it.
+	// CodeFieldEditRefused: keys, text, undo, a drop, a press on a number field or a one-box fill that could change part of a field that may hold a typed secret, or a character sent where no text field takes it, in a tab a typed secret may have reached; only a fill that replaces the whole value changes such a field.
 	CodeFieldEditRefused action.Code = "SECRET_FIELD_EDIT_REFUSED"
 	// CodeRequestDeclined: the human declined the request.
 	CodeRequestDeclined action.Code = "SECRET_REQUEST_DECLINED"

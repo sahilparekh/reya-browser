@@ -76,7 +76,10 @@ type focusState struct {
 	Inside   bool   `json:"inside"`
 	Editable bool   `json:"editable"`
 	Desc     string `json:"desc"`
-	Self     bool   `json:"self"`
+	// Name is the focused element's name as the page gave it; focusState masks it whole and
+	// puts it, shortened, into Desc.
+	Name string `json:"name"`
+	Self bool   `json:"self"`
 }
 
 // Fill types text into a text field, replacing what it holds, and checks
@@ -169,6 +172,9 @@ func directFormat(t string) string {
 // clears it, types the text and verifies it.
 func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f field, o FillOptions) error {
 	h := rd.h
+	// wasUnder: the tab was under the secret rules (fieldlock.go) before this fill, so its
+	// editors and fields may hold a secret already.
+	wasUnder := p.UnderSecretRules(ctx)
 	// A field that holds a typed secret is only replaced whole: adding to
 	// it is refused (see fieldlock.go).
 	wasLocked := p.secretField(h.key)
@@ -235,6 +241,13 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	// Focus with a trusted click, as a person would; then make sure the
 	// focus is in a text field that is (or is inside) the element.
 	if rd.quad != (input.Quad{}) {
+		if o.Append {
+			// The click must not step a locked number field this fill would then add to; a fill
+			// that replaces the value replaces whatever the click left.
+			if err := p.pressLock(ctx, rd.point); err != nil {
+				return err
+			}
+		}
 		if err := p.drv.Click(ctx, p.s, input.Target{Quad: rd.quad, Point: rd.point}, input.ClickOpts{Button: input.Left, Count: 1}); err != nil {
 			return err
 		}
@@ -265,20 +278,43 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	// secret goes in, and every character is checked to go there or to an
 	// unlocked field.
 	own, ownSess, ownObj := h.key, h.sess, h.obj
-	live, entries := p.lockState()
-	if live || entries {
+	// under: the tab is under the secret rules (fieldlock.go), so what its fields hold is not
+	// repeated in a message unless it is the text this fill sent.
+	under := p.UnderSecretRules(ctx)
+	offstage := false
+	if under {
 		if fn, err := p.focusedField(ctx); err == nil && fn != nil {
-			own, ownSess, ownObj = fn.key, fn.sess, fn.obj
+			own, ownSess, ownObj, offstage = fn.key, fn.sess, fn.obj, fn.offstage
 		}
 	}
 	if o.Append {
 		if own != h.key && p.secretField(own) {
 			return fieldLocked("the field holds a secret typed by the tool, and appending would change part of it")
 		}
-		if !secret {
+		// Appending is an edit: under the secret rules only of text the tool knows, a secret
+		// that is appended included.
+		if !secret || wasUnder {
 			if err := p.fieldLock(ctx, nil, lockText); err != nil {
 				return err
 			}
+		}
+	}
+	if wasUnder {
+		// A fill replaces the whole value of the field it goes to. The hidden input of an
+		// editor holds none of the editor's text, so a fill there would put text inside it.
+		var li lockInfo
+		if err := p.callOn(ctx, ownSess, ownObj, jsLockInfo, nil, &li); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fieldLocked("the field could not be read" + lockWhere)
+		}
+		// An input declared for a one-time code, kept out of sight by the widget that draws the
+		// digits, holds the code as its own value: a secret that replaces it goes in.
+		codeInput := secret && !o.Append && !offstage && li.Code && own == h.key
+		if (li.Opaque || offstage) && !codeInput {
+			return keysLocked("the field takes keys for an editor or a widget that keeps its text elsewhere (it has an edit context, or it is " +
+				"smaller than a field a person types into)" + lockWhere + ", so a fill could not replace what it holds")
 		}
 	}
 	if secret && own != h.key {
@@ -286,21 +322,19 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		p.secrets[own] = true
 		p.mu.Unlock()
 	}
-	guard := p.lockGuard(own, ownSess, ownObj)
-	// Plain text the fill verified is the tool's own: a whole replacement
-	// leaves no secret in the field.
-	settle := func(v string) {
+	guard := p.lockGuard(ctx, own, ownSess, ownObj)
+	// A whole replacement with plain text leaves no typed secret in the
+	// field, and what the field then holds is the tool's own text when the
+	// text sent accounts for it (typingLock.done): not when the page put
+	// anything else there, inside this fill's own input included.
+	settle := func() {
 		if secret {
 			return
 		}
-		if o.Append {
-			p.noteTextIs(own, v)
-		} else {
-			p.unlockField(v, h.key, own)
+		if !o.Append {
+			p.unmarkField(h.key, own)
 		}
-		if guard.own != own {
-			guard.done(ctx)
-		}
+		guard.done(ctx)
 	}
 
 	prefix := ""
@@ -311,8 +345,10 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		if err := p.caretToEnd(ctx, f); err != nil {
 			return err
 		}
-	} else if err := p.clearField(ctx, r, h, wrapper, read); err != nil {
+	} else if err := p.clearField(ctx, r, h, wrapper, read, under); err != nil {
 		return err
+	} else {
+		guard.before, guard.known = "", true // emptied: what it holds from here on is this fill's
 	}
 	// Anything that held or will hold a secret is never echoed and is
 	// verified without reading the value back.
@@ -327,7 +363,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	sensitiveField := f.Type == "password" || f.OTP
 	mode := p.inputMode(ctx)
 	// No typos while a field may hold a secret: their Backspace is an edit.
-	typos := mode == input.ModeCareful && !perKey && f.freeText() && !live && !entries
+	typos := mode == input.ModeCareful && !perKey && f.freeText() && !under
 	nl := "space"
 	switch f.Kind {
 	case "textarea":
@@ -354,6 +390,9 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if err := pin.check(ctx, p); err != nil {
 				return err
 			}
+			if !s.Secret {
+				guard.sends(sensitiveValue(f, s.Text))
+			}
 			n, err := p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard.check)
 			dropped += n
 			if err != nil {
@@ -375,11 +414,13 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if i > 0 {
 				switch nl {
 				case "enter":
+					guard.sends("\n")
 					if err := p.pressKey(ctx, "Enter"); err != nil {
 						return err
 					}
 					expect += "\n"
 				case "shift-enter":
+					guard.sends("\n")
 					if err := p.pressKey(ctx, "Shift+Enter"); err != nil {
 						return err
 					}
@@ -391,6 +432,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 			if part == "" {
 				continue
 			}
+			guard.sends(part)
 			switch {
 			case perKey || mode != input.ModeOff:
 				err = p.typeChecked(withInput(ctx, func(co *input.CallOptions) { co.Typos = typos }), part, guard.check)
@@ -430,7 +472,7 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		if !ok {
 			return action.TypeVerifyFailed(h.desc(), snapshot.MaskedValue, f.MaxLength)
 		}
-		settle(expect)
+		settle()
 		r.Set("value", snapshot.MaskedValue)
 		if o.Submit {
 			return p.pressKey(ctx, "Enter")
@@ -442,9 +484,12 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 		return err
 	}
 	shown := got
-	if p.hasSecret(got) {
+	switch {
+	case p.hasSecret(got), under && !ownText(got, expect):
+		// Under the secret rules a field's text is repeated only when it is this fill's own:
+		// anything else may be a secret the page put there, in a form no masking knows.
 		shown = snapshot.MaskedValue
-	} else {
+	default:
 		shown = p.Mask(got) // masked whole before a message shortens it
 	}
 	switch {
@@ -454,11 +499,15 @@ func (p *Page) typeInto(ctx context.Context, r *action.Result, rd *ready, f fiel
 	case f.MaxLength > 0 && len([]rune(got)) == f.MaxLength && strings.HasPrefix(expect, got):
 		return action.TypeVerifyFailed(h.desc(), shown, f.MaxLength)
 	case got != "" && alnum(got) == alnum(expect):
-		r.AddNotice("value_reformatted", fmt.Sprintf("the page reformatted the text to %q", p.clip(shown, 60)), map[string]any{"value": shown})
+		if shown == snapshot.MaskedValue {
+			r.AddNotice("value_reformatted", "the page reformatted the text; what the field shows now is not repeated here", nil)
+		} else {
+			r.AddNotice("value_reformatted", fmt.Sprintf("the page reformatted the text to %q", p.clip(shown, 60)), map[string]any{"value": shown})
+		}
 	default:
 		return action.TypeVerifyFailed(h.desc(), shown, 0)
 	}
-	settle(got)
+	settle()
 	r.Set("value", shown)
 	if o.Submit {
 		return p.pressKey(ctx, "Enter")
@@ -505,6 +554,14 @@ func (p *Page) waitValue(ctx context.Context, read func() (string, error), expec
 
 func foldSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// ownText reports whether got, text read back from a field, is the text the tool sent to it
+// (expect): all of it, the start of it a length limit kept, or the same letters and digits in
+// another case or with other characters between them (a page that reformats what is typed).
+// Only such text is repeated in a message in a tab under the secret rules.
+func ownText(got, expect string) bool {
+	return got == expect || strings.HasPrefix(expect, got) || alnum(got) == alnum(expect)
+}
+
 func alnum(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -518,6 +575,11 @@ func alnum(s string) string {
 func (p *Page) focusState(ctx context.Context, h *handle) (focusState, error) {
 	var fs focusState
 	err := p.callOn(ctx, h.sess, h.obj, jsFocusState, nil, &fs)
+	if fs.Name != "" {
+		// Masked while it is whole: a value cut in two is recognised by no rule.
+		fs.Desc += ` "` + clip(p.Mask(fs.Name), 40) + `"`
+		fs.Name = ""
+	}
 	return fs, err
 }
 
@@ -536,7 +598,7 @@ func (p *Page) fieldValue(ctx context.Context, h *handle, wrapper bool) (string,
 // clearField empties a field with select-all and Backspace, as a person
 // would, then through the native value setter (with an untrusted_events
 // notice); CLEAR_FAILED otherwise.
-func (p *Page) clearField(ctx context.Context, r *action.Result, h *handle, wrapper bool, read func() (string, error)) error {
+func (p *Page) clearField(ctx context.Context, r *action.Result, h *handle, wrapper bool, read func() (string, error), under bool) error {
 	v, err := read()
 	if err != nil || v == "" {
 		return err
@@ -560,8 +622,8 @@ func (p *Page) clearField(ctx context.Context, r *action.Result, h *handle, wrap
 			return err
 		}
 	}
-	if p.secretField(h.key) || p.hasSecret(v) {
-		return action.ClearFailedSecret(h.desc())
+	if under || p.secretField(h.key) || p.hasSecret(v) {
+		return action.ClearFailedSecret(h.desc()) // not even how much is left
 	}
 	return action.ClearFailed(h.desc(), len([]rune(v)))
 }

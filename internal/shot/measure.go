@@ -71,6 +71,10 @@ type Sensitive struct {
 	// measurements before and after the capture makes them differ, which
 	// fails closed like a moving field.
 	Match func(s *cdp.Session, d *domsnapshot.DocumentSnapshot, strs []string) []int
+	// Styles names computed style properties the snapshot given to Match
+	// carries for every layout box (d.Layout.Styles, in this order). Empty
+	// means none.
+	Styles []string
 }
 
 // DefaultFrameTimeout bounds the measurement of one cross-site frame.
@@ -624,7 +628,11 @@ func hypot(p Point) float64 { return math.Hypot(p.X, p.Y) }
 // returns the boxes of the nodes it picked, in the session's viewport
 // coordinates, with the backend ids of the picked nodes.
 func matchLevel(ctx context.Context, l level, sens Sensitive) ([]Polygon, []cdproto.BackendNodeID, error) {
-	snap, err := cdproto.Call(ctx, l.s, domsnapshot.CaptureSnapshot, domsnapshot.CaptureSnapshotParams{ComputedStyles: []string{}})
+	styles := sens.Styles
+	if styles == nil {
+		styles = []string{}
+	}
+	snap, err := cdproto.Call(ctx, l.s, domsnapshot.CaptureSnapshot, domsnapshot.CaptureSnapshotParams{ComputedStyles: styles})
 	if err != nil {
 		return nil, nil, err
 	}

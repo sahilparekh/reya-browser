@@ -1185,6 +1185,8 @@ func (m *Manager) Open(ctx context.Context, url string, o OpenOptions) (*Target,
 		return nil, action.New(CodeTabClosed, "the new tab could not be prepared, so it was closed before it ran",
 			"Open the tab again; if this repeats, the machine may be overloaded.")
 	}
+	// An address the caller gives is loaded without a text directive (directive.go).
+	url = StripTextDirective(url)
 	if url == "" || url == "about:blank" {
 		return t, nil
 	}

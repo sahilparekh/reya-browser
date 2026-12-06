@@ -12,7 +12,9 @@ Every command an agent sends to a session is written to that session's action lo
 - a short summary of the result (its notices, the snapshot's size, a little text) and the time taken;
 - the tab, and the address before and after;
 - how each element it acted on can be found again (test id, label, placeholder, name, text, a CSS path, an XPath,
-  its frame and shadow hosts, and its place on the screen), when `record.locators` is on.
+  its frame and shadow hosts, and its place on the screen), when `record.locators` is on. This never includes what
+  a field or an editor holds (a text input, a text area, an editable element, an element with a text box's role),
+  nor an `aria-label` or a placeholder of the field that repeats what it holds.
 
 Small screenshots before and after each action that changes the page are optional (see
 [Screenshots or DOM](#screenshots-or-dom)).

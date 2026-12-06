@@ -38,7 +38,7 @@ func (p *Page) Facts(ctx context.Context) (Facts, error) {
 		return Facts{}, err
 	}
 	defer unlock()
-	if err := p.check(); err != nil {
+	if err := p.check(ctx); err != nil {
 		return Facts{}, err
 	}
 	var f Facts
@@ -52,6 +52,9 @@ func (p *Page) Facts(ctx context.Context) (Facts, error) {
 	snap, err := cdproto.Call(cctx, p.s, domsnapshot.CaptureSnapshot, domsnapshot.CaptureSnapshotParams{ComputedStyles: []string{}})
 	if err != nil {
 		return f, err
+	}
+	if err := p.lookGuard(ctx); err != nil {
+		return Facts{}, err
 	}
 	if len(snap.Documents) > 0 {
 		factsOf(&f, snap.Documents[0], snap.Strings)

@@ -197,9 +197,9 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_AUTH_REJECTED` | 200 | after acting on the hint | The server rejected the credentials we answered an auth challenge with. | vault |
 | `SECRET_DOCUMENT_SCRIPTED` | 200 | after acting on the hint | A secret is not typed into a page that agent-supplied script ran on (or that such a page can reach), since that script may be waiting to copy it. | action |
 | `SECRET_DOMAIN_DENIED` | 200 | after acting on the hint | The target frame's origin is not in the secret's domains. | vault |
-| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now). | vault |
+| `SECRET_EVALUATE_BLOCKED` | 200 | after acting on the hint | Page script, a raw read, a selector that tests what elements hold, a text directive in an address, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now). | vault |
 | `SECRET_EXISTS` | 200 | after acting on the hint | The name belongs to a secret that exists already; a request only ever creates a new one. | runtime |
-| `SECRET_FIELD_EDIT_REFUSED` | 200 | after acting on the hint | Keys, text, undo, a drop or a one-box fill that could change part of a field that may hold a typed secret; only a fill that replaces the whole value changes it. | vault |
+| `SECRET_FIELD_EDIT_REFUSED` | 200 | after acting on the hint | Keys, text, undo, a drop, a press on a number field or a one-box fill that could change part of a field that may hold a typed secret, or a character sent where no text field takes it, in a tab a typed secret may have reached; only a fill that replaces the whole value changes such a field. | vault |
 | `SECRET_FRAME_DENIED` | 200 | after acting on the hint | The target frame is allowed but an ancestor frame is not. | vault |
 | `SECRET_INSECURE_ORIGIN` | 200 | after acting on the hint | An http: origin and the pattern did not opt in to http. | vault |
 | `SECRET_KIND_MISMATCH` | 200 | after acting on the hint | The placeholder form does not fit the secret's kind. | vault |

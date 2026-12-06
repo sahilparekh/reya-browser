@@ -10,6 +10,7 @@ import (
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/targets"
 )
 
 // NavigateOptions are the parameters of Navigate.
@@ -193,7 +194,10 @@ func NormalizeURL(raw string) string {
 
 // normalizeURL adds https:// to a URL without a scheme and refuses schemes
 // an agent should not load: only http, https, about:blank and data: URLs
-// pass. file: URLs need Options.AllowFileURLs (normalizeURLOpt).
+// pass. file: URLs need Options.AllowFileURLs (normalizeURLOpt). A text
+// directive in the fragment ("#:~:text=…") is left out: it would make the
+// browser look for that text in the page, in what its fields hold too, and
+// show where it is (targets.StripTextDirective).
 func normalizeURL(raw string) (string, error) { return normalizeURLOpt(raw, false) }
 
 func normalizeURLOpt(raw string, allowFile bool) (string, error) {
@@ -230,7 +234,7 @@ func normalizeURLOpt(raw string, allowFile bool) (string, error) {
 	default:
 		return "", action.InvalidArgs("navigate", "url", "has the unsupported scheme "+pu.Scheme, "an http or https URL")
 	}
-	return u, nil
+	return targets.StripTextDirective(u), nil
 }
 
 // pageKey identifies a page for redirect tracking: scheme, host and path.

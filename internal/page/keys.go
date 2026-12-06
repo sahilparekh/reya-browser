@@ -97,8 +97,9 @@ func (p *Page) Press(ctx context.Context, o PressOptions) *action.Result {
 					return err
 				}
 				if fn != nil {
-					// What the key left in the field is the tool's own text.
-					p.noteText(ctx, fn.sess, fn.obj, fn.key)
+					// What the key left in the field is the tool's own text, when the
+					// key accounts for it.
+					p.noteText(ctx, fn.sess, fn.obj, fn.key, fn.text, chordText(c))
 				}
 				sent++
 			}
@@ -143,18 +144,29 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			}
 			return action.NotEditable(desc, fs.Desc)
 		}
+		var f field
+		_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
 		// Typing adds to what a field holds: never into one that holds a
-		// typed secret. Each character is checked again as it goes, in case
-		// the focus moved (the page may move it on by itself).
+		// typed secret, or text the tool does not know in a tab one may have
+		// reached. Each character is checked again as it goes, in case the
+		// focus moved (the page may move it on by itself). An input declared
+		// for a one-time code that typing is refused in may still take a
+		// secret typed whole (lockCode): plainRefused is then the refusal of
+		// any other text.
+		var plainRefused error
 		if err := p.fieldLock(ctx, nil, lockText); err != nil {
-			return err
+			if f.Kind != "text" || !f.OTP || ctx.Err() != nil {
+				return err
+			}
+			if p.fieldLock(ctx, nil, lockCode) != nil {
+				return err
+			}
+			plainRefused = err
 		}
-		guard := p.lockGuard(h.key, h.sess, h.obj)
+		guard := p.lockGuard(ctx, h.key, h.sess, h.obj)
 		secretTyped := false
 		segs := []Segment{{Text: o.Text}}
 		var pin *secretPin
-		var f field
-		_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
 		sensitiveField := f.Type == "password" || f.OTP
 		if p.o.TextTransform != nil {
 			origins, chainOK := p.origins(ctx, h)
@@ -168,7 +180,13 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 				if s.Secret && !chainOK {
 					return action.SecretRefused("the frame the field is in could not be traced to the page")
 				}
+				if !s.Secret && plainRefused != nil {
+					return plainRefused
+				}
 				secret = secret || s.Secret
+			}
+			if !secret && plainRefused != nil {
+				return plainRefused
 			}
 			if !secret {
 				pin = nil
@@ -195,6 +213,9 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 				}
 			}
 		}
+		if plainRefused != nil && p.o.TextTransform == nil {
+			return plainRefused
+		}
 		total := 0
 		for _, s := range segs {
 			total += utf8.RuneCountInString(sensitiveValue(f, s.Text))
@@ -212,11 +233,15 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 			}
 			var err error
 			if s.Secret || sensitiveField {
+				if !s.Secret {
+					guard.sends(sensitiveValue(f, s.Text))
+				}
 				var n int
 				n, err = p.typeSensitive(ctx, f, s.Text, pin, s.Secret, s.Kind, guard.check)
 				dropped += n
 				secretTyped = secretTyped || s.Secret
 			} else {
+				guard.sends(s.Text)
 				err = p.typeChecked(ctx, s.Text, guard.check)
 			}
 			if err != nil {

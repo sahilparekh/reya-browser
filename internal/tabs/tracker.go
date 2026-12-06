@@ -94,6 +94,12 @@ type tabRec struct {
 	downloads  []string
 	burst      []string // the tabs of a burst this tab completed
 
+	// directiveAt is the last moment the tab's own page committed an address with a text
+	// directive (targets.HasTextDirective), and directiveDoc says the page it shows now was
+	// reached with one. See TextDirective.
+	directiveAt  time.Time
+	directiveDoc bool
+
 	// held: the tab.opened notice waits, for a window.open that tells what
 	// the tab is (at most until holdUntil), or, with holdAgent, until the
 	// agent's own Open calls finished and it is known whether this is one
@@ -195,6 +201,32 @@ func (t *Tracker) locked(fn func()) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	fn()
+}
+
+// committed records the address the tab's own page committed: whether it carries a text
+// directive.
+func (r *tabRec) committed(u string) {
+	if targets.HasTextDirective(u) {
+		r.directiveAt, r.directiveDoc = time.Now(), true
+		return
+	}
+	r.directiveDoc = false
+}
+
+// TextDirective reports the last moment the own page of tab committed an address with a text
+// directive ("#:~:text=…"; the zero time when it never did), and whether the page it shows now
+// was reached with one. The browser looked for the directive's text in such a page, in what its
+// fields hold too, and scrolled to it: where the page stands answers whether the text is there.
+// The moment is taken from the page's own navigation events and from the browser's record of
+// the tab's address, which is what tells of a directive taken inside the page (a link to
+// "#:~:text=…" on the page itself).
+func (t *Tracker) TextDirective(tab string) (at time.Time, current bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r := t.tabs[tab]; r != nil {
+		return r.directiveAt, r.directiveDoc
+	}
+	return time.Time{}, false
 }
 
 // lockedGet is locked for a section that computes a value.
@@ -841,6 +873,7 @@ func (t *Tracker) registerLocked(tg *targets.Target) []Notice {
 		id: fmt.Sprintf("t%d", t.nextTab), target: tg.ID(), tg: tg, kind: KindTab, origin: OriginUser,
 		created: now, url: info.URL, title: info.Title, lastActive: time.Time{}, pred: pred,
 	}
+	rec.committed(info.URL)
 	t.tabs[rec.id] = rec
 	t.byTarget[rec.target] = rec
 

@@ -345,6 +345,10 @@ func (p *Page) Mouse(ctx context.Context, o MouseOptions) *action.Result {
 			if err := p.middlePaste(ctx, btn); err != nil {
 				return err
 			}
+			// A press on a locked number field would step its value (see fieldlock.go).
+			if err := p.pressLock(ctx, at); err != nil {
+				return err
+			}
 		}
 		if strings.EqualFold(o.Action, "down") {
 			// A press on selected text starts dragging it.

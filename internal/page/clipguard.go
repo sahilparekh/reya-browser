@@ -61,7 +61,7 @@ func (p *Page) dragGuard(ctx context.Context, h *handle) error {
 // jsDragSource reports whether an element is a form field or editable, or its document has a
 // selection.
 const jsDragSource = `function(){var t=(this.tagName||'').toLowerCase();
-if(t==='input'||t==='textarea'||t==='select'||this.isContentEditable)return true;
+if(t==='input'||t==='textarea'||t==='select'||(` + jsEditable + `)(this))return true;
 var d=this.ownerDocument,s=d&&d.getSelection&&d.getSelection();return !!(s&&!s.isCollapsed)}`
 
 // jsSelectionHere reports whether the frame's document has a selection, or its focused element

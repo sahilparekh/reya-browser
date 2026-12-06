@@ -357,6 +357,15 @@ func (p *Page) handleForObject(ctx context.Context, sess *cdp.Session, frame str
 	}
 	key := snapshot.NodeKey{FrameID: frame, LoaderID: loader, Backend: int64(d.Node.BackendNodeID)}
 	role, name := p.axRoleName(ctx, sess, d.Node.BackendNodeID)
+	if name != "" && p.UnderSecretRules(ctx) {
+		// The browser computes a name from what an element contains and what labels it, the
+		// text of fields included. Under the secret rules a field's text is never repeated
+		// (fieldlock.go), so a name that repeats one is left out, as a snapshot leaves it out.
+		var holds bool
+		if err := p.callOn(ctx, sess, obj, jsNameHoldsField, []any{name}, &holds); err != nil || holds {
+			name = ""
+		}
+	}
 	name = p.Mask(name) // the name goes into descriptions, which are shortened
 	ref := p.reg.AssignKey(key, string(sess.ID()), role, name)
 	return &handle{ref: ref, key: key, sess: sess, role: role, name: name, obj: obj}, nil

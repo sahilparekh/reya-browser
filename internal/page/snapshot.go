@@ -40,7 +40,7 @@ func (p *Page) Snapshot(ctx context.Context, o SnapshotOptions) *action.Result {
 	}
 	defer unlock()
 	r := &action.Result{Tool: "snapshot"}
-	if err := p.check(); err != nil {
+	if err := p.check(ctx); err != nil {
 		r.Error = action.AsError(err)
 		return p.finish(r, start)
 	}
