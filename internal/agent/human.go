@@ -478,12 +478,21 @@ func (a *Agent) requestSecret(ctx context.Context, c *tools.Call, sess string, p
 	stop := progress(c, "waiting for the person to provide "+req.Name, secretWait)
 	err = a.svc.WaitSecret(ctx, req, secretWait, known)
 	stop()
+	if err == nil {
+		// The value became known while this call waited for it, as it was meant to. The
+		// answer below is built now and holds nothing the call captured before; what the call
+		// was given (the name, the purpose, the sites) is judged again by the input check when
+		// it returns (guardInput), and the notice made before the wait is left out.
+		a.rebase(ctx)
+		notes = nil
+	}
 	if err != nil {
 		r := tools.ErrorResult(err)
 		r.Notices = notes
 		return a.finish(ctx, c, r, pre, nil)
 	}
+	// The session notices taken before the wait are from before the value was known too.
 	return a.finish(ctx, c, &tools.Result{OK: true, Session: req.Session, Notices: notes,
 		Data: map[string]any{"status": "provided", "name": req.Name},
-		Text: fmt.Sprintf("%s was provided. Use it as <secret>%s</secret> in fill or act.", req.Name, req.Name)}, pre, nil)
+		Text: fmt.Sprintf("%s was provided. Use it as <secret>%s</secret> in fill or act.", req.Name, req.Name)}, nil, nil)
 }

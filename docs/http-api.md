@@ -192,8 +192,10 @@ after the cursor, then live ones, with no gaps or repeats. Two named events can 
   `key no longer valid`.
 
 A comment line `: ping` is sent every 20 seconds. Every string in an event is masked before it is
-sent, so a secret value never appears. While a person holds the session under a private pause, the
-stream carries only the pause and resume events. With `sessions.private_reads`, a stream of a
+sent, so a secret value never appears. Events captured before the service learned a value (a secret
+added or provided while the session ran) are left out, of the replay and of the live stream, without
+a `gap` event; see [secrets.md](secrets.md#when-the-service-learns-a-value). While a person holds the
+session under a private pause, the stream carries only the pause and resume events. With `sessions.private_reads`, a stream of a
 session that another live agent leases is refused (`SESSION_LEASED`) or ends.
 
 ```bash

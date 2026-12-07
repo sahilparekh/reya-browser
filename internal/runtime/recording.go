@@ -155,8 +155,9 @@ func (s *Service) TraceOptions(id string, bodies bool) record.ExportOptions {
 // maxTraceEvents bounds the events of one trace.
 const maxTraceEvents = 100_000
 
-// writeEvents writes the session's retained events (not the action log's own, and nothing
-// captured under a private pause) as JSON lines, masked once more.
+// writeEvents writes the session's retained events (not the action log's own, nothing captured
+// under a private pause, and nothing captured before the service learned a value it hides) as
+// JSON lines, masked once more.
 func (s *Service) writeEvents(id string, w io.Writer) (int, error) {
 	f := events.Filter{Session: id, Exclude: []string{record.EventActionDone}}
 	var since uint64
@@ -166,7 +167,7 @@ func (s *Service) writeEvents(id string, w io.Writer) (int, error) {
 		for _, e := range pg.Events {
 			e.Data = s.MaskBytes(e.Data)
 			b, err := json.Marshal(e)
-			if err != nil {
+			if err != nil || !s.known.Fresh(e.Stamp) { // looked at after the mask (package epoch)
 				continue
 			}
 			if _, err := w.Write(append(b, '\n')); err != nil {

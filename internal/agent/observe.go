@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/network"
 	"github.com/sahilparekh/reya-browser/internal/network/console"
@@ -166,6 +167,7 @@ func (a *Agent) events(ctx context.Context, c *tools.Call) (*tools.Result, error
 			w, err := bus.Wait(wctx, f, pg.Next, maxEventLines)
 			cancel()
 			if err == nil {
+				w.Hidden += pg.Hidden
 				pg = w
 			} else if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -180,6 +182,10 @@ func (a *Agent) renderEvents(pg events.Page) string {
 	var b strings.Builder
 	if pg.Gap != nil {
 		b.WriteString("! some events were dropped before this page; the read restarted from the oldest kept event\n")
+	}
+	// Events from before the service learned a value it hides are counted, never shown.
+	if pg.Hidden > 0 {
+		b.WriteString("! " + epoch.Note(pg.Hidden, "event") + "\n")
 	}
 	if len(pg.Events) == 0 {
 		b.WriteString("no new events")

@@ -264,7 +264,9 @@ happens to show the same text. One-time-code seeds and user names are not judged
 `secret provide` answers an agent's request for a secret through the background service. Without
 arguments it lists the open requests; with a session and a name it shows the request and asks for
 the value. The value is usable only on the sites you confirm. A name that already exists is
-refused.
+refused. Once the value is stored, what the service's running sessions captured before (network
+log, console, events, action log) is no longer shown to agents; see
+[When the service learns a value](secrets.md#when-the-service-learns-a-value).
 
 | Flag of `provide` | What it does |
 |---|---|

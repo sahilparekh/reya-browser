@@ -109,7 +109,7 @@ func (t *telemetry) types() []string {
 
 // filter selects the events the counters use, private ones included: only their counts leave.
 func (t *telemetry) filter() events.Filter {
-	return events.Filter{Session: events.AllSessions, Types: t.types(), Private: true}
+	return events.Filter{Session: events.AllSessions, Types: t.types(), Private: true, Stale: true}
 }
 
 // countEvents feeds the event counters from the bus. Counts only: no payload leaves here.

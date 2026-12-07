@@ -40,6 +40,9 @@ func (r *Recorder) Notice(after uint64, mode string) (string, uint64) {
 		if e.Internal {
 			continue // the browser's own traffic
 		}
+		if r.staleLocked(e) {
+			continue // captured before the service learned a value: no longer shown
+		}
 		if e.Seq > after {
 			total++
 		}

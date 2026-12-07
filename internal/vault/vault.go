@@ -167,6 +167,9 @@ type Vault struct {
 
 	totp TOTPFunc // GenerateTOTP unless SetTOTP replaced it; guarded by mu
 
+	// onValue, when set (OnValue), is called by Put before a value is stored; guarded by mu.
+	onValue func() (stored func())
+
 	maskMu     sync.Mutex
 	mask       *MaskTable
 	maskGen    uint64
@@ -642,6 +645,17 @@ func (v *Vault) maybeRefresh() {
 // Generation increases whenever the set of stored values may have changed.
 func (v *Vault) Generation() uint64 { return v.gen.Load() }
 
+// OnValue sets what Put calls when a value is about to be stored (added, or put in place of
+// an older one): begin runs before the value is where the mask can find it, and the function
+// it returns once it is there, or once the write failed. Both run with the vault's lock held
+// and must not call the vault. It is called for every value, whatever the value is. One
+// function is kept; nil removes it.
+func (v *Vault) OnValue(begin func() (stored func())) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.onValue = begin
+}
+
 // ScopeUpdate changes a secret's metadata. Nil fields keep their current value, so a
 // value rotation never silently widens or narrows a secret.
 type ScopeUpdate struct {
@@ -731,6 +745,11 @@ func (v *Vault) Put(req PutRequest) (PutResult, error) {
 		return PutResult{}, err
 	}
 
+	// From here on the mask may come to know a value it did not know: whoever keeps what was
+	// captured without it is told before the value is stored, and again once it is.
+	if v.onValue != nil {
+		defer v.onValue()()
+	}
 	prevRetired := v.retired
 	if old != nil && old.readable {
 		if err := v.retireLocked(old, now); err != nil {

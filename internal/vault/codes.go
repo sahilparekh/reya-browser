@@ -39,6 +39,8 @@ const (
 	CodeOutputWithheld action.Code = "SECRET_OUTPUT_WITHHELD"
 	// CodeInputRefused: a tool call was refused before it ran because its arguments hold a stored secret's value. The message says nothing about the value, the secret or where it was.
 	CodeInputRefused action.Code = "SECRET_INPUT_REFUSED"
+	// CodeSecretsChanged: a call's result is not shown because a secret was added, changed or provided while the call ran. What the call did was done. The message is the same whatever the call returned and whatever the secret is.
+	CodeSecretsChanged action.Code = "SECRETS_CHANGED"
 	// CodeLocked: the secret is locked after repeated strikes and is not typed until an operator unlocks it.
 	CodeLocked action.Code = "SECRET_LOCKED"
 	// CodeFieldEditRefused: keys, text, undo, a drop, a press on a number field or a one-box fill that could change part of a field that may hold a typed secret, or a character sent where no text field takes it, in a tab a typed secret may have reached; only a fill that replaces the whole value changes such a field.
@@ -103,6 +105,7 @@ var hints = map[action.Code]string{
 	CodeEvaluateBlocked:       "use snapshot, refs, click and fill here; scripts stay refused on this tab and site for the session",
 	CodeOutputWithheld:        "close the tab with tabs(action=close) and go on in a new one; the user can read what happened with `reya-browser secret log`",
 	CodeInputRefused:          "type a stored secret with <secret>NAME</secret>, never its value; the user can read what happened with `reya-browser secret log`",
+	CodeSecretsChanged:        "what the call did was done; look at the page again with snapshot, or repeat the call if it only read something",
 	CodeLocked:                "ask the user: an operator unlocks it with `reya-browser secret unlock NAME`",
 	CodeFieldEditRefused:      "fill the field again to replace the whole value",
 	CodeRequestDeclined:       "do not ask for this secret again",

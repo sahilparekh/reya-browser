@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/record"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
@@ -320,6 +321,11 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 	owner := CallerOf(ctx, c).Owner
 	e := &record.Entry{TS: rc.start, Source: record.SourceOf(owner), Caller: owner, Tool: rc.tool,
 		Args: argsJSON(c), MS: time.Since(rc.start).Milliseconds(), OK: !r.IsError(), Notes: rc.notes}
+	// The entry is stamped with the clock's count the call began at, before its arguments were
+	// judged: a call a change overtook is logged as from before it.
+	if cs, ok := ctx.Value(stampKey{}).(*callStamp); ok {
+		e.Stamp = cs.began
+	}
 	if m := replayOf(ctx); m != nil {
 		e.Source, e.Replay = record.SourceReplay, m.run+":"+m.step
 	}
@@ -348,17 +354,18 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 		return nil
 	}
 	for _, s := range rc.steps {
-		a.logStep(st, ref, id, owner, s, private)
+		a.logStep(st, ref, id, owner, s, private, e.Stamp)
 	}
 	return nil
 }
 
-// logStep writes the entry of one batch step.
-func (a *Agent) logStep(st *record.Store, ref record.SessionRef, parent, owner string, s *recStep, private bool) {
+// logStep writes the entry of one batch step. stamp is the batch's own (Entry.Stamp): a step's
+// arguments came in with the batch and were judged with it.
+func (a *Agent) logStep(st *record.Store, ref record.SessionRef, parent, owner string, s *recStep, private bool, stamp uint64) {
 	i := s.i + 1 // counted from 1, as batch reports its steps
 	args, _ := json.Marshal(s.args)
 	e := &record.Entry{TS: s.start, Source: record.SourceOf(owner), Caller: owner, Tool: s.tool, Parent: parent, Step: &i,
-		Args: args, MS: s.ms, OK: s.res != nil && !s.res.IsError()}
+		Args: args, MS: s.ms, OK: s.res != nil && !s.res.IsError(), Stamp: stamp}
 	if v, ok := s.args["action"].(string); ok {
 		e.Action = v
 	}
@@ -586,14 +593,24 @@ func (a *Agent) record(ctx context.Context, c *tools.Call) (*tools.Result, error
 			last = 10
 		}
 		last = min(last, maxLogEntries)
-		pg, err := st.Read(id, record.Query{Last: last})
+		// Only what was logged since the service last learned a value it hides is shown.
+		pg, err := st.Read(id, record.Query{Last: last, Fresh: a.svc.Known().Fresh})
 		if err != nil {
 			if action.CodeOf(err) == record.CodeUnavailable {
 				return &tools.Result{OK: true, Text: "no actions logged yet in this session"}, nil
 			}
 			return nil, err
 		}
-		return &tools.Result{OK: true, Text: renderLog(pg.Entries, a.maxTokens)}, nil
+		text := renderLog(pg.Entries, a.maxTokens)
+		if pg.Hidden > 0 {
+			note := epoch.Note(pg.Hidden, "action")
+			if len(pg.Entries) == 0 {
+				text = note
+			} else {
+				text += "\n" + note
+			}
+		}
+		return &tools.Result{OK: true, Text: text}, nil
 	})
 }
 
@@ -611,6 +628,8 @@ func (a *Agent) exportTrace(ctx context.Context, b *runtime.Browser, st *record.
 	o := a.svc.TraceOptions(id, true)
 	// The DOM recording is the operator's: an agent's trace leaves it out.
 	o.NoDOM = true
+	// So is what was logged before the service last learned a value it hides.
+	o.Fresh = a.svc.Known().Fresh
 	man, n, err := st.ExportFile(ctx, id, path, o)
 	if err != nil {
 		return nil, err

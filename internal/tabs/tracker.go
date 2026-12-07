@@ -626,6 +626,9 @@ func (t *Tracker) emit(ns ...Notice) {
 // their order with other changes made under it.
 func (t *Tracker) recordLocked(ns []Notice) {
 	for i := range ns {
+		if ns[i].stamp == 0 {
+			ns[i].stamp = t.o.Known.Now()
+		}
 		if ns[i].busOnly {
 			continue
 		}
@@ -659,7 +662,7 @@ func (t *Tracker) publish(n Notice) {
 		t.log.Warn("tabs: event data does not encode", "type", n.Type, "err", err)
 		return
 	}
-	t.o.Bus.Publish(events.Event{Session: t.o.Session, Tab: n.Tab, Type: n.Type, Data: raw})
+	t.o.Bus.Publish(events.Event{Session: t.o.Session, Tab: n.Tab, Type: n.Type, Data: raw, Stamp: n.stamp})
 }
 
 func decode[T any](raw jsonv2.Value) (T, bool) {
@@ -1146,6 +1149,7 @@ func (t *Tracker) openedNoticeLocked(rec *tabRec) Notice {
 	if rec.heuristic {
 		data["opener_inferred"] = true
 	}
+	st := t.o.Known.Now() // read before the addresses are judged
 	if len(rec.burst) > 0 {
 		bt := make([]burstTab, 0, len(rec.burst))
 		for _, id := range rec.burst {
@@ -1158,9 +1162,9 @@ func (t *Tracker) openedNoticeLocked(rec *tabRec) Notice {
 			}
 		}
 		data["burst"] = slices.Clone(rec.burst)
-		return Notice{Type: EventTabOpened, Tab: rec.id, Text: textBurst(rec.opener, bt), Data: data}
+		return Notice{Type: EventTabOpened, Tab: rec.id, Text: textBurst(rec.opener, bt), Data: data, stamp: st}
 	}
-	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, t.o.MaskAt(rec.id, u, nil, u), rec.followed), Data: data}
+	return Notice{Type: EventTabOpened, Tab: rec.id, Text: textTabOpened(rec.id, rec.opener, rec.kind, rec.origin, t.o.MaskAt(rec.id, u, nil, u), rec.followed), Data: data, stamp: st}
 }
 
 func (t *Tracker) reasonOf(rec *tabRec) string {
@@ -1250,7 +1254,8 @@ func (t *Tracker) closeLocked(rec *tabRec, by string) []Notice {
 		data["returned_to"] = ret
 		data["opener_url"] = u
 		data["reason"] = reason
-		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, t.o.MaskAt(ret, u, nil, u)), Data: data})
+		st := t.o.Known.Now() // read before the address is judged
+		t.emit(Notice{Type: EventTabClosed, Tab: rec.id, Text: textTabClosed(rec.id, by, ret, t.o.MaskAt(ret, u, nil, u)), Data: data, stamp: st})
 	})
 	if started {
 		t.returning++
@@ -1341,11 +1346,13 @@ func (t *Tracker) TakeNotices() []Notice {
 	t.locked(func() {
 		for _, n := range t.notices {
 			if n.Seq > t.taken {
-				batch = append(batch, n)
+				t.taken = n.Seq
+				// A notice from before the service learned a value is no longer shown,
+				// whatever it tells (Options.Known).
+				if t.o.Known.Fresh(n.stamp) {
+					batch = append(batch, n)
+				}
 			}
-		}
-		if len(batch) > 0 {
-			t.taken = batch[len(batch)-1].Seq
 		}
 	})
 	return compactMasked(batch, t.o.Mask)
@@ -1357,7 +1364,7 @@ func (t *Tracker) NoticesSince(seq uint64) []Notice {
 	defer t.mu.Unlock()
 	var out []Notice
 	for _, n := range t.notices {
-		if n.Seq > seq {
+		if n.Seq > seq && t.o.Known.Fresh(n.stamp) {
 			out = append(out, n)
 		}
 	}

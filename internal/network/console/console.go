@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
@@ -106,7 +108,9 @@ type Frame struct {
 type Entry struct {
 	// Private marks a line captured while a person had the session under a private pause:
 	// lists and notices for agents leave it out.
-	Private    bool      `json:"-"`
+	Private bool `json:"-"`
+	// stamp is the clock's count read before the line was judged (Config.Known).
+	stamp      uint64
 	ID         string    `json:"id"` // "c7"
 	Seq        uint64    `json:"seq"`
 	Tab        string    `json:"tab,omitempty"`
@@ -162,6 +166,11 @@ type Config struct {
 	// Hide, if set, reports whether the lines of a tab are kept from agents from now on,
 	// whatever they hold. It is called with the capture's lock held.
 	Hide func(tab string) bool
+	// Known, if set, counts the changes to the set of values the service hides (package
+	// epoch). Every line is stamped with the count read before it was put to Guard, and a line
+	// whose stamp is no longer fresh is kept from agents, whatever it holds. Nil keeps nothing
+	// back.
+	Known *epoch.Clock
 }
 
 // Capture records one session's console. Methods are safe for concurrent use.
@@ -193,6 +202,8 @@ type tgt struct {
 	tab    string
 	where  func() []string // the places the target's lines come from (see AttachFrom)
 	remove []func()        // guarded by Capture.mu
+	// st is the clock's count read before the event the target is handling now was judged.
+	st atomic.Uint64
 
 	dmu     sync.Mutex // serializes debug-domain changes on this target
 	debugOn bool       // guarded by dmu
@@ -297,6 +308,9 @@ func (c *Capture) AttachFrom(ctx context.Context, t Target, tab string, where fu
 
 	on := func(fn func(*tgt, cdp.Event)) func(cdp.Event) {
 		return func(ev cdp.Event) {
+			// The clock is read before the event is judged: the line made of it carries this
+			// count, never a later one (Config.Known).
+			x.st.Store(c.cfg.Known.Now())
 			if g := c.cfg.Guard; g != nil && len(ev.Params) > 0 && g(x.tab, x.from, ev.Params) {
 				return
 			}
@@ -457,7 +471,7 @@ func (c *Capture) SetDebug(ctx context.Context, on bool) (string, error) {
 		c.debug = prev
 		return "", firstErr
 	}
-	c.publishLocked("console.debug", "", map[string]any{"on": on, "degraded": c.degraded})
+	c.publishLocked("console.debug", 0, "", map[string]any{"on": on, "degraded": c.degraded})
 	if on && capable == 0 {
 		return "debug capture will start on the next target attached; the session becomes detectable then", nil
 	}
@@ -510,7 +524,8 @@ func (c *Capture) maskEntry(e *Entry) Entry {
 
 // addLocked redacts and stores e, then wakes waiters. Text is redacted
 // before it is cut, so a cut never leaves part of a secret.
-func (c *Capture) addLocked(e *Entry) {
+func (c *Capture) addLocked(x *tgt, e *Entry) {
+	e.stamp = x.st.Load()
 	e.Text = c.redText(e.Text)
 	e.URL = c.redURL(e.URL)
 	e.Category = c.mask(e.Category)
@@ -541,12 +556,12 @@ func (c *Capture) addLocked(e *Entry) {
 	if len(text) > 200 {
 		text = truncate(text, 200)
 	}
-	c.publishLocked("console.entry", e.Tab, map[string]any{"id": e.ID, "level": e.Level, "source": e.Source, "text": text})
+	c.publishLocked("console.entry", e.stamp, e.Tab, map[string]any{"id": e.ID, "level": e.Level, "source": e.Source, "text": text})
 	close(c.changed)
 	c.changed = make(chan struct{})
 }
 
-func (c *Capture) publishLocked(typ, tab string, data any) {
+func (c *Capture) publishLocked(typ string, stamp uint64, tab string, data any) {
 	if c.cfg.Bus == nil {
 		return
 	}
@@ -554,7 +569,7 @@ func (c *Capture) publishLocked(typ, tab string, data any) {
 	if err != nil {
 		return
 	}
-	c.cfg.Bus.Publish(events.Event{Session: c.cfg.Session, Tab: tab, Type: typ, Data: b})
+	c.cfg.Bus.Publish(events.Event{Session: c.cfg.Session, Tab: tab, Type: typ, Data: b, Stamp: stamp})
 }
 
 func truncate(s string, n int) string {
@@ -631,7 +646,7 @@ func (c *Capture) onLog(x *tgt, ev cdp.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
-		c.addLocked(e)
+		c.addLocked(x, e)
 	}
 }
 
@@ -659,7 +674,7 @@ func (c *Capture) onIssue(x *tgt, ev cdp.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
-		c.addLocked(e)
+		c.addLocked(x, e)
 	}
 }
 
@@ -842,7 +857,7 @@ func (c *Capture) onConsoleAPI(x *tgt, ev cdp.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
-		c.addLocked(e)
+		c.addLocked(x, e)
 	}
 }
 
@@ -879,7 +894,7 @@ func (c *Capture) onException(x *tgt, ev cdp.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
-		c.addLocked(e)
+		c.addLocked(x, e)
 	}
 }
 
@@ -906,12 +921,16 @@ type Gap struct {
 
 // Result is the answer to List or Wait.
 type Result struct {
-	Entries []Entry  `json:"entries"`
-	Total   int      `json:"total"`
-	Cursor  string   `json:"cursor"`
-	Notes   []string `json:"notes,omitempty"`
-	Gap     *Gap     `json:"gap,omitempty"`
-	Debug   bool     `json:"debug"`
+	Entries []Entry `json:"entries"`
+	Total   int     `json:"total"`
+	Cursor  string  `json:"cursor"`
+	// Hidden counts the retained lines that are no longer listed because they were captured
+	// before the service learned a value it hides: every line from before, whatever it holds
+	// and whatever the filter.
+	Hidden int      `json:"hidden,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+	Gap    *Gap     `json:"gap,omitempty"`
+	Debug  bool     `json:"debug"`
 }
 
 type filter struct {
@@ -1073,7 +1092,14 @@ func (c *Capture) list(f *filter) Result {
 	// Masker learned after capture.
 	var matched []*Entry
 	for _, e := range c.entries[c.head:] {
-		if e.Private || (c.cfg.Hide != nil && c.cfg.Hide(e.Tab)) {
+		if e.Private {
+			continue
+		}
+		if !c.cfg.Known.Fresh(e.stamp) {
+			res.Hidden++ // judged without a value masking would now label: no longer shown
+			continue
+		}
+		if c.cfg.Hide != nil && c.cfg.Hide(e.Tab) {
 			continue
 		}
 		if f.q != "" || f.re != nil {
@@ -1102,6 +1128,9 @@ func (c *Capture) list(f *filter) Result {
 	if f.after > 0 && f.after < c.evictMax {
 		d := c.evictMax - f.after
 		res.Gap = &Gap{Dropped: d, Hint: fmt.Sprintf("%d lines after the cursor were dropped from retention", d)}
+	}
+	if res.Hidden > 0 {
+		res.Notes = append(res.Notes, epoch.Note(res.Hidden, "console line"))
 	}
 	if !c.debug {
 		res.Notes = append(res.Notes, StealthNote)
@@ -1141,7 +1170,7 @@ func (c *Capture) Notice(after uint64) (string, uint64) {
 	defer c.mu.Unlock()
 	var errs []*Entry
 	for _, e := range c.entries[c.head:] {
-		if e.Seq > after && e.Level == LevelError && !e.Private && (c.cfg.Hide == nil || !c.cfg.Hide(e.Tab)) {
+		if e.Seq > after && e.Level == LevelError && !e.Private && c.cfg.Known.Fresh(e.stamp) && (c.cfg.Hide == nil || !c.cfg.Hide(e.Tab)) {
 			errs = append(errs, e)
 		}
 	}

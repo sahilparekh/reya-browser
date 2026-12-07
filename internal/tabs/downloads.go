@@ -60,6 +60,8 @@ type dlRec struct {
 	reserved  string
 	finishing bool
 	claimed   bool
+	// stamp is the clock's count when the download began (Options.Known).
+	stamp uint64
 }
 
 type downloadState struct {
@@ -184,7 +186,7 @@ func (t *Tracker) onDownloadWillBegin(raw jsonv2.Value) {
 		if running {
 			nm, u := t.o.MaskTab(tb, nm), t.o.MaskTab(tb, p.URL)
 			t.emit(Notice{Type: EventDownloadStarted, Tab: tb, Text: textDownloadStarted(id, nm, tb),
-				Data: map[string]any{"id": id, "name": nm, "url": u}})
+				Data: map[string]any{"id": id, "name": nm, "url": u}, stamp: r.stamp})
 		}
 	})
 }
@@ -196,13 +198,14 @@ func (t *Tracker) downloadBeganLocked(p browser.EventDownloadWillBegin) *dlRec {
 		return nil
 	}
 	t.dl.seq++
+	st := t.o.Known.Now() // read before the page's name for the file is used
 	tab := t.ownerTabLocked(p.FrameID)
 	name := SafeName(suggestedName(p.SuggestedFilename, p.URL))
 	// Promise the first free name now, in start order.
 	reserved := freeName(t.dl.dir, name, func(n string) bool { return t.dl.reserved[n] != nil })
 	r := &dlRec{Download: Download{ID: fmt.Sprintf("dl%d", t.dl.seq), Tab: tab, URL: p.URL, Name: reserved,
 		State: DownloadInProgress, Source: "download", StartedAt: time.Now(), Private: t.privateNow()},
-		guid: p.GUID, suggested: name, reserved: reserved}
+		guid: p.GUID, suggested: name, reserved: reserved, stamp: st}
 	t.dl.reserved[reserved] = r
 	t.dl.recs = append(t.dl.recs, r)
 	t.dl.byGUID[p.GUID] = r
@@ -310,11 +313,11 @@ func (t *Tracker) endDownload(r *dlRec, final string, err error) {
 		t.log.Warn("tabs: saving a download failed", "id", d.ID, "err", err)
 		d = t.shownDownload(d)
 		t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "failed: "+t.o.MaskTab(d.Tab, err.Error())),
-			Data: downloadData(d)})
+			Data: downloadData(d), stamp: r.stamp})
 		return
 	}
 	d = t.shownDownload(d)
-	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d)})
+	t.emit(Notice{Type: EventDownloadDone, Tab: d.Tab, Text: textDownloadDone(d.ID, d.Name, d.Bytes, d.Path), Data: downloadData(d), stamp: r.stamp})
 }
 
 // shownDownload returns d with what its tab chose (its name, address, path and error) as that
@@ -360,7 +363,7 @@ func (t *Tracker) cancelDownload(r *dlRec, dir string) {
 		return r.Download
 	})
 	d = t.shownDownload(d)
-	t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "was canceled"), Data: downloadData(d)})
+	t.emit(Notice{Type: EventDownloadFailed, Tab: d.Tab, Text: textDownloadFailed(d.ID, d.Name, "was canceled"), Data: downloadData(d), stamp: r.stamp})
 }
 
 func downloadData(d Download) map[string]any {
@@ -380,7 +383,7 @@ func (t *Tracker) Downloads() []Download {
 	defer t.mu.Unlock()
 	out := make([]Download, 0, len(t.dl.recs))
 	for _, r := range t.dl.recs {
-		if !r.Private {
+		if !r.Private && t.o.Known.Fresh(r.stamp) {
 			out = append(out, r.Download)
 		}
 	}
@@ -392,7 +395,7 @@ func (t *Tracker) GetDownload(id string) (Download, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r := t.dlLocked(id)
-	if r == nil || r.Private {
+	if r == nil || r.Private || !t.o.Known.Fresh(r.stamp) {
 		return Download{}, t.noDownload(id)
 	}
 	return r.Download, nil
@@ -439,7 +442,7 @@ func (t *Tracker) WaitDownloads(ctx context.Context, id string, timeout time.Dur
 		}
 		out = out[:0]
 		for _, r := range t.dl.recs {
-			if (id == "" || r.ID == id) && r.done() && (id != "" || !r.claimed) && !r.Private {
+			if (id == "" || r.ID == id) && r.done() && (id != "" || !r.claimed) && !r.Private && t.o.Known.Fresh(r.stamp) {
 				out = append(out, r.Download)
 			}
 		}

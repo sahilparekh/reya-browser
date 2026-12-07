@@ -97,7 +97,7 @@ func (b serviceBackend) Resume(ctx context.Context, id string) (session.PauseInf
 }
 
 func (b serviceBackend) Events(id string, since uint64, limit int) ([]events.Event, uint64) {
-	evs, next, _ := b.svc.Bus().ReadSince(events.Filter{Session: id, Private: true}, since, limit)
+	evs, next, _ := b.svc.Bus().ReadSince(events.Filter{Session: id, Private: true, Stale: true}, since, limit)
 	return evs, next
 }
 

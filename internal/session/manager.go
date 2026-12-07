@@ -34,6 +34,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/browser"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/profile"
@@ -62,6 +63,10 @@ const DefaultName = "default"
 
 // Options configures a Manager.
 type Options struct {
+	// Known, if set, counts the changes to the set of values the service hides (package
+	// epoch): a notice queued for an agent before a change is not handed to it after. Nil
+	// hands over every notice.
+	Known *epoch.Clock
 	// Profiles is the persistent profile store. Required.
 	Profiles *profile.Store
 	// EphemeralRoot holds the throwaway profiles, one directory per session (normally
@@ -302,6 +307,7 @@ func (m *Manager) notify(owner string, n Notice) {
 	if owner == "" {
 		return
 	}
+	n.stamp = m.o.Known.Now()
 	m.nmu.Lock()
 	defer m.nmu.Unlock()
 	q := append(m.pending[owner], n)
@@ -319,7 +325,18 @@ func (m *Manager) TakeNotices(owner string) []Notice {
 	defer m.nmu.Unlock()
 	q := m.pending[owner]
 	delete(m.pending, owner)
-	return q
+	// A notice queued before the service learned a value it hides is dropped, whatever it
+	// says: it names sessions and gives reasons that were written without the value.
+	fresh := q[:0]
+	for _, n := range q {
+		if m.o.Known.Fresh(n.stamp) {
+			fresh = append(fresh, n)
+		}
+	}
+	if len(fresh) == 0 {
+		return nil
+	}
+	return fresh
 }
 
 func (m *Manager) setLastUsed(owner, id string) {

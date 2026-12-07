@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
@@ -209,6 +210,12 @@ type Config struct {
 	// whatever they hold. It is called with the recorder's lock held and must take no lock
 	// that is held while the recorder is called.
 	Hide func(tab string) bool
+	// Known, if set, counts the changes to the set of values the service hides (package
+	// epoch). Every entry is stamped with the count read before the event that made it was
+	// put to Guard, and an entry whose stamp is no longer fresh is kept from agents, whatever
+	// it holds: it was judged without a value that masking would now label in it. Nil keeps
+	// nothing back.
+	Known *epoch.Clock
 }
 
 // RequestSeen is a request as the browser announced it, before any redaction or masking: a

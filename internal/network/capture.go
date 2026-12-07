@@ -108,10 +108,15 @@ func (r *Recorder) AttachFrom(ctx context.Context, t Target, tab string, where f
 	var removes []func()
 	on := func(method string, fn func(*targetState, cdp.Event)) {
 		removes = append(removes, t.OnEvent(method, func(ev cdp.Event) {
+			// The clock is read before the event is judged: what is made of it is stamped
+			// with this count, never with a later one (Config.Known).
+			st := r.cfg.Known.Now()
+			ts.st.Store(st)
 			if r.cfg.Guard != nil && len(ev.Params) > 0 && r.guardEvent(ts, method, ev.Params) {
 				return
 			}
 			fn(ts, ev)
+			r.settle(st)
 		}))
 	}
 	on(evRequestWillBeSent, r.onRequest)
@@ -232,7 +237,7 @@ func (r *Recorder) detached(sid target.SessionID) {
 		e.RespBody = &BodyRef{State: BodyEvicted, Note: "the target closed before the response finished"}
 		r.st.aborted++
 		r.touchLocked(e)
-		r.publishLocked("network.aborted", e.Tab, map[string]any{"id": e.ID, "error": e.Error})
+		r.publishLocked("network.aborted", ts, e.Tab, map[string]any{"id": e.ID, "error": e.Error})
 		r.finishFlightLocked(fl)
 	}
 	delete(r.targets, sid)
@@ -275,6 +280,8 @@ type orphan struct {
 	// seen are request ExtraInfo headers as sent (unredacted), for OnRequest once the request
 	// is known. Only set when OnRequest is.
 	seen [][]Header
+	// stamp is the smallest clock count any of the events was handled at (targetState.st).
+	stamp uint64
 }
 
 // size estimates the bytes an orphan holds.
@@ -744,6 +751,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	sid := ts.t.ID()
+	stamp := ts.st.Load()
 	var seen []RequestSeen
 	by := ""
 	if p.RedirectResponse != nil {
@@ -802,7 +810,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		prev.End = p.Timestamp
 		prev.RespBody = &BodyRef{State: BodyEmpty}
 		r.touchLocked(prev)
-		r.publishLocked("network.response", prev.Tab, map[string]any{"id": prev.ID, "status": prev.Status, "mime": prev.Mime})
+		r.publishLocked("network.response", ts, prev.Tab, map[string]any{"id": prev.ID, "status": prev.Status, "mime": prev.Mime})
 		doc = r.documentLocked(ts, prev)
 	}
 	if fl == nil {
@@ -810,6 +818,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		r.flights[p.RequestID] = fl
 		if o, ok := r.orphans.get(p.RequestID); ok {
 			fl.reqQ, fl.respQ = o.req, o.resp
+			stamp = min(stamp, o.stamp) // judged before this request was announced
 			for _, hs := range o.seen {
 				seen = append(seen, RequestSeen{Tab: ts.tab, From: author, URL: p.Request.URL, Headers: hs})
 			}
@@ -819,7 +828,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 	fl.targets[sid] = true
 	fl.dest, fl.author, fl.blind = destOf(p.Request.URL), author, told.BodyUnknown
 
-	e := r.newEntryLocked()
+	e := r.newEntryLocked(stamp)
 	e.CDPRequestID = p.RequestID
 	e.author, e.dest, e.blind = author, fl.dest, fl.blind
 	e.Tab, e.Target = ts.tab, ts.typ
@@ -857,7 +866,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 		}
 		if p.RedirectResponse == nil {
 			r.navs[e.Tab] = navMark{seq: e.Seq, start: e.Start, id: e.ID}
-			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1, private: e.Private})
+			r.pages = append(r.pages, pageMark{id: e.ID, tab: e.Tab, start: e.Start, t0: e.T0, url: e.URL, onContentLoad: -1, onLoad: -1, private: e.Private, seq: e.Seq, stamp: e.stamp})
 			if len(r.pages) > 1024 {
 				r.pages = slices.Clone(r.pages[len(r.pages)-1024:])
 			}
@@ -871,7 +880,7 @@ func (r *Recorder) onRequest(ts *targetState, ev cdp.Event) {
 	r.touchLocked(e)
 	r.pairLocked(fl)
 	r.st.byType[e.Type]++
-	r.publishLocked("network.request", e.Tab, map[string]any{"id": e.ID, "method": e.Method, "url": e.URL, "type": e.Type, "tab": e.Tab})
+	r.publishLocked("network.request", ts, e.Tab, map[string]any{"id": e.ID, "method": e.Method, "url": e.URL, "type": e.Type, "tab": e.Tab})
 }
 
 func wallTime(w float64, now time.Time) time.Time {
@@ -1016,8 +1025,9 @@ func (r *Recorder) onRequestExtra(ts *targetState, ev cdp.Event) {
 	}
 	o, _ := r.orphans.get(p.RequestID)
 	if o == nil {
-		o = &orphan{}
+		o = &orphan{stamp: ts.st.Load()}
 	}
+	o.stamp = min(o.stamp, ts.st.Load())
 	if len(o.req) < 32 {
 		o.req = append(o.req, x)
 		if f != nil {
@@ -1047,8 +1057,9 @@ func (r *Recorder) onResponseExtra(ts *targetState, ev cdp.Event) {
 	}
 	o, _ := r.orphans.get(p.RequestID)
 	if o == nil {
-		o = &orphan{}
+		o = &orphan{stamp: ts.st.Load()}
 	}
+	o.stamp = min(o.stamp, ts.st.Load())
 	if len(o.resp) < 32 {
 		o.resp = append(o.resp, x)
 	}
@@ -1118,7 +1129,7 @@ func (r *Recorder) onResponse(ts *targetState, ev cdp.Event) {
 	}
 	r.applyResponseLocked(e, &p.Response, p.HasExtraInfo, fl)
 	r.touchLocked(e)
-	r.publishLocked("network.response", e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": e.Mime})
+	r.publishLocked("network.response", ts, e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": e.Mime})
 	doc := r.documentLocked(ts, e)
 	r.mu.Unlock()
 	r.reportDocument(doc)
@@ -1235,7 +1246,7 @@ func (r *Recorder) onFinished(ts *targetState, ev cdp.Event) {
 	r.decideBodyLocked(ts, e)
 	r.touchLocked(e)
 	r.finishFlightLocked(fl)
-	r.publishLocked("network.finished", e.Tab, map[string]any{"id": e.ID, "size": e.BodyBytes, "ms": int64(e.DurationMS())})
+	r.publishLocked("network.finished", ts, e.Tab, map[string]any{"id": e.ID, "size": e.BodyBytes, "ms": int64(e.DurationMS())})
 }
 
 type loadingFailed struct {
@@ -1291,7 +1302,7 @@ func (r *Recorder) onFailed(ts *targetState, ev cdp.Event) {
 	}
 	r.touchLocked(e)
 	r.finishFlightLocked(fl)
-	r.publishLocked("network."+e.State, e.Tab, map[string]any{"id": e.ID, "error": e.Error, "blocked": e.Blocked != ""})
+	r.publishLocked("network."+e.State, ts, e.Tab, map[string]any{"id": e.ID, "error": e.Error, "blocked": e.Blocked != ""})
 }
 
 // classifyFailure decides what a loadingFailed means for e. A request that
@@ -1411,13 +1422,13 @@ func (r *Recorder) NoteIntercept(cdpRequestID, rule, do string) {
 	fl := r.flightLocked(cdpRequestID)
 	if fl == nil {
 		r.ruleTags.put(cdpRequestID, ruleTag{rule: rule, do: do})
-		r.publishLocked("network.intercepted", "", map[string]any{"rule": rule, "do": do})
+		r.publishLocked("network.intercepted", nil, "", map[string]any{"rule": rule, "do": do})
 		return
 	}
 	e := fl.last()
 	e.Rule = rule
 	r.touchLocked(e)
-	r.publishLocked("network.intercepted", e.Tab, map[string]any{"id": e.ID, "rule": rule, "do": do})
+	r.publishLocked("network.intercepted", nil, e.Tab, map[string]any{"id": e.ID, "rule": rule, "do": do})
 }
 
 // isNoResource reports whether a body call failed because the browser no

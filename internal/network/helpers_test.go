@@ -199,7 +199,7 @@ func (m stubMasker) MaskBytes(b []byte) []byte { return []byte(m.MaskString(stri
 func addEntry(r *Recorder, fn func(e *Entry)) *Entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	e := r.newEntryLocked()
+	e := r.newEntryLocked(0)
 	e.State, e.Method, e.Type, e.Tab, e.Target = StateDone, "GET", "fetch", "t1", "page"
 	e.CDPRequestID = e.ID
 	if fn != nil {

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -79,8 +80,52 @@ func (a *Agent) Registry() (*tools.Registry, error) { return tools.Default().Bin
 
 // Render renders a result and masks every vault value in it. Transports must use it for
 // everything they send.
+//
+// A result made by a call that began before the service learned a value it hides is not
+// rendered: masked now, it would show where the value stood in what the call read or was
+// given. The result becomes the SECRETS_CHANGED error in its place, the same whatever it held.
+// The clock is looked at after the last mask, so no change slips between the two.
 func (a *Agent) Render(r *tools.Result, mode tools.Mode) string {
-	return a.svc.Mask(tools.Render(r, mode))
+	out := a.svc.Mask(tools.Render(r, mode))
+	if r != nil && r.Stamp != 0 && !a.svc.Known().Fresh(r.Stamp) {
+		*r = *changedResult(r)
+		return a.svc.Mask(tools.Render(r, mode))
+	}
+	return out
+}
+
+// callStamp is the count of the service's clock of known values for one call (package epoch).
+type callStamp struct {
+	// began is the count read when the call came in, before its arguments were judged. What
+	// the call stores of them (its log entry, a route rule, a saved script) carries it.
+	began uint64
+	// at is the count the call's result is held to: began, unless the call itself waited for
+	// a value to become known and built its result after that (rebase).
+	at atomic.Uint64
+}
+
+type stampKey struct{}
+
+// rebase says the call's result is built from here on only: a call that waits for a secret to
+// be provided is overtaken by that change by design, and what it answers with after the wait
+// holds nothing it captured before.
+func (a *Agent) rebase(ctx context.Context) {
+	if cs, ok := ctx.Value(stampKey{}).(*callStamp); ok {
+		cs.at.Store(a.svc.Known().Now())
+	}
+}
+
+// changedResult is the result a call's own result is replaced by when a value became known
+// while the call ran. It keeps the tab the call was for (an id the service chose) and the
+// event cursor, and nothing the call read or was given.
+func changedResult(res *tools.Result) *tools.Result {
+	out := errResult(action.New(vault.CodeSecretsChanged,
+		"this call's result is not shown: a secret was added, changed or provided while the call ran. What the call did was done. Every call such a change overtakes is answered this way, whatever it returned",
+		vault.Hint(vault.CodeSecretsChanged)))
+	if res != nil {
+		out.Tab, out.Cursor = res.Tab, res.Cursor
+	}
+	return out
 }
 
 type callerKey struct{}
@@ -202,6 +247,15 @@ func (a *Agent) finish(ctx context.Context, c *tools.Call, r *tools.Result, sn [
 		r = w
 	}
 	a.maskResult(r)
+	// A value that became known while the call ran: the result was read, or its arguments were
+	// judged, without it, and the mask has just labelled it wherever it stood. Nothing of the
+	// result is returned, whatever it holds (changedResult). The clock is looked at after the
+	// mask; Render looks once more after its own.
+	if cs, ok := ctx.Value(stampKey{}).(*callStamp); ok {
+		if r.Stamp = cs.at.Load(); !a.svc.Known().Fresh(r.Stamp) {
+			r = changedResult(r)
+		}
+	}
 	return r, nil
 }
 

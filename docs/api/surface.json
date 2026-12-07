@@ -3428,6 +3428,14 @@
       ]
     },
     {
+      "code": "SECRETS_CHANGED",
+      "http_status": 200,
+      "meaning": "A call's result is not shown because a secret was added, changed or provided while the call ran. What the call did was done. The message is the same whatever the call returned and whatever the secret is.",
+      "packages": [
+        "vault"
+      ]
+    },
+    {
       "code": "SECRETS_OFF",
       "http_status": 200,
       "meaning": "Placeholders and the secret tool are turned off in this setup.",
@@ -4223,6 +4231,7 @@
       "secret.provided",
       "secret.requested",
       "secret.sites_unsaved",
+      "secrets.changed",
       "session.closed",
       "session.crashed",
       "session.created",

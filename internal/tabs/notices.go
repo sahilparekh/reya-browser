@@ -39,6 +39,9 @@ type Notice struct {
 	Data map[string]any `json:"data,omitempty"`
 
 	busOnly bool // published, not kept for the agent
+	// stamp is the clock's count read before the notice's text was judged (Options.Known);
+	// zero is filled in when the notice is recorded or published.
+	stamp uint64
 }
 
 // clip shortens s to n runes, marking the cut.

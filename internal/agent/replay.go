@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/record"
@@ -68,11 +69,21 @@ func (a *Agent) replaySave(ctx context.Context, c *tools.Call, p tools.RecordSer
 				"Ask the user to save the script with `reya-browser replay save`.")
 		}
 		lib := replay.Library{Root: filepath.Join(dir, "replays")}
-		saved, path, body, err := a.svc.SaveReplay(rt.ID(), replay.SaveOptions{Name: p.Name, Last: p.Last, Params: p.Params}, lib, false)
+		saved, path, body, hidden, err := a.svc.SaveAgentReplay(ctx, rt.ID(), replay.SaveOptions{Name: p.Name, Last: p.Last, Params: p.Params}, lib)
 		if err != nil {
+			if hidden > 0 && action.CodeOf(err) == replay.CodeInvalid {
+				// Said whatever the older commands held: they are never looked at.
+				ae := *action.AsError(err)
+				ae.Hint = strings.TrimSpace(ae.Hint + " " + epoch.Note(hidden, "action") + ".")
+				return nil, &ae
+			}
 			return nil, err
 		}
-		return SaveResult(saved, path, int64(len(body))), nil
+		res := SaveResult(saved, path, int64(len(body)))
+		if hidden > 0 {
+			res.Text += "\nnote: " + epoch.Note(hidden, "action")
+		}
+		return res, nil
 	})
 }
 
@@ -139,7 +150,15 @@ func (a *Agent) loadScript(ctx context.Context, c *tools.Call, ref, name string)
 			return nil, action.New(replay.CodeNotFound, fmt.Sprintf("there is no replay script %q in this session", name),
 				"A session's own scripts are read only by the agent that holds the session.")
 		}
-		b, _, err := (replay.Library{Root: filepath.Join(dir, "replays")}).Read(name)
+		b, path, err := (replay.Library{Root: filepath.Join(dir, "replays")}).Read(name)
+		// A script an agent saved before the service learned a value it hides is not used any
+		// more, whatever it holds: it is made of commands that were judged without the value,
+		// and checking it now (below, and step by step in a run) would answer a guess.
+		if err == nil && !a.svc.AgentReplayFresh(path) {
+			return nil, action.New(replay.CodeInvalid,
+				fmt.Sprintf("the script %q of this session was saved before a secret was added, changed or provided, and is no longer used", name),
+				"Do the task again and save it again, or ask the user to save it with `reya-browser replay save`.")
+		}
 		return b, err
 	}
 	var body []byte

@@ -183,6 +183,13 @@ patterns as the vault), `any_domain` and `embed_origins`.
 Replaced or forgotten values stay in the mask table until the process ends, because a page or log may still show
 them; they can no longer be typed.
 
+Hand a session its secrets before the agent works in it. A value the service did not hold yet, handed over while
+sessions run, takes what all of the service's sessions captured so far away from agents, and a call that is
+running in any of them at that moment returns `SECRETS_CHANGED` (see
+[When the service learns a value](#when-the-service-learns-a-value)). Values the service holds already change
+nothing, so a program that hands every session the same values pays this once; one that hands each session
+values of its own pays it at every hand-over, in every session that runs then.
+
 ## Secret requests
 
 When an agent needs a secret that does not exist yet, it can ask a person for it and wait:
@@ -220,7 +227,8 @@ the request (the agent could take it elsewhere between the listing and the answe
 agent learns only that the secret was provided (`secret.provided`).
 
 The purpose and sites of a request were written by the agent. Check them against the page the session shows before
-you answer.
+you answer. When you answer, the service learns a value: what its running sessions captured before that is no
+longer shown to agents (see [When the service learns a value](#when-the-service-learns-a-value)).
 
 ## Masking
 
@@ -337,6 +345,67 @@ replay), is not in the network log, and no network event of that second is in th
 that sends the starts of a value later than that (requests queued one behind another on a slow connection), or
 that loads itself again on every key, is not covered by it.
 
+### When the service learns a value
+
+What a session captures is judged when it is captured, with the values the service knows at that moment. A
+request, a console line or an event captured before a value was known was judged without it; masked when it is
+listed later, it would show `[secret:NAME]` exactly where the value stood, and on text an agent chose that label
+answers a guess. So the rule is by time:
+
+**When the service learns a value, what its running sessions captured before that moment is no longer shown to
+agents.** All of it, whether or not it holds the value: nothing is compared with the value to decide, so nothing
+is labelled, no strike is recorded, and what is hidden says nothing about the value.
+
+The service learns a value when a secret is added to the vault it has open, or its value is replaced there (in
+the dashboard), when the program that runs the service hands a session or a connection a value the service did
+not hold yet (see [Host secrets](#host-secrets)), and when a person answers a
+[secret request](#secret-requests). Removing a secret, changing its sites, unlocking it, and handing over values
+the service holds already hide nothing. Typing a one-time code hides nothing either (codes are labelled
+everywhere, see [Masking](#masking)). The service has one set of values, so the rule applies to every session it
+runs, not only the one that asked.
+
+What is no longer shown, in every session that was running:
+
+- the network log: requests, their headers and bodies, and the messages of a WebSocket or an event stream opened
+  before (the whole connection, with what it carries afterwards); `network list` says how many requests it left
+  out, `network get` answers that the request is no longer available, and a HAR export leaves them out;
+- console lines, with a count of those left out;
+- events: the `events` tool counts those it left out, and the event stream (`GET /v1/events`, with `since` or
+  `Last-Event-ID`) leaves them out when it replays;
+- notices not delivered yet (a blocked popup, a download, failed requests), and the text of a dialog that opened
+  before: the dialog keeps its id and can be dismissed (a sign-in chooser from before can only be dismissed);
+- downloads from before: `downloads list`, `get` and `wait` leave them out (the files stay in the session's
+  download folder for the operator);
+- the action log: `record log` counts the commands it left out, and a trace an agent exports (`record export`)
+  holds only later commands and events, with a note;
+- what a route rule added before was given: the rule keeps working and is listed by its id and action only, with
+  a note (remove it and add it again to see it);
+- scripts an agent saved from the action log into the session (`record save`): a script saved before is refused
+  with `REPLAY_SCRIPT_INVALID` (do the task again and save again), and a script saved after is made only of later
+  commands. Scripts in the operator's library are not affected.
+
+The next result of each session carries one `secrets.changed` notice that says so. A call that was running when
+the value arrived returns `SECRETS_CHANGED` instead of its result: what it did was done, but what it read was
+read without the value, so none of it is returned (look at the page again, or repeat the call if it only read
+something). Its arguments are judged again with the new value, as they would be a moment later: a call whose
+arguments held it is a strike. `secret request` itself returns as usual once it is answered, and a purpose that
+listed the value is a strike; a `batch` or a replay that holds a `secret request` step returns `SECRETS_CHANGED`
+when the request is answered, so ask for secrets in a call of their own.
+
+What is captured after that moment is treated as always: labelled on the secret's own sites, withheld and counted
+elsewhere. The page as it stands is not affected either: a snapshot, `read`, a screenshot, and the addresses and
+titles of the open tabs are taken when they are asked for and judged then.
+
+The operator keeps the action log, the recordings, the dashboard's view of the events and
+`reya-browser replay save` as they were, masked as ever. The network log and the console have one view, the
+agent's: a trace exported after that moment, by anyone, holds the whole action log (an agent's only the later
+commands) and the requests and events captured since. Webhooks were sent as the events happened and are not
+affected.
+
+The cost is the session's history. A secret added or provided in the middle of a task takes the earlier network
+log, console and action log away from every agent the service serves. Add secrets before the sessions that use
+them start when their logs matter.
+
 ### Guessing
 
 Masking answers a question: "does this text hold the value?". That answer cannot be taken away without showing
@@ -407,11 +476,12 @@ a window of such a site, or on a site that such a site sent a form with files in
 is refused beforehand, so this takes a value the site shows by itself). Each closes the tab and is counted. Put the sites that legitimately show a secret into its scope, and
 the sites that legitimately hold or open its sign-in page into `--embed-origins`.
 
-Two searches stay free of strikes. One happens on the secret's own site: text that the allowed site itself
+One search stays free of strikes. It happens on the secret's own site: text that the allowed site itself
 displays and that the agent can write from outside the browser (a message, a comment, a document shared with the
-account); a label in such a text says which of its guesses is the value. The other happens before the value is
-stored: lists of candidates that a page sent or logged before a secret was added or provided are labelled when
-the logs are listed afterwards. See [What never reaches the model](#what-never-reaches-the-model).
+account); a label in such a text says which of its guesses is the value. Lists of candidates that a page sent or
+logged before a secret was added or provided are not such a search: they are no longer shown once the value is
+known (see [When the service learns a value](#when-the-service-learns-a-value)). See
+[What never reaches the model](#what-never-reaches-the-model) for what remains.
 
 ### Split text, bodies and screenshots
 
@@ -738,8 +808,9 @@ questions only as far as a snapshot would:
   snapshot shows; text the snapshot leaves out (hidden from assistive technology, say) is not found.
 - The network log's filters ask about requests the same way. A `url` filter (in a listing, a `wait` for a request,
   or an export to HAR) is matched against the address as it is shown, masked with every value known at that moment,
-  as the text search `q` is: a request sent before its value became a secret lists as `[secret:NAME]` and its
-  characters cannot be tested. A route rule with a `url` pattern does not apply to a request whose address holds a
+  as the text search `q` is, so the characters of a value cannot be tested; a request captured before the
+  service learned a value is not listed at all (see
+  [When the service learns a value](#when-the-service-learns-a-value)). A route rule with a `url` pattern does not apply to a request whose address holds a
   value that would be masked (the request goes on unchanged), since whether a rule applied can be seen; a rule
   without a `url` pattern applies as usual.
 - A sign-in condition (`human` with `action: "login"` and `until: url_contains:…`, `url_matches:…` or
@@ -839,15 +910,18 @@ The limits, which the rules above do not close:
   page prints (`postMessage`, `window.name`, the referrer), or a frame of the agent's site that the allowed site
   itself embeds and lets move its page. A site that displays other people's text is a poor place for a secret
   that can be listed.
-- **Guesses captured before a value was stored are labelled afterwards, without a strike.** The network log, the
-  console and the event stream are judged as they are captured, with the values known then, and masked again
-  when they are listed. A request, a console line or an event captured on any site before a secret was added or
-  provided therefore lists with `[secret:NAME]` once the value is known, and the label says which of the guesses
-  in it was right. An agent that asks for a secret (see [Secret requests](#secret-requests)) chooses the moment:
-  it can have a page of its own send or log lists of candidates first, as many as the logs keep (some millions
-  of short values), and read the logs after the answer. Do not answer a request, or add a secret a running
-  session may use, with a value short or common enough to be on such a list; end the session first, or use a
-  long random value.
+- **Names and settings an agent wrote before a value was known are still shown afterwards.** What a session
+  captured before the service learned a value is no longer shown to agents (see
+  [When the service learns a value](#when-the-service-learns-a-value)), but what an agent names stays: the name
+  of a session and of a profile, the name a client gave itself when it connected (shown where a session's
+  holder is named), the hosts of a session's scripted sites, the reason it gave for a pause, the proxy and
+  folders a session was created with. These are repeated in later results, masked like any text, so a
+  name written before a secret was added or provided and listed after, with a tab of the secret's own site in
+  front, is labelled without a strike when it holds the value. A name holds little (64 letters, digits, `-` and
+  `_`: thirteen 4-digit guesses, seven 8-digit ones), so this takes one profile or session for every handful of
+  guesses, all made before the value is known: some 800 profiles for a 4-digit PIN, over 100,000 for six digits,
+  14 million for eight. Do not add or provide a short value while an agent you do not trust holds sessions or
+  has made profiles; a long random value is not affected.
 - A scope pattern that covers hosts the agent can write pages on (`.example.com` where anyone can publish under
   `pages.example.com`) makes those hosts the secret's own sites: values are labelled there.
 - What a field holds is hidden; what a page writes as text is masked only whole. A site that displays a typed

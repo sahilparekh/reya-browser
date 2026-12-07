@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 )
 
 // Summary is one request in a list.
@@ -46,7 +47,11 @@ type ListResult struct {
 	Older string `json:"older,omitempty"`
 	// More is true when a read with after= was cut by the limit; read again
 	// from Cursor right away.
-	More   bool     `json:"more,omitempty"`
+	More bool `json:"more,omitempty"`
+	// Hidden counts the retained entries that are no longer listed because they were captured
+	// before the service learned a value it hides. Every entry from before is counted,
+	// whatever it holds and whatever the filter.
+	Hidden int      `json:"hidden,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
 	Gap    *Gap     `json:"gap,omitempty"`
 	Filter string   `json:"filter,omitempty"`
@@ -156,6 +161,7 @@ func (r *Recorder) List(f *Filter) ListResult {
 	cands := r.selectLocked(f)
 	head := r.seq
 	retained := len(r.entries) - r.head
+	stale := r.staleCountLocked()
 	var dropped uint64
 	if f.After > 0 {
 		dropped = r.evictions.droppedAfter(f.After)
@@ -177,7 +183,10 @@ func (r *Recorder) List(f *Filter) ListResult {
 		}
 		return 0
 	})
-	res := ListResult{Total: len(matched), Retained: retained, Cursor: Cursor(head), Filter: f.Describe()}
+	res := ListResult{Total: len(matched), Retained: retained, Cursor: Cursor(head), Filter: f.Describe(), Hidden: stale}
+	if stale > 0 {
+		res.Notes = append(res.Notes, epoch.Note(stale, "request"))
+	}
 	shown := matched
 	if len(matched) > limit {
 		if f.After > 0 {
@@ -223,9 +232,9 @@ func (r *Recorder) Get(id string) (Entry, error) {
 	r.mu.Lock()
 	e := r.byID[id]
 	if e == nil || r.hiddenLocked(e) {
-		oldest := r.oldestIDLocked()
+		err := r.missingLocked(id, e)
 		r.mu.Unlock()
-		return Entry{}, notFound(id, oldest)
+		return Entry{}, err
 	}
 	c := e.snapshot()
 	r.mu.Unlock()

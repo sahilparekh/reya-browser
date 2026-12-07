@@ -41,6 +41,10 @@ type Result struct {
 	Image *Image `json:"-"`
 	// Error is set when OK is false.
 	Error *action.Error `json:"error,omitempty"`
+	// Stamp is set by the layer that made the result, for the layer that renders it: the count
+	// of the service's clock of known values when the call began (zero when none was read). A
+	// result is rendered only while that count still stands.
+	Stamp uint64 `json:"-"`
 }
 
 // IsError reports whether the result is a failure (MCP isError).

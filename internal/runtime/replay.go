@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
@@ -17,33 +18,60 @@ const maxReplayLog = 50_000
 // limit and the creation details are set here. Without replace an existing script is left as it
 // is (REPLAY_EXISTS).
 func (s *Service) SaveReplay(id string, o replay.SaveOptions, lib replay.Library, replace bool) (*replay.Saved, string, []byte, error) {
+	saved, path, b, _, err := s.saveReplay(id, o, lib, replace, nil)
+	return saved, path, b, err
+}
+
+// SaveAgentReplay is SaveReplay for an agent: the script is made only of the commands logged
+// since the service last learned a value it hides, and is remembered as saved now, so that
+// RunsAgentReplay can tell when it has gone stale. hidden is how many earlier commands were
+// left out, whatever they held. An older command was judged without the value, and a script
+// made of it would be checked against the value when it is saved and when it is run: what is
+// refused there would answer a guess.
+func (s *Service) SaveAgentReplay(ctx context.Context, id string, o replay.SaveOptions, lib replay.Library) (saved *replay.Saved, path string, b []byte, hidden int, err error) {
+	stamp := s.known.From(ctx)
+	saved, path, b, hidden, err = s.saveReplay(id, o, lib, false, s.known.Fresh)
+	if err == nil {
+		s.scripts.Store(path, stamp)
+	}
+	return saved, path, b, hidden, err
+}
+
+// AgentReplayFresh reports whether the script an agent saved at path was saved since the
+// service last learned a value it hides. A file this process did not save there is not fresh.
+func (s *Service) AgentReplayFresh(path string) bool {
+	stamp, ok := s.scripts.Load(path)
+	return ok && s.known.Fresh(stamp.(uint64))
+}
+
+func (s *Service) saveReplay(id string, o replay.SaveOptions, lib replay.Library, replace bool, fresh func(uint64) bool) (_ *replay.Saved, _ string, _ []byte, hidden int, _ error) {
 	st := s.rec.st
 	if st == nil {
-		return nil, "", nil, action.New(record.CodeUnavailable, "the action log is off",
+		return nil, "", nil, 0, action.New(record.CodeUnavailable, "the action log is off",
 			"Set record.enabled = true; scripts are made from the action log.")
 	}
 	if err := replay.CheckName(o.Name); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, 0, err
 	}
-	entries, err := readReplayLog(st, id)
+	entries, hidden, err := readReplayLog(st, id, fresh)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, hidden, err
 	}
 	o.Session, o.Mask, o.MaxSteps = id, s.MaskClipped, s.cfg.Record.ReplayMaxSteps
 	o.By, o.Now = "reya-browser "+s.Version(), time.Now()
 	saved, err := replay.Convert(entries, o)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, hidden, err
 	}
 	b, err := s.ReplayBytes(saved.Script)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, hidden, err
 	}
 	path, err := writeReplay(lib, o.Name, b, replace)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, hidden, err
 	}
-	return saved, path, b, nil
+	return saved, path, b, hidden, nil
 }
 
 // ImportReplay checks a script file strictly (format, tools, arguments, locators, the step
@@ -131,26 +159,27 @@ func writeReplay(lib replay.Library, name string, b []byte, replace bool) (strin
 	return path, nil
 }
 
-// readReplayLog reads a session's whole action log.
-func readReplayLog(st *record.Store, id string) ([]record.Entry, error) {
-	var out []record.Entry
+// readReplayLog reads a session's whole action log. With fresh set, only the entries it calls
+// fresh are read (record.Query.Fresh), and hidden counts the others.
+func readReplayLog(st *record.Store, id string, fresh func(uint64) bool) (out []record.Entry, hidden int, err error) {
 	var after int64
 	for {
-		pg, err := st.Read(id, record.Query{After: after, Limit: 1000})
+		pg, err := st.Read(id, record.Query{After: after, Limit: 1000, Fresh: fresh})
 		if err != nil {
 			if action.CodeOf(err) == record.CodeUnavailable {
-				return nil, action.New(replay.CodeInvalid, "nothing has been logged in this session",
+				return nil, hidden, action.New(replay.CodeInvalid, "nothing has been logged in this session",
 					"Do the task first with the action log on, then save it.")
 			}
-			return nil, err
+			return nil, hidden, err
 		}
+		hidden += pg.Hidden
 		out = append(out, pg.Entries...)
 		if len(out) > maxReplayLog {
-			return nil, action.New(replay.CodeInvalid, "the session's log is too long to make a script from",
+			return nil, hidden, action.New(replay.CodeInvalid, "the session's log is too long to make a script from",
 				"Record the task in a session of its own.")
 		}
 		if !pg.More || pg.Next <= after {
-			return out, nil
+			return out, hidden, nil
 		}
 		after = pg.Next
 	}

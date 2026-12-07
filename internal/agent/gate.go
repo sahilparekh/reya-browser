@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 	"github.com/sahilparekh/reya-browser/internal/vault"
@@ -94,9 +95,25 @@ func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Han
 	})
 	return func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
 		ctx = context.WithValue(ctx, genKey{}, a.svc.StrikeGen())
+		// The clock of known values is read before the arguments are judged: what the call
+		// stores of them is stamped with this count, and its result is held to it (finish).
+		known := a.svc.Known()
+		cs := &callStamp{began: known.Now()}
+		cs.at.Store(cs.began)
+		ctx = epoch.With(context.WithValue(ctx, stampKey{}, cs), cs.began)
 		names := a.inputNames(c.Args)
 		if len(names) == 0 {
-			return run(ctx, c)
+			res, err := run(ctx, c)
+			// A value that became known while the call ran was not there when the arguments
+			// were judged. They are judged again now, as they would have been had the call
+			// come a moment later: a call that holds the value is a strike all the same. What
+			// the call returns is not changed by it, so the strike answers nothing.
+			if !known.Fresh(cs.began) {
+				if late := a.inputNames(c.Args); len(late) > 0 {
+					a.svc.InputStrike(c.Session, late)
+				}
+			}
+			return res, err
 		}
 		a.svc.InputStrike(c.Session, names)
 		c2 := *c

@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/vault"
 )
@@ -111,6 +113,10 @@ type HostSecrets struct {
 	ids       map[string]string          // lower-cased name -> the live session id that has it
 	retired   []vault.MaskEntry
 	table     atomic.Pointer[vault.MaskTable]
+	// masked are the values the table hides, by their hash; clock is told when the table comes
+	// to hide a value it did not (rebuildLocked).
+	masked map[[sha256.Size]byte]struct{}
+	clock  *epoch.Clock
 
 	// audit receives one row per use or refusal (the vault's audit log when the vault is open).
 	audit func(vault.AuditEntry) error
@@ -422,6 +428,23 @@ func (h *HostSecrets) rebuildLocked() {
 		for _, e := range m {
 			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value, Open: e.kind == vault.KindUsername})
 		}
+	}
+	// What was captured before the table knew a value was judged without it, so the clock is
+	// moved around the moment a new value goes in: before it is stored, and after. A rebuild
+	// that only drops values, or hands the same ones to another session, moves nothing. The
+	// test is on the set of values the table holds, never on anything that was captured.
+	now := make(map[[sha256.Size]byte]struct{}, len(es))
+	grew := false
+	for _, e := range es {
+		k := sha256.Sum256(e.Value)
+		if _, had := h.masked[k]; !had {
+			grew = true
+		}
+		now[k] = struct{}{}
+	}
+	h.masked = now
+	if grew {
+		defer h.clock.Begin()()
 	}
 	h.table.Store(vault.NewMaskTable(es))
 }

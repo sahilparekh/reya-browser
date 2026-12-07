@@ -107,6 +107,8 @@ type Session struct {
 	closed    bool
 	late      []action.Notice // notices from outside a call (see lateNotice)
 	netCursor uint64
+	// knownSeen is the clock's count the session last told its agent of (Notices).
+	knownSeen uint64
 	conCursor uint64
 
 	// x is the persona, input driver and proxy the launch set up (see stealth.go).
@@ -123,7 +125,7 @@ type Session struct {
 func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 	cfg := svc.cfg
 	rt := &Session{svc: svc, ss: ss, id: ss.ID(), name: ss.Name(), profile: ss.Profile(), headless: headless,
-		pace: newPacing(paceLevel(cfg.Pace.Mode), svc.o.PaceConfig)}
+		pace: newPacing(paceLevel(cfg.Pace.Mode), svc.o.PaceConfig), knownSeen: svc.known.Now()}
 	if c := ss.Config(); c.DownloadDir != "" {
 		rt.downloadDir = c.DownloadDir
 	} else if root := cfg.Downloads.Dir; root != "" {
@@ -152,16 +154,16 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 		Session: rt.id, Bus: svc.bus, BodyPolicy: network.BodyPolicy(cfg.Network.BodyPolicy), Limits: limits,
 		Redactor: rt.redactor, Masker: masker, ExportDir: rt.exportDir, Logger: svc.log,
 		OnDocument: rt.pace.observe, OnRequest: rt.observeRequest, Private: rt.private, Typing: rt.typingNow,
-		Guard: rt.logGuard, Holds: rt.logHolds, Hide: rt.hideLog,
+		Guard: rt.logGuard, Holds: rt.logHolds, Hide: rt.hideLog, Known: svc.known,
 	})
 	rt.Router = network.NewRouter(network.RouterConfig{Recorder: rt.Recorder, Bus: svc.bus, Session: rt.id, Logger: svc.log,
-		BeforeChange: rt.beforeChange})
+		BeforeChange: rt.beforeChange, Known: svc.known})
 	var cmask console.Masker = svc.masker
 	rt.typed.setChanged(rt.typedChanged)
 	rt.Console = console.New(console.Config{
 		Session: rt.id, Bus: svc.bus, Masker: cmask, Redactor: rt.redactor,
 		RequestRef: rt.Recorder.RequestRef, Logger: svc.log, Private: rt.captureHidden,
-		Guard: rt.logGuard, Hide: rt.hideLog,
+		Guard: rt.logGuard, Hide: rt.hideLog, Known: svc.known,
 	})
 	return rt
 }
@@ -226,6 +228,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	d := cfg.Policy.Dialog
 	to := tabs.Options{
 		Private: rt.private,
+		Known:   rt.svc.known,
 		Session: rt.id,
 		Bus:     tabBus{Bus: rt.svc.bus, closed: rt.pace.forget},
 		Worlds:  inst.Worlds,
@@ -352,6 +355,14 @@ func (rt *Session) Notices() []action.Notice {
 	}
 	out = append(out, rt.late...)
 	rt.late = nil
+	// One line, once, after the service learned a value: it says what is no longer shown and
+	// is the same whatever was captured (package epoch).
+	if now := rt.svc.known.Now(); now != rt.knownSeen && now&1 == 0 {
+		if rt.knownSeen != 0 {
+			out = append(out, action.Notice{Type: EventSecretsChanged, Text: secretsChangedText})
+		}
+		rt.knownSeen = now
+	}
 	if n := rt.marksNotice(); n != nil {
 		out = append(out, *n)
 	}
@@ -680,3 +691,11 @@ func (b *Browser) stopOnDialog(ctx context.Context, tab string, p *page.Page, pu
 		Error: action.New(action.CodeDialogOpen, msg,
 			hint+" Then look at the page with snapshot before deciding whether to run it again; do not simply retry.")}
 }
+
+// EventSecretsChanged is the notice a session's next result carries after the service learned
+// a value it hides.
+const EventSecretsChanged = "secrets.changed"
+
+// secretsChangedText says what is no longer shown. It is the same for every session and every
+// change.
+const secretsChangedText = "A secret was added, changed or provided. What this session captured before that is no longer available to agents: its requests and their bodies and messages, console lines, events, notices, downloads, the action log, what was put into route rules, and scripts saved from the log. What is captured from now on is shown as usual."

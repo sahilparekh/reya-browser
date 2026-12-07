@@ -86,7 +86,7 @@ func (b *Broker) fanOutLocked(e *Event) {
 	}
 	kept := b.subs[:0]
 	for _, s := range b.subs {
-		if s.m.match(e) && (!e.side || s.m.side) {
+		if s.m.match(e) && (!e.side || s.m.side) && !s.m.stale(e) {
 			select {
 			case s.ch <- *e:
 			default:

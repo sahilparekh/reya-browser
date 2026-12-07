@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/target"
@@ -43,6 +44,7 @@ type Recorder struct {
 	flights   map[string]*flight  // CDP requestId → state, while active
 	recent    boundedMap[*flight] // finished flights, for late ExtraInfo events
 	orphans   boundedMap[*orphan] // ExtraInfo events that came before their request
+	spoiled   uint64              // entries with Seq up to this are stale (settle)
 	ruleTags  boundedMap[ruleTag] // interception results that came before their request
 	msgs      map[string]*msgRing // entry id → WebSocket/EventSource messages
 	msgBytes  int64
@@ -71,7 +73,8 @@ type pageMark struct {
 	url           string
 	onContentLoad float64 // ms after start; -1 unknown
 	onLoad        float64
-	private       bool // the document entry is private (see Entry.Private)
+	private       bool   // the document entry is private (see Entry.Private)
+	seq, stamp    uint64 // the document entry's Seq and stamp (see staleLocked)
 }
 
 type ruleTag struct {
@@ -86,6 +89,9 @@ type targetState struct {
 	sem      chan struct{}
 	remove   []func()
 	detached bool
+	// st is the clock's count read before the event the target is handling now was judged
+	// (AttachFrom); what the handler creates or publishes carries it.
+	st atomic.Uint64
 }
 
 // New returns a Recorder. Call Attach for each target of the session and
@@ -188,13 +194,14 @@ func (r *Recorder) RequestRef(cdpRequestID string) string {
 	return ""
 }
 
-// newEntryLocked creates an entry and makes room for it.
-func (r *Recorder) newEntryLocked() *Entry {
+// newEntryLocked creates an entry and makes room for it. stamp is the clock's count read before
+// what the entry is made of was judged.
+func (r *Recorder) newEntryLocked(stamp uint64) *Entry {
 	r.nextID++
 	private := r.cfg.Private != nil && r.cfg.Private()
 	typing := !private && r.cfg.Typing != nil && r.cfg.Typing()
 	e := &Entry{ID: "r" + strconv.FormatUint(r.nextID, 10), State: StatePending,
-		Private: private || typing, typing: typing}
+		Private: private || typing, typing: typing, stamp: stamp}
 	r.entries = append(r.entries, e)
 	r.byID[e.ID] = e
 	r.seq++
@@ -290,8 +297,10 @@ func (r *Recorder) Clear() int {
 }
 
 // publishLocked puts an event on the bus. Data must be small: ids, status,
-// sizes, never headers or bodies.
-func (r *Recorder) publishLocked(typ, tab string, data any) {
+// sizes, never headers or bodies. ts is the target whose event is being
+// handled, or nil when none is: the event carries the stamp that handling
+// began with.
+func (r *Recorder) publishLocked(typ string, ts *targetState, tab string, data any) {
 	if r.cfg.Bus == nil {
 		return
 	}
@@ -299,7 +308,51 @@ func (r *Recorder) publishLocked(typ, tab string, data any) {
 	if err != nil {
 		return
 	}
-	r.cfg.Bus.Publish(events.Event{Session: r.cfg.Session, Tab: tab, Type: typ, Data: b})
+	var stamp uint64
+	if ts != nil {
+		stamp = ts.st.Load()
+	}
+	r.cfg.Bus.Publish(events.Event{Session: r.cfg.Session, Tab: tab, Type: typ, Data: b, Stamp: stamp})
+}
+
+// staleLocked reports whether an entry was captured before the service learned a value it
+// hides (Config.Known). Only the entry's stamp and order are read, never what it holds.
+//
+// The stamp is the count read before the event that made the entry was judged, so an entry
+// made after a change began never passes as fresh. What is added to an entry later was judged
+// later, and an entry that is fresh now has seen no change since it was made. One case is left:
+// a part judged for another target before the entry existed and added after (the two targets'
+// events are handled side by side). Every handler looks at the clock again when it is done,
+// and if a change began meanwhile, every entry made so far is spoiled (settle).
+func (r *Recorder) staleLocked(e *Entry) bool {
+	return r.staleAtLocked(e.Seq, e.stamp)
+}
+
+func (r *Recorder) staleAtLocked(seq, stamp uint64) bool {
+	return seq <= r.spoiled || !r.cfg.Known.Fresh(stamp)
+}
+
+// settle ends the handling of an event that began at stamp: if a value became known since,
+// what the handler added may have been judged without it, and it cannot be told which entries
+// it touched, so every entry there is stops being shown.
+func (r *Recorder) settle(stamp uint64) {
+	if r.cfg.Known.Fresh(stamp) {
+		return
+	}
+	r.mu.Lock()
+	r.spoiled = r.seq
+	r.mu.Unlock()
+}
+
+// staleCountLocked counts the retained entries that are kept back only because they are stale.
+func (r *Recorder) staleCountLocked() int {
+	n := 0
+	for _, e := range r.entries[r.head:] {
+		if !e.Private && !e.Internal && r.staleLocked(e) {
+			n++
+		}
+	}
+	return n
 }
 
 // dropReport accumulates drops until they are published, at most once a
@@ -332,7 +385,7 @@ func (r *Recorder) flushDropsLocked(force bool) {
 		}
 		return
 	}
-	r.publishLocked("network.dropped", "", map[string]any{
+	r.publishLocked("network.dropped", nil, "", map[string]any{
 		"count": d.entries + d.bodies + d.messages + d.events, "entries": d.entries, "bodies": d.bodies,
 		"messages": d.messages, "events": d.events,
 	})

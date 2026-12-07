@@ -65,7 +65,7 @@ func (t *Tracker) onFileChooser(s *cdp.Session, main cdproto.FrameID, p page.Eve
 // its id.
 func (t *Tracker) holdChooserLocked(s *cdp.Session, p page.EventFileChooserOpened, ev chooserEvent, tab string) string {
 	d := &pendingDialog{
-		Dialog: Dialog{ID: t.newDialogIDLocked(DialogChooser), Kind: DialogChooser, Tab: tab, Mode: ev.mode, OpenedAt: time.Now()},
+		Dialog: Dialog{ID: t.newDialogIDLocked(DialogChooser), Kind: DialogChooser, Tab: tab, Mode: ev.mode, OpenedAt: time.Now(), stamp: t.o.Known.Now()},
 		opened: time.Now(), session: s, node: p.BackendNodeID, frame: p.FrameID,
 	}
 	id := d.ID

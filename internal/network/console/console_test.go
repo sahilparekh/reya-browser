@@ -35,7 +35,10 @@ func newRig(t *testing.T, mode cdp.Mode, cfg Config) *rig {
 	}
 	bus := events.New(events.Config{})
 	t.Cleanup(bus.Close)
-	cfg.Bus, cfg.Session = bus, "s_test"
+	if cfg.Bus == nil {
+		cfg.Bus = bus
+	}
+	cfg.Session = "s_test"
 	c := New(cfg)
 	t.Cleanup(c.Close)
 	if err := c.Attach(ctx, page, "t1"); err != nil {

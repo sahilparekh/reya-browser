@@ -193,6 +193,7 @@ type Entry struct {
 	reqTarget  target.SessionID // the target that sent the request; post data is fetched there
 	reqCT      string           // request Content-Type, before redaction (it carries no secrets)
 	typing     bool             // Private only because a secret was being typed (Config.Typing)
+	stamp      uint64           // the clock's count when the entry was captured (Config.Known)
 	author     []string         // the places the request came from (requestPlaces), for Config.Guard
 	dest       string           // scheme and host the request went to, unredacted, for Config.Guard
 	blind      bool             // the request's body was not told whole with it (RequestSeen.BodyUnknown)

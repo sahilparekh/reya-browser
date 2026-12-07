@@ -119,7 +119,7 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	if r.closed || r.flights[p.RequestID] != nil {
 		return
 	}
-	e := r.newEntryLocked()
+	e := r.newEntryLocked(ts.st.Load())
 	e.CDPRequestID = p.RequestID
 	e.Tab, e.Target = ts.tab, ts.typ
 	e.Method, e.Type = "GET", "websocket"
@@ -135,7 +135,7 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	r.touchLocked(e)
 	r.st.byType[e.Type]++
 	r.st.sockets++
-	r.publishLocked("network.request", e.Tab, map[string]any{"id": e.ID, "method": e.Method, "url": e.URL, "type": e.Type, "tab": e.Tab})
+	r.publishLocked("network.request", ts, e.Tab, map[string]any{"id": e.ID, "method": e.Method, "url": e.URL, "type": e.Type, "tab": e.Tab})
 }
 
 func (r *Recorder) wsEntryLocked(id string) *Entry {
@@ -212,7 +212,7 @@ func (r *Recorder) onWSHandshakeResponse(ts *targetState, ev cdp.Event) {
 	e.Redactions += n
 	e.WS.Open = e.Status == 101
 	r.touchLocked(e)
-	r.publishLocked("network.response", e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": ""})
+	r.publishLocked("network.response", ts, e.Tab, map[string]any{"id": e.ID, "status": e.Status, "mime": ""})
 }
 
 func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
@@ -293,7 +293,7 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 	// The counters are part of the entry: followers see the change.
 	r.touchLocked(e)
 	if publish {
-		r.publishLocked("network.ws", e.Tab, map[string]any{"id": e.ID, "dir": dir, "opcode": msg.Op, "len": msg.Len})
+		r.publishLocked("network.ws", ts, e.Tab, map[string]any{"id": e.ID, "dir": dir, "opcode": msg.Op, "len": msg.Len})
 	}
 }
 
@@ -338,7 +338,7 @@ func (r *Recorder) onWSClosed(ts *targetState, ev cdp.Event) {
 	}
 	r.touchLocked(e)
 	r.finishFlightLocked(fl)
-	r.publishLocked("network.finished", e.Tab, map[string]any{"id": e.ID, "size": 0, "ms": int64(e.DurationMS())})
+	r.publishLocked("network.finished", ts, e.Tab, map[string]any{"id": e.ID, "size": 0, "ms": int64(e.DurationMS())})
 }
 
 func (r *Recorder) onEventSource(ts *targetState, ev cdp.Event) {
@@ -380,7 +380,7 @@ func (r *Recorder) onEventSource(ts *targetState, ev cdp.Event) {
 	publish := r.appendMessageLocked(e, msg)
 	r.touchLocked(e)
 	if publish {
-		r.publishLocked("network.sse", e.Tab, map[string]any{"id": e.ID, "event": msg.Event})
+		r.publishLocked("network.sse", ts, e.Tab, map[string]any{"id": e.ID, "event": msg.Event})
 	}
 }
 
@@ -405,8 +405,8 @@ func (r *Recorder) Messages(id string, after uint64, limit int) ([]Message, uint
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.byID[id]
-	if e == nil {
-		return nil, after, 0, notFound(id, r.oldestIDLocked())
+	if e == nil || r.hiddenLocked(e) {
+		return nil, after, 0, r.missingLocked(id, e)
 	}
 	dropped := 0
 	if e.WS != nil {

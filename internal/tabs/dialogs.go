@@ -56,6 +56,8 @@ type Dialog struct {
 	OpenedAt time.Time `json:"opened_at"`
 	// Private marks a dialog that opened while a person had the session (see Options.Private).
 	Private bool `json:"-"`
+	// stamp is the clock's count read before what the dialog shows was judged (Options.Known).
+	stamp uint64
 }
 
 // privateNow reports whether what happens now is private to a person.
@@ -69,6 +71,16 @@ func (d Dialog) forAgents() Dialog {
 	}
 	return Dialog{ID: d.ID, Kind: d.Kind, Tab: d.Tab, Type: d.Type, OpenedAt: d.OpenedAt, Private: true,
 		Message: "(opened while a person had the session; what it showed is theirs)"}
+}
+
+// shown is forAgents, and a dialog that opened before the service learned a value it hides is
+// treated the same way, whatever it showed: its id, kind and tab stay, so the page can be freed.
+func (t *Tracker) shown(d Dialog) Dialog {
+	if d.Private || t.o.Known.Fresh(d.stamp) {
+		return d.forAgents()
+	}
+	return Dialog{ID: d.ID, Kind: d.Kind, Tab: d.Tab, Type: d.Type, OpenedAt: d.OpenedAt, stamp: d.stamp,
+		Message: "(opened before a secret was added, changed or provided; what it showed is no longer available)"}
 }
 
 // pendingDialog is a Dialog with what is needed to answer it.
@@ -110,9 +122,10 @@ func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.E
 			frame = main
 		}
 		chain := t.frameChainLocked(frame, p.URL, tab)
+		st := t.o.Known.Now() // read before the dialog's text is judged
 		d = &pendingDialog{
 			Dialog: Dialog{Kind: DialogJS, Tab: tab, Type: typ, Message: t.o.MaskAt(tab, p.URL, chain[1:], p.Message),
-				DefaultPrompt: t.o.MaskAt(tab, p.URL, chain[1:], p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now()},
+				DefaultPrompt: t.o.MaskAt(tab, p.URL, chain[1:], p.DefaultPrompt), URL: p.URL, OpenedAt: time.Now(), stamp: st},
 			opened: time.Now(), session: s, frame: frame,
 		}
 		d.Frames = chain
@@ -144,7 +157,7 @@ func (t *Tracker) onDialogOpening(s *cdp.Session, main cdproto.FrameID, p page.E
 		}
 		if err == nil {
 			t.emit(Notice{Type: EventDialogAuto, Tab: tab, Text: textDialogAuto(typ, tab, policy, d.Message),
-				Data: map[string]any{"type": typ, "message": d.Message, "action": policy}})
+				Data: map[string]any{"type": typ, "message": d.Message, "action": policy}, stamp: d.stamp})
 			return
 		}
 		if s.Err() != nil {
@@ -178,7 +191,7 @@ func (t *Tracker) holdDialogLocked(d *pendingDialog, failed string) []Notice {
 		text = fmt.Sprintf("answering %s automatically (%s) failed; ", d.Type, failed) + text
 		data["auto_failed"] = failed
 	}
-	return []Notice{{Type: EventDialogOpened, Tab: d.Tab, Text: text, Data: data}}
+	return []Notice{{Type: EventDialogOpened, Tab: d.Tab, Text: text, Data: data, stamp: d.stamp}}
 }
 
 // closeAnswer returns the call that releases a pending dialog when the
@@ -246,9 +259,10 @@ func (t *Tracker) onDialogClosed(s *cdp.Session, p page.EventJavascriptDialogClo
 	if d == nil {
 		return
 	}
+	st := t.o.Known.Now() // read before the page's input is judged
 	t.emit(Notice{Type: EventDialogClosed, Tab: d.Tab,
 		Text: fmt.Sprintf("%s %s on %s was closed by the page", d.ID, d.Type, d.Tab),
-		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.MaskAt(d.Tab, d.URL, framesAbove(d.Frames), p.UserInput)}})
+		Data: map[string]any{"id": d.ID, "type": d.Type, "result": p.Result, "user_input": t.o.MaskAt(d.Tab, d.URL, framesAbove(d.Frames), p.UserInput)}, stamp: st})
 }
 
 // SetDialogPolicy changes the JavaScript dialog policy for dialogs that
@@ -314,6 +328,7 @@ func (t *Tracker) Blocked(tab string) error {
 	}
 	for _, d := range t.dialogsLocked(tab) {
 		if d.Kind == DialogJS {
+			d = t.shown(d)
 			return action.New(CodeDialogPending,
 				fmt.Sprintf("%s is blocked by %s %s %s", tab, d.Type, d.ID, quote(clip(d.Message, 80))),
 				fmt.Sprintf("dialog(action=accept|dismiss, id=%s)", d.ID))
@@ -364,7 +379,7 @@ func (t *Tracker) HandleDialog(ctx context.Context, req DialogRequest) (DialogRe
 		defer t.mu.Unlock()
 		ds := t.dialogsLocked("")
 		for i := range ds {
-			ds[i] = ds[i].forAgents()
+			ds[i] = t.shown(ds[i])
 		}
 		return DialogResult{Pending: ds, Tab: t.active}, nil
 	case DialogAccept, DialogDismiss, DialogChoose:
@@ -375,6 +390,13 @@ func (t *Tracker) HandleDialog(ctx context.Context, req DialogRequest) (DialogRe
 	d, err := t.pickDialog(req.ID, req.Kind)
 	if err != nil {
 		return DialogResult{}, err
+	}
+	// A sign-in dialog from before the service learned a value is only dismissed: choosing in it
+	// goes by the accounts it listed, and those are no longer shown (Options.Known).
+	if d.Kind == DialogFedCM && req.Action != DialogDismiss && !lockedGet(t, func() bool { return d.Private || t.o.Known.Fresh(d.stamp) }) {
+		return DialogResult{}, action.New(CodeFedCMChooseAccount,
+			fmt.Sprintf("%s opened before a secret was added, changed or provided, and what it showed is no longer available", d.ID),
+			fmt.Sprintf("dialog(action=dismiss, id=%s), then let the page ask again.", d.ID))
 	}
 	var res DialogResult
 	switch d.Kind {
@@ -388,7 +410,7 @@ func (t *Tracker) HandleDialog(ctx context.Context, req DialogRequest) (DialogRe
 	if err != nil {
 		return DialogResult{}, err
 	}
-	answered := d.Dialog
+	answered := t.shown(d.Dialog)
 	res.Answered = &answered
 	res.Tab = lockedGet(t, func() string { return t.active })
 	return res, nil

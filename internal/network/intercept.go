@@ -20,6 +20,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/cdp"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 )
 
@@ -114,6 +115,7 @@ type rule struct {
 	types   map[string]bool
 	hits    int
 	warn    []string
+	stamp   uint64 // the clock's count when the call that added the rule began (RouterConfig.Known)
 }
 
 // RequestPattern is a browser-side Fetch pattern: urlPattern uses * and ?
@@ -185,6 +187,12 @@ type RouterConfig struct {
 	// (BlockedByClient) instead. It is not called for block, delay or
 	// continue rules, nor for handlers.
 	BeforeChange func(ctx context.Context, c Change) bool
+	// Known, if set, counts the changes to the set of values the service hides (package
+	// epoch). A rule is stamped with the count its call began at, and a rule whose stamp is no
+	// longer fresh is listed without what it was given (it still applies): what an agent wrote
+	// into a rule before a value was known is not shown back to it after. Nil lists every rule
+	// whole.
+	Known *epoch.Clock
 }
 
 // Change is a request a mock or modify rule is about to answer.
@@ -381,6 +389,7 @@ func (r *Router) AddRule(ctx context.Context, spec RuleSpec) (RuleInfo, error) {
 	}
 	r.nextRule++
 	ru.id = "q" + strconv.Itoa(r.nextRule)
+	ru.stamp = r.cfg.Known.From(ctx)
 	r.rules = append(r.rules, ru)
 	info := r.infoLocked(ru)
 	r.mu.Unlock()
@@ -427,8 +436,17 @@ func (r *Router) Stats() RouterStats {
 }
 
 func (r *Router) infoLocked(ru *rule) RuleInfo {
+	if !r.cfg.Known.Fresh(ru.stamp) {
+		// Only what the service chose is listed: the id, what the rule does, and its counts.
+		return RuleInfo{ID: ru.id, Spec: RuleSpec{Do: ru.spec.Do}, Hits: ru.hits, FetchPatterns: len(ru.patterns()),
+			Warnings: []string{StaleRuleNote}}
+	}
 	return RuleInfo{ID: ru.id, Spec: ru.spec, Hits: ru.hits, FetchPatterns: len(ru.patterns()), Warnings: ru.warn}
 }
+
+// StaleRuleNote stands for what a rule was given, when the rule was added before the service
+// learned a value it hides. It is the same for every such rule.
+const StaleRuleNote = "added before a secret was added, changed or provided: the rule still applies, and what it was given is no longer shown; remove it and add it again to see it"
 
 // BlockAssets adds a request-stage block rule for resource kinds (image,
 // font, media, stylesheet, …): only those types pause, and they are failed

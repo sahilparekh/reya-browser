@@ -38,6 +38,10 @@ type ExportOptions struct {
 	MaxBytes int64
 	// Version is the program version written into the manifest.
 	Version string
+	// Fresh, if set, is asked about each action's stamp (Entry.Stamp): an action it does not
+	// call fresh is left out of the archive, whatever it holds, and one note says how many
+	// were. An agent's export sets it.
+	Fresh func(stamp uint64) bool
 }
 
 // Manifest is manifest.json of a trace archive.
@@ -135,6 +139,7 @@ func (s *Store) Export(ctx context.Context, ref string, w io.Writer, o ExportOpt
 	}
 
 	// The action log, in order, as one file.
+	stale := 0
 	if err := add("actions.jsonl", func(w io.Writer) error {
 		files := s.openParts(m.Dir)
 		defer func() {
@@ -151,6 +156,16 @@ func (s *Store) Export(ctx context.Context, ref string, w io.Writer, o ExportOpt
 				if line == nil {
 					continue
 				}
+				if o.Fresh != nil {
+					var h struct {
+						Seq int64 `json:"seq"`
+					}
+					// Asked after the line was masked (package epoch).
+					if json.Unmarshal(sc.Bytes(), &h) != nil || !o.Fresh(s.stampsOf(m.Session, []int64{h.Seq})[0]) {
+						stale++
+						continue
+					}
+				}
 				man.Contents.Actions++
 				if _, err := w.Write(append(line, '\n')); err != nil {
 					return err
@@ -160,6 +175,9 @@ func (s *Store) Export(ctx context.Context, ref string, w io.Writer, o ExportOpt
 		return nil
 	}); err != nil {
 		return fail(err)
+	}
+	if stale > 0 {
+		man.Notes = append(man.Notes, fmt.Sprintf("%d earlier actions left out: logged before a secret was added, changed or provided, they are no longer available to agents", stale))
 	}
 
 	if !o.NoThumbs {

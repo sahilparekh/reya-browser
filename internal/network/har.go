@@ -366,7 +366,7 @@ func (r *Recorder) planHAR(f *Filter, opts HAROptions) *harPlan {
 	r.mu.Lock()
 	pages := make([]pageMark, 0, len(r.pages))
 	for _, pm := range r.pages {
-		if !pm.private {
+		if !pm.private && !r.staleAtLocked(pm.seq, pm.stamp) {
 			pages = append(pages, pm)
 		}
 	}

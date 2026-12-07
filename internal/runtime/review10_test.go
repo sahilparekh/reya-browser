@@ -164,7 +164,8 @@ func TestReviewProvideToVaultKeepsTheValueOut(t *testing.T) {
 	if _, _, err := svc.ProvideSecret("sr_unknown", []byte(value), nil); err == nil {
 		t.Error("an unknown request was answered")
 	}
-	evs, _, _ := svc.Bus().ReadSince(events.Filter{Session: events.AllSessions}, 0, 1000)
+	// Everything on the bus, what agents are no longer shown included.
+	evs, _, _ := svc.Bus().ReadSince(events.Filter{Session: events.AllSessions, Stale: true}, 0, 1000)
 	var all strings.Builder
 	for _, e := range evs {
 		all.Write(e.Data)

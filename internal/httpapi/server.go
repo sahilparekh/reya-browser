@@ -32,6 +32,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/apikey"
 	"github.com/sahilparekh/reya-browser/internal/cluster"
 	"github.com/sahilparekh/reya-browser/internal/dashboard"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/mcp"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
@@ -111,6 +112,10 @@ type Options struct {
 	// Mask hides secret values in text the API writes outside results (event streams, logs).
 	// Nil leaves text as it is.
 	Mask func(string) string
+	// Known, if set, counts the changes to the set of values the service hides: an event
+	// stream sends an agent only the events captured since the last change (the operator gets
+	// them all). Nil sends every event.
+	Known *epoch.Clock
 	// WithCaller attaches the caller to a call's context. Nil leaves the context as it is.
 	WithCaller func(ctx context.Context, c session.Caller) context.Context
 	// OnDisconnect runs when a client ends or expires, after its calls returned and before its
@@ -321,6 +326,7 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 	o.Registry = reg
 	o.Render = ag.Render
 	o.Mask = svc.Mask
+	o.Known = svc.Known()
 	o.WithCaller = agent.WithCaller
 	o.OnDisconnect = ag.Disconnect
 	o.Sessions = serviceSessions{svc}

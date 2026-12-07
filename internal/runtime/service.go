@@ -27,6 +27,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/cft"
 	"github.com/sahilparekh/reya-browser/internal/config"
 	"github.com/sahilparekh/reya-browser/internal/display"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/launcher"
 	"github.com/sahilparekh/reya-browser/internal/profile"
@@ -123,7 +124,13 @@ type Service struct {
 	vault    *vault.Vault
 	ownVault bool
 	vaultErr error
-	masker   textMasker // every source's values; never nil after New
+	// known counts the changes to the set of values the masker hides (package epoch): what a
+	// session captured before a value was known is not shown to agents afterwards.
+	known *epoch.Clock
+	// scripts are the replay scripts agents saved in this process, by path, with the clock's
+	// count when each was saved (SaveAgentReplay).
+	scripts sync.Map
+	masker  textMasker // every source's values; never nil after New
 	// codes are the one-time codes typed in live sessions; strikes counts the values found
 	// outside their secrets' own sites; held are the tabs under the secret rules and typing the
 	// sessions' typing windows, both for readers that take no lock (strike.go).
@@ -163,7 +170,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	s := &Service{o: o, cfg: o.Config, log: log, sessions: map[string]*Session{}}
+	s := &Service{o: o, cfg: o.Config, log: log, sessions: map[string]*Session{}, known: epoch.New()}
 	tel, terr := newTelemetry(o)
 	if terr != nil {
 		return nil, fmt.Errorf("runtime: %w", terr)
@@ -171,7 +178,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	s.tel = tel
 	// The action log's per-command events are kept apart: they never push other events out of a
 	// session's ring, and only readers that ask for them get them.
-	s.bus = events.New(events.Config{Side: []string{record.EventActionDone}})
+	s.bus = events.New(events.Config{Side: []string{record.EventActionDone}, Known: s.known})
 
 	if err := s.openSecrets(); err != nil {
 		s.bus.Close()
@@ -243,6 +250,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		launch.InUse = func(path string) (func(), error) { return cft.Hold(root, path) }
 	}
 	so := session.Options{
+		Known:         s.known,
 		Profiles:      s.profiles,
 		EphemeralRoot: ephemeral,
 		// Download folders are made here, per session id (see newSession), so a later session
@@ -337,6 +345,11 @@ func (s *Service) openVault() error {
 	return nil
 }
 
+// Known returns the clock that counts the changes to the set of values the service hides. A
+// thing kept for agents to read later is stamped with it when it is captured and shown only
+// while its stamp is fresh (package epoch).
+func (s *Service) Known() *epoch.Clock { return s.known }
+
 // textMasker hides secret values in text.
 type textMasker interface {
 	MaskString(s string) string
@@ -362,6 +375,10 @@ func (s *Service) openSecrets() error {
 			audit = s.vault.Audit
 		}
 		s.host = newHostSecrets(audit, s.log)
+		s.host.clock = s.known
+	}
+	if s.vault != nil {
+		s.vault.OnValue(s.known.Begin)
 	}
 	switch src {
 	case SourceOff:

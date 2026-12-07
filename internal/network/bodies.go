@@ -188,10 +188,22 @@ func (r *Recorder) guarded(ts *targetState, from []string, data []byte) bool {
 	return g(ts.tab, func() []string { return from }, data)
 }
 
-// hiddenLocked reports whether an entry is kept from agents: captured under a private pause, or
-// of a tab whose entries are hidden (Config.Hide).
+// hiddenLocked reports whether an entry is kept from agents: captured under a private pause,
+// captured before the service learned a value it hides (staleLocked), or of a tab whose
+// entries are hidden (Config.Hide).
 func (r *Recorder) hiddenLocked(e *Entry) bool {
-	return e.Private || (r.cfg.Hide != nil && r.cfg.Hide(e.Tab))
+	return e.Private || r.staleLocked(e) || (r.cfg.Hide != nil && r.cfg.Hide(e.Tab))
+}
+
+// missingLocked is the error for a request asked for by id that is not shown: e is the entry
+// of that id, or nil. An entry that is kept back only because it was captured before the
+// service learned a value is said to be so, whatever it holds; anything else is "no request".
+func (r *Recorder) missingLocked(id string, e *Entry) *action.Error {
+	if e != nil && !e.Private && !(r.cfg.Hide != nil && r.cfg.Hide(e.Tab)) && r.staleLocked(e) {
+		return action.New(CodeRequestNotFound, "request "+id+" is no longer available",
+			"It was captured before a secret was added, changed or provided; what was captured before that is not shown to agents any more.")
+	}
+	return notFound(id, r.oldestIDLocked())
 }
 
 // storeBody redacts and stores a body. It does not touch the recorder's
@@ -339,9 +351,9 @@ func (r *Recorder) body(ctx context.Context, id, part string, fetchMissing, larg
 	r.mu.Lock()
 	e := r.byID[id]
 	if e == nil || r.hiddenLocked(e) {
-		oldest := r.oldestIDLocked()
+		err := r.missingLocked(id, e)
 		r.mu.Unlock()
-		return BodyData{}, notFound(id, oldest)
+		return BodyData{}, err
 	}
 	ref := e.RespBody
 	if part == PartRequest {

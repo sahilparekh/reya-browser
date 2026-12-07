@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/events"
 	"github.com/sahilparekh/reya-browser/internal/worlds"
 )
@@ -105,6 +106,12 @@ type Options struct {
 	// pause): downloads and dialogs that start then are marked, and agents' lists leave them
 	// out (dialogs are listed without their text, so the page can still be freed).
 	Private func() bool
+	// Known, if set, counts the changes to the set of values the service hides (package
+	// epoch). Notices, dialogs and downloads are stamped with the count read before their text
+	// was put to MaskTab or MaskAt, and one whose stamp is no longer fresh is kept from agents,
+	// whatever it holds: notices and downloads are left out, and a dialog is listed without
+	// what it showed, so the page can still be freed. Nil keeps nothing back.
+	Known *epoch.Clock
 	// Bus, if set, receives every event as it happens.
 	Bus events.Bus
 	// Worlds runs our page scripts in isolated worlds. Needed for uploads

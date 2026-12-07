@@ -93,8 +93,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *apiClient, re
 	h.Set("X-Accel-Buffering", "no")
 	st := &sseStream{s: s, r: r, c: c, info: info, w: w, rc: rc,
 		// The operator also gets what was captured under a private pause.
-		f:   events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types, Private: c.caller.Human},
-		all: events.Filter{Session: info.ID, Private: c.caller.Human}}
+		f: events.Filter{Session: info.ID, Tab: q.Get("tab"), Types: types, Private: c.caller.Human},
+		// Events from before the service learned a value are read too, so that a lease change
+		// among them is still acted on; sendEvent keeps them from an agent.
+		all: events.Filter{Session: info.ID, Private: c.caller.Human, Stale: true}}
 	if p := principalOf(r); p.kind == credKey && s.o.Keys != nil {
 		// The stream lasts only as long as the key it was opened with: revoked, expired or
 		// rotated, it ends (the watch is taken before the check, so no change slips between).
@@ -277,7 +279,15 @@ func (st *sseStream) sendEvent(e events.Event) bool {
 	if (st.f.Tab != "" || len(st.f.Types) > 0) && !st.f.Match(e) {
 		return true
 	}
-	return st.send(fmt.Sprintf("id: %d\ndata: %s\n\n", e.Seq, maskedEvent(e, st.s.o.Mask)))
+	body := maskedEvent(e, st.s.o.Mask)
+	// An event captured before the service learned a value it hides is not sent to an agent,
+	// whatever it holds: masked now, it would show where the value stood in text that was
+	// judged without it. The stamp is looked at after the event was masked, so an event that
+	// a change overtook on its way out is dropped too. The operator gets every event.
+	if !st.c.caller.Human && !st.s.o.Known.Fresh(e.Stamp) {
+		return true
+	}
+	return st.send(fmt.Sprintf("id: %d\ndata: %s\n\n", e.Seq, body))
 }
 
 // catchUp sends the stored events from the cursor up to where the subscription starts, without

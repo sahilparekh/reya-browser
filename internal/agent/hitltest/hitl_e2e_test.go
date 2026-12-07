@@ -176,9 +176,10 @@ func (r *rig) wantCode(tool, args, code string) string {
 	return text
 }
 
-// events is everything on the bus, as JSON.
+// events is everything on the bus, as JSON: what agents are no longer shown (events from before
+// the service learned a value) included.
 func (r *rig) events() string {
-	evs, _, _ := r.svc.Bus().ReadSince(events.Filter{Session: events.AllSessions}, 0, 10000)
+	evs, _, _ := r.svc.Bus().ReadSince(events.Filter{Session: events.AllSessions, Stale: true}, 0, 10000)
 	b, _ := json.Marshal(evs)
 	return string(b)
 }
@@ -395,6 +396,12 @@ func TestSecretRequestRoundTrip(t *testing.T) {
 	r.must("fill", `{"target":"#pw","value":"<secret>NEW_PASS</secret>"}`)
 	if ev := r.events(); !strings.Contains(ev, `"secret.requested"`) || !strings.Contains(ev, `"secret.provided"`) {
 		t.Errorf("events: %s", ev)
+	}
+	// An agent reads the answer, and not the request: the request, with the purpose the agent
+	// wrote, is from before the value was known.
+	if ev := r.must("events", `{"since":0}`); strings.Contains(ev, "secret.requested") || strings.Contains(ev, "Sign in to app.test") ||
+		!strings.Contains(ev, "secret.provided") || !strings.Contains(ev, "earlier events not shown") {
+		t.Errorf("the events an agent reads after the answer:\n%s", ev)
 	}
 	es, _, err := secretlog.Read(r.dirs.Logs, 0)
 	if err != nil {

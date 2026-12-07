@@ -21,7 +21,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 
 <!-- BEGIN GENERATED: errors (docs/gen; do not edit by hand) -->
 
-251 codes.
+252 codes.
 
 | Code | HTTP | Retry | Meaning | Declared in |
 |---|---|---|---|---|
@@ -192,6 +192,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SCREENSHOT_FAILED` | 200 | after acting on the hint | The browser could not capture, or the image could not be made small enough. | shot |
 | `SCREENSHOT_MASK_FAILED` | 200 | after acting on the hint | The sensitive areas could not be located reliably, so no image is returned. | shot, vault |
 | `SCREENSHOT_TIMEOUT` | 200 | after acting on the hint | The browser did not deliver the image in time. | shot |
+| `SECRETS_CHANGED` | 200 | after acting on the hint | A call's result is not shown because a secret was added, changed or provided while the call ran. What the call did was done. The message is the same whatever the call returned and whatever the secret is. | vault |
 | `SECRETS_OFF` | 200 | after acting on the hint | Placeholders and the secret tool are turned off in this setup. | runtime |
 | `SECRET_AGENT_DENIED` | 200 | after acting on the hint | The agent token is not in the secret's agent allow-list. | vault |
 | `SECRET_AUTH_REJECTED` | 200 | after acting on the hint | The server rejected the credentials we answered an auth challenge with. | vault |

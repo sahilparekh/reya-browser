@@ -1,6 +1,10 @@
 package events
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sahilparekh/reya-browser/internal/epoch"
+)
 
 // Session selectors with special meaning in Filter.Session.
 const (
@@ -26,6 +30,10 @@ type Filter struct {
 	// Private includes the events captured under a private pause (Event.Private), which are
 	// left out otherwise: only the operator's readers set it.
 	Private bool
+	// Stale includes the events captured before the service learned a value it hides
+	// (Event.Stamp), which are left out otherwise: only the operator's readers set it, and a
+	// reader that sorts events for agents itself.
+	Stale bool
 }
 
 // Match reports whether e passes the filter. For repeated matching the bus compiles the filter once.
@@ -44,10 +52,19 @@ type matcher struct {
 	private bool
 	// side is set by the bus when the type list names one of its side types.
 	side bool
+	// stales is Filter.Stale; known is the bus's clock, set by the bus (nil shows everything).
+	stales bool
+	known  *epoch.Clock
+}
+
+// stale reports whether e is kept from this reader because it was captured before the service
+// learned a value. Only the stamp is read.
+func (m *matcher) stale(e *Event) bool {
+	return !m.stales && !m.known.Fresh(e.Stamp)
 }
 
 func (f Filter) compile() matcher {
-	m := matcher{session: f.Session, all: f.Session == AllSessions, tab: f.Tab, private: f.Private}
+	m := matcher{session: f.Session, all: f.Session == AllSessions, tab: f.Tab, private: f.Private, stales: f.Stale}
 	for _, t := range f.Types {
 		g := compileGlob(t)
 		if g.any {

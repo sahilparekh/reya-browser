@@ -42,6 +42,7 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 	var tab, site string
 	var d *pendingDialog
 	auto := -1
+	st := t.o.Known.Now() // the dialog's stamp (Options.Known)
 	t.locked(func() {
 		if t.closed {
 			return
@@ -51,7 +52,7 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 		}
 		d = &pendingDialog{
 			Dialog: Dialog{ID: t.newDialogIDLocked(DialogFedCM), Kind: DialogFedCM, Tab: tab, DialogType: string(p.DialogType),
-				Title: p.Title, Subtitle: p.Subtitle, Accounts: accounts, OpenedAt: time.Now()},
+				Title: p.Title, Subtitle: p.Subtitle, Accounts: accounts, OpenedAt: time.Now(), stamp: st},
 			opened: time.Now(), session: s, dialogID: p.DialogID,
 		}
 		d.Private = t.privateNow()
@@ -82,17 +83,17 @@ func (t *Tracker) onFedCMShown(s *cdp.Session, id target.ID, p fedcm.EventDialog
 				t.locked(func() { t.restoreLocked(d) })
 				data["auto_failed"] = acc.Email
 				t.emit(Notice{Type: EventFedCMShown, Tab: tab, Text: "choosing an account automatically failed; " +
-					textFedCMShown(d.ID, tab, d.DialogType, idp, accounts), Data: data})
+					textFedCMShown(d.ID, tab, d.DialogType, idp, accounts), Data: data, stamp: st})
 				return
 			}
 			data["auto_selected"] = acc.Email
 			t.emit(Notice{Type: EventFedCMShown, Tab: tab,
 				Text: fmt.Sprintf("Sign-in dialog %s (FedCM, %s) on %s: chose %s automatically for %s (set by the user)", d.ID, hostOf(acc.IdP), tab, acc.Email, site),
-				Data: data})
+				Data: data, stamp: st})
 		})
 		return
 	}
-	t.emit(Notice{Type: EventFedCMShown, Tab: tab, Text: textFedCMShown(d.ID, tab, d.DialogType, idp, accounts), Data: data})
+	t.emit(Notice{Type: EventFedCMShown, Tab: tab, Text: textFedCMShown(d.ID, tab, d.DialogType, idp, accounts), Data: data, stamp: st})
 }
 
 // parseAutoRule splits an AutoSelect key into the site's origin and the

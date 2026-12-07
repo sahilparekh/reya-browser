@@ -37,6 +37,8 @@ type Notice struct {
 	Session string         `json:"session,omitempty"`
 	Text    string         `json:"text"`
 	Data    map[string]any `json:"data,omitempty"`
+	// stamp is the clock's count when the notice was queued for its owner (Options.Known).
+	stamp uint64
 }
 
 // maxPending bounds the notices kept for one owner between its calls.

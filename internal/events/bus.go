@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 )
 
 // Event is the envelope every published event uses.
@@ -38,6 +40,12 @@ type Event struct {
 	// Private marks an event of a session captured while a person had it under a private pause.
 	// Readers for agents never see it (Filter.Private); it is set when the event is stored.
 	Private bool `json:"private,omitempty"`
+	// Stamp is the count of the bus's clock (Config.Known) when what the event tells of was
+	// captured. A publisher that judged the event's text itself sets it to the count it read
+	// before judging; the bus stamps every other event as it comes in, before any transformer
+	// runs. Readers for agents never see an event whose stamp is no longer fresh
+	// (Filter.Stale).
+	Stamp uint64 `json:"-"`
 
 	// side is set on an event of a side type while it is fanned out.
 	side bool
@@ -75,6 +83,10 @@ type Page struct {
 	// Gap is set when events after the cursor were lost, or when the cursor was ahead of the bus (a cursor
 	// from before a daemon restart); in that case the read restarts from the beginning.
 	Gap *Gap `json:"gap,omitempty"`
+	// Hidden counts the events this read passed over because they were captured before the
+	// service learned a value it hides (Event.Stamp). They matched the filter otherwise. The
+	// count says nothing of what they held: every event from before the change is passed over.
+	Hidden int `json:"hidden,omitempty"`
 }
 
 // Bus is the event bus contract that producers and consumers depend on. *Broker implements it.
@@ -128,6 +140,11 @@ type Config struct {
 	Side []string
 	// SideMaxEvents caps each side ring (default DefaultSideMaxEvents).
 	SideMaxEvents int
+	// Known, if set, counts the changes to the set of values the service hides. Every event is
+	// stamped with it (Event.Stamp), and readers that do not ask for stale events
+	// (Filter.Stale) get only the events whose stamp is fresh. Nil stamps nothing and shows
+	// everything.
+	Known *epoch.Clock
 }
 
 // DefaultSideMaxEvents is the default size of a session's side ring.
@@ -189,6 +206,7 @@ func New(cfg Config) *Broker {
 // compile compiles f for this bus: whether it names a side type.
 func (b *Broker) compile(f Filter) matcher {
 	m := f.compile()
+	m.known = b.cfg.Known
 	for _, g := range m.types {
 		for t := range b.sideSet {
 			if g.match(t) {
@@ -202,6 +220,11 @@ func (b *Broker) compile(f Filter) matcher {
 // Publish implements Bus. The event's Data is copied, so the caller may reuse its buffer. Publishing after
 // Close is a no-op that returns 0.
 func (b *Broker) Publish(e Event) uint64 {
+	// The stamp is read before a transformer masks the event: an event masked with a value
+	// must not carry a stamp from before the value was known as if it were judged with it.
+	if now := b.cfg.Known.Now(); e.Stamp == 0 || e.Stamp > now {
+		e.Stamp = now
+	}
 	out, ok, failed := b.runTransformers(e)
 	if failed >= 0 {
 		// The transformer chain is bypassed for this notice: it carries no payload, and running the
@@ -211,6 +234,7 @@ func (b *Broker) Publish(e Event) uint64 {
 	if !ok {
 		return 0
 	}
+	out.Stamp = e.Stamp // a transformer does not set it
 	if len(out.Data) > 0 {
 		out.Data = bytes.Clone(out.Data)
 	}
@@ -286,9 +310,12 @@ func (b *Broker) Read(f Filter, since uint64, limit int) Page {
 func (b *Broker) Wait(ctx context.Context, f Filter, since uint64, limit int) (Page, error) {
 	m := b.compile(f)
 	limit = clampLimit(limit)
+	hidden := 0
 	for {
 		b.mu.Lock()
 		p := b.readLocked(&m, since, limit)
+		hidden += p.Hidden
+		p.Hidden = hidden
 		if len(p.Events) > 0 || p.Gap != nil {
 			b.mu.Unlock()
 			return p, nil
@@ -369,6 +396,7 @@ func (b *Broker) readLocked(m *matcher, since uint64, limit int) Page {
 	}
 
 	var out []Event
+	hidden := 0
 	next, more, scanned := head, false, 0
 	for {
 		best := -1
@@ -394,6 +422,10 @@ func (b *Broker) readLocked(m *matcher, since uint64, limit int) Page {
 		if !m.matchInRing(e) {
 			continue
 		}
+		if m.stale(e) {
+			hidden++
+			continue
+		}
 		if len(out) == limit {
 			more, next = true, out[len(out)-1].Seq
 			break
@@ -414,7 +446,7 @@ func (b *Broker) readLocked(m *matcher, since uint64, limit int) Page {
 	for _, r := range sel {
 		r.noteCursor(next)
 	}
-	return Page{Events: out, Next: next, More: more, Gap: gap}
+	return Page{Events: out, Next: next, More: more, Gap: gap, Hidden: hidden}
 }
 
 // droppedLocked counts events with seq in (since, next] lost from the rings the read covers, including

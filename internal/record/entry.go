@@ -86,6 +86,11 @@ type Entry struct {
 	Private    bool      `json:"private,omitempty"`
 	Notes      []string  `json:"notes,omitempty"`
 	thumbBytes thumbData `json:"-"`
+	// Stamp is the count of the service's clock when the command began, read before its
+	// arguments were judged (package epoch). It is kept in memory beside the log, never
+	// written: a reader for agents is given only the entries whose stamp is fresh
+	// (Query.Fresh).
+	Stamp uint64 `json:"-"`
 }
 
 // Error is a failed command's error.

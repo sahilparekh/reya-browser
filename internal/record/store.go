@@ -116,6 +116,17 @@ type sessionLog struct {
 	// domResync is set by ResyncDOM, without mu; the next DOM append acts on it.
 	domResync atomic.Bool
 	dom       *domStream // the DOM recording, once a batch arrived (dom.go)
+	// stamps are the entries' stamps (Entry.Stamp), by sequence number less one. Entries
+	// written by an earlier run of the program have none, and count as stale.
+	stamps []uint64
+}
+
+// stampOf returns the stamp of the entry numbered seq, or zero when there is none. l.mu is held.
+func (l *sessionLog) stampOf(seq int64) uint64 {
+	if seq < 1 || seq > int64(len(l.stamps)) {
+		return 0
+	}
+	return l.stamps[seq-1]
 }
 
 // lateWindow is how long after a session ended a command of it is still added to its log.
@@ -408,12 +419,16 @@ func (s *Store) Append(ref SessionRef, e *Entry) (id string, first bool, err err
 		return "", false, err
 	}
 	l.meta.Entries = l.seq
+	for int64(len(l.stamps)) < l.seq-1 {
+		l.stamps = append(l.stamps, 0)
+	}
+	l.stamps = append(l.stamps[:l.seq-1], e.Stamp)
 	if l.ended {
 		l.meta.Bytes = l.bytes
 		_ = writeJSONFile(filepath.Join(l.dir, "meta.json"), l.meta)
 	}
 	s.markAction(l, e)
-	s.publish(ref.ID, e.Tab, EventActionDone, Summarize(e))
+	s.publishAt(e.Stamp, ref.ID, e.Tab, EventActionDone, Summarize(e))
 	return e.ID, false, nil
 }
 
@@ -809,6 +824,12 @@ func (s *Store) maskJSON(raw json.RawMessage, maxString, maxBytes int) json.RawM
 }
 
 func (s *Store) publish(session, tab, typ string, data any) {
+	s.publishAt(0, session, tab, typ, data)
+}
+
+// publishAt is publish for an event that tells of something captured at stamp (Entry.Stamp);
+// zero leaves the stamp to the bus.
+func (s *Store) publishAt(stamp uint64, session, tab, typ string, data any) {
 	if s.o.Bus == nil {
 		return
 	}
@@ -816,7 +837,25 @@ func (s *Store) publish(session, tab, typ string, data any) {
 	if err != nil {
 		return
 	}
-	s.o.Bus.Publish(events.Event{Session: session, Tab: tab, Type: typ, Data: b})
+	s.o.Bus.Publish(events.Event{Session: session, Tab: tab, Type: typ, Data: b, Stamp: stamp})
+}
+
+// stampsOf returns the stamps of the entries numbered seqs in the log of session id, in the
+// same order. A session that is not live in this process has none: every stamp is zero.
+func (s *Store) stampsOf(id string, seqs []int64) []uint64 {
+	out := make([]uint64, len(seqs))
+	s.mu.Lock()
+	l := s.logs[id]
+	s.mu.Unlock()
+	if l == nil {
+		return out
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, q := range seqs {
+		out[i] = l.stampOf(q)
+	}
+	return out
 }
 
 // End closes a session's log and records when it ended. Later appends for it are refused.
@@ -1074,6 +1113,11 @@ type Query struct {
 	Last int
 	// Limit caps the entries returned (0: 1000).
 	Limit int
+	// Fresh, if set, is asked about each entry's stamp (Entry.Stamp): an entry it does not
+	// call fresh is left out and counted in Page.Hidden, whatever it holds. Readers for agents
+	// set it; an entry logged before the service learned a value it hides is not shown to
+	// them. It is asked after the entry was masked for the read.
+	Fresh func(stamp uint64) bool
 }
 
 // Page is a read result.
@@ -1083,6 +1127,8 @@ type Page struct {
 	// Next is the sequence number to pass as After to continue.
 	Next int64 `json:"next"`
 	More bool  `json:"more,omitempty"`
+	// Hidden counts the entries the read left out because they were not fresh (Query.Fresh).
+	Hidden int `json:"hidden,omitempty"`
 }
 
 // Read returns entries of a recording (Find's ref: an id or a name).
@@ -1098,6 +1144,7 @@ func (s *Store) Read(ref string, q Query) (Page, error) {
 	pg := Page{Session: m.Session, Next: q.After}
 	// Lines are picked by their number first; only the ones returned are masked again.
 	var picked [][]byte
+	var seqs []int64
 	for _, f := range s.openParts(m.Dir) {
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64<<10), maxLineBytes+1)
@@ -1112,21 +1159,34 @@ func (s *Store) Read(ref string, q Query) (Page, error) {
 				pg.More = true
 				break
 			}
-			picked = append(picked, bytes.Clone(sc.Bytes()))
+			picked, seqs = append(picked, bytes.Clone(sc.Bytes())), append(seqs, h.Seq)
 			if q.Last > 0 && len(picked) > q.Last {
-				picked = picked[1:]
+				picked, seqs = picked[1:], seqs[1:]
 			}
 		}
 		_ = f.Close()
 	}
-	for _, line := range picked {
+	var stamps []uint64
+	if q.Fresh != nil {
+		stamps = s.stampsOf(m.Session, seqs)
+	}
+	last := q.After
+	for i, line := range picked {
+		last = max(last, seqs[i])
 		var e Entry
 		if b := s.remask(line); b != nil && json.Unmarshal(b, &e) == nil {
+			if q.Fresh != nil {
+				e.Stamp = stamps[i]
+				if !q.Fresh(e.Stamp) {
+					pg.Hidden++
+					continue
+				}
+			}
 			pg.Entries = append(pg.Entries, e)
 		}
 	}
-	if n := len(pg.Entries); n > 0 {
-		pg.Next = pg.Entries[n-1].Seq
+	if len(picked) > 0 {
+		pg.Next = last
 	}
 	if pg.Entries == nil {
 		pg.Entries = []Entry{}
