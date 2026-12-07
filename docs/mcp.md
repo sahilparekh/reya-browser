@@ -2,7 +2,9 @@
 
 This page covers `reya-browser mcp`, the Model Context Protocol server MCP clients start: its
 flags and settings, how it runs its browsers, what it sends to the client, and how results and
-errors appear. Client set-up snippets are in [getting-started.md](getting-started.md#connect-an-mcp-client).
+errors appear. `reya-browser setup` adds the server to the MCP clients on this machine
+([cli.md](cli.md#setup)); client set-up snippets for doing it by hand are in
+[getting-started.md](getting-started.md#connect-an-mcp-client).
 
 ## How it runs
 

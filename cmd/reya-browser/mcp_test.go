@@ -250,7 +250,7 @@ func TestTerminalNoteIsOnlyForATerminal(t *testing.T) {
 	if typedAt(r) || typedAt(strings.NewReader("")) {
 		t.Error("a pipe or a reader counts as a terminal")
 	}
-	for _, want := range []string{"no URL and no port", "claude mcp add", "codex mcp add", "gemini mcp add"} {
+	for _, want := range []string{"no URL and no port", "reya-browser setup", "claude mcp add", "codex mcp add", "gemini mcp add"} {
 		if !strings.Contains(mcpTerminalNote, want) {
 			t.Errorf("the note lacks %q", want)
 		}

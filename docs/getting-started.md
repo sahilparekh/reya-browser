@@ -79,6 +79,61 @@ Every client needs the same two things, whatever its settings look like:
 If you run `reya-browser mcp` by hand in a terminal, it prints a short note saying this and then
 waits for a client; press Ctrl+C to leave.
 
+### The easy way: reya-browser setup
+
+```bash
+reya-browser setup
+```
+
+`setup` finds the MCP clients on this machine, shows what it will change, asks once, and then
+adds the server to each. It registers the full path of the binary it runs as, so desktop apps
+that do not see your shell's `PATH` still find it, and it writes Windows paths with the right
+escaping. For each client it prints what it found, what it did and the file it changed:
+
+```text
+MCP server reya-browser: /Users/you/.local/bin/reya-browser mcp
+  Claude Code              will add             claude mcp, user scope (~/.claude.json)
+  Codex                    will add             ~/.codex/config.toml
+  Cursor                   already set up       ~/.cursor/mcp.json
+  Not found: Claude Desktop, Gemini CLI, VS Code, VS Code profile, VS Code Insiders profile, Windsurf, Zed, Kiro.
+Make these changes? [y/N]
+```
+
+It changes only the `reya-browser` entry of each file: other servers, settings and comments stay
+as they were, and the file is copied to `FILE.bak-TIME` beside it first. Running it again
+changes nothing. Claude Code is set up with its own `claude mcp add --scope user` command.
+
+| Client | File it changes (macOS and Linux; Windows) |
+|---|---|
+| Claude Code | `claude mcp add --scope user` |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `~/.config/Claude/claude_desktop_config.json` (Linux); `%APPDATA%\Claude\claude_desktop_config.json` |
+| Codex | `~/.codex/config.toml` (or under `CODEX_HOME`); `%USERPROFILE%\.codex\config.toml` |
+| Gemini CLI | `~/.gemini/settings.json`; `%USERPROFILE%\.gemini\settings.json` |
+| Cursor | `~/.cursor/mcp.json`; `%USERPROFILE%\.cursor\mcp.json` |
+| VS Code | `~/.copilot/mcp-config.json` (or under `COPILOT_HOME`), where VS Code now keeps user MCP servers for Copilot; `%USERPROFILE%\.copilot\mcp-config.json` |
+| VS Code profile | the profile `mcp.json` in VS Code's user folder (`servers` with `"type": "stdio"`), which VS Code's older editor-managed ("Local") MCP handling reads until February 2027: `~/Library/Application Support/Code/User/mcp.json` (macOS), `~/.config/Code/User/mcp.json` (Linux); `%APPDATA%\Code\User\mcp.json`. Set up whenever that folder exists, alongside the Copilot file above; VS Code Insiders' `Code - Insiders` folder is the `vscode-insiders-profile` client |
+| Windsurf | `~/.config/devin/mcp_config.json` (Windsurf is now Devin Desktop); `%APPDATA%\devin\mcp_config.json` |
+| Zed | `~/.config/zed/settings.json` (macOS and Linux only) |
+| Kiro | `~/.kiro/settings/mcp.json`; `%USERPROFILE%\.kiro\settings\mcp.json` |
+
+Other forms of the command:
+
+```bash
+reya-browser setup --list                      # the clients: found or not, set up or not, their files
+reya-browser setup --dry-run                   # show what would change; change nothing
+reya-browser setup --yes                       # do not ask (needed without a terminal)
+reya-browser setup --client codex,cursor       # only these clients, found or not
+reya-browser setup -- --headless               # flags for the server, after mcp in the entry
+reya-browser setup --remove                    # take the entry out again
+```
+
+A file it cannot read faithfully (not valid JSON or TOML, or a JSON file with comments that its
+client does not allow) is left alone, and `setup` prints the entry to paste by hand. A read-only
+file is left alone too. Restart the clients afterwards, then ask the assistant: "Open
+https://example.com and list its links".
+
+The sections below show how to do the same by hand, client by client.
+
 Clients that only take a URL (remote MCP servers) cannot use it: the server speaks the stdio
 transport only. Programs that want an address to call use the background service's HTTP API
 instead, which is not MCP (see [http-api.md](http-api.md)).

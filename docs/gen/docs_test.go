@@ -235,6 +235,8 @@ var otherUpperSnake = map[string]bool{
 	"REYA_BROWSER_VERSION":      true, // install.sh only
 	"REYA_BROWSER_BIN":          true, // the SDKs' integration tests
 	"REYA_SDK_SKIP_INTEGRATION": true,
+	"CODEX_HOME":                true, // MCP clients' own variables, which setup follows
+	"COPILOT_HOME":              true,
 }
 
 var (

@@ -54,6 +54,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "mcp":
 		return runMCP(args[1:], os.Stdin, stdout, stderr)
+	case "setup":
+		return runSetup(args[1:], defaultSetupEnv(), stdout, stderr)
 	case "daemon":
 		return runDaemon(args[1:], stdout, stderr)
 	case "start":
@@ -144,6 +146,9 @@ Usage:
   reya-browser <tool> [positional …] [--flag value …] [--json]
 
 Commands:
+  setup     register this program with the MCP clients on this machine (Claude Code, Claude
+            Desktop, Codex, Gemini CLI, Cursor, VS Code, Windsurf, Zed, Kiro); --list, --dry-run,
+            --remove
   mcp       serve the browser tools over MCP on stdin/stdout
   start     start the background service (HTTP API on a Unix socket and loopback TCP)
   stop      stop the background service, closing its sessions (--force kills it)

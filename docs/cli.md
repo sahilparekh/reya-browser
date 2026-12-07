@@ -37,6 +37,39 @@ reya-browser mcp [--tools LIST] [--tool-prefix PREFIX] [--structured] [--max-tok
 | `--secrets-file` | hand over secrets from this JSON file (needs `secrets.source` `host` or `vault+host`) |
 | `--secrets-fd` | hand over secrets read from this inherited file descriptor, then closed (default -1: none) |
 
+## setup
+
+Add this binary as the MCP server `reya-browser` to the MCP clients found on this machine, or
+take it out again. See [getting-started.md](getting-started.md#the-easy-way-reya-browser-setup)
+for the clients and the files it changes.
+
+```text
+reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [-- MCP-FLAGS…]
+```
+
+| Flag | What it does |
+|---|---|
+| `--yes` | do not ask before changing files (needed without a terminal; without it and without a terminal nothing changes) |
+| `--dry-run` | show what would change and change nothing |
+| `--list` | list every client: found or not, set up or not, and its file |
+| `--client LIST` | only these clients (comma-separated: `claude-code`, `claude-desktop`, `codex`, `gemini`, `cursor`, `vscode`, `vscode-profile`, `vscode-insiders-profile`, `windsurf`, `zed`, `kiro`), found or not; a missing file is created |
+
+VS Code has two entries, each selectable on its own: `vscode` writes Copilot's
+`~/.copilot/mcp-config.json`, and `vscode-profile` (`vscode-insiders-profile` for VS Code
+Insiders) writes the profile `mcp.json` in the user folder, which VS Code's older editor-managed
+MCP handling reads. Both are set up when the user folder exists.
+| `--remove` | take the `reya-browser` entry out again |
+
+Arguments after `--` go after `mcp` in the entry, for example `reya-browser setup -- --headless`.
+The entry runs the full path of the binary (a temporary build, such as one from `go run`, gets a
+warning). Only the `reya-browser` entry of each file changes; the file is copied to
+`FILE.bak-TIME` beside it first and replaced atomically, a symbolic link to it is followed, and a
+read-only file or one that cannot be read faithfully is left alone. Claude Code is changed with
+`claude mcp add --scope user` and `claude mcp remove --scope user`.
+
+Exit codes: 0 done (or nothing to do, or not confirmed), 1 a client could not be set up, 2 usage
+error.
+
 ## start
 
 Start the background service (`reya-browser daemon`) detached from the terminal, wait until it

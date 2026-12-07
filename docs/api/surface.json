@@ -5490,6 +5490,21 @@
       ]
     },
     {
+      "command": "setup",
+      "flags": [
+        "client",
+        "dry-run",
+        "list",
+        "remove",
+        "yes"
+      ],
+      "exit_codes": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
       "command": "start",
       "flags": [
         "timeout"

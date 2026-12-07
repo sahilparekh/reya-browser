@@ -145,7 +145,12 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 const mcpTerminalNote = `reya-browser mcp: waiting for an MCP client on standard input.
 
 This server has no URL and no port: an MCP client starts this command itself and talks to it
-over stdin and stdout. Do not keep it running here; add it to your client instead, for example:
+over stdin and stdout. Do not keep it running here; add it to your clients instead. The easy way
+finds the clients on this machine and adds it to each:
+
+  reya-browser setup
+
+Or add it to one client yourself, for example:
 
   Claude Code   claude mcp add reya-browser -- reya-browser mcp
   Codex         codex mcp add reya-browser -- reya-browser mcp

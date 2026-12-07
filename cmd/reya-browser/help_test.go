@@ -11,7 +11,7 @@ import (
 // helpCommands lists every command and subcommand that is not a tool command. Keep it in step
 // with the help in main.go (docs/gen checks its own copy against main.go's switch).
 var helpCommands = [][]string{
-	{"mcp"}, {"start"}, {"stop"}, {"status"}, {"daemon"},
+	{"mcp"}, {"setup"}, {"start"}, {"stop"}, {"status"}, {"daemon"},
 	{"service"}, {"service", "install"}, {"service", "uninstall"}, {"service", "status"},
 	{"dashboard"}, {"version"}, {"paths"}, {"doctor"}, {"update"}, {"licenses"},
 	{"browser"}, {"browser", "install"}, {"browser", "list"}, {"browser", "prune"},

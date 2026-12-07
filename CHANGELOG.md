@@ -9,6 +9,7 @@ All notable changes to Reya Browser are recorded here. The format follows
 
 ### Added
 
+- `reya-browser setup` finds the MCP clients on this machine (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, VS Code, Windsurf, Zed, Kiro) and adds the server to each with the full path of the binary, changing only its own entry and keeping a backup; `--list`, `--dry-run`, `--client` and `--remove` ([docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client)).
 - `reya-browser mcp` started by hand in a terminal now says that it has no URL or port and how to add it to a client.
 - Set-up steps for Codex, Gemini CLI and other MCP clients, and for Windows paths, in [docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client).
 

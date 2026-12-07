@@ -205,6 +205,9 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     Write-Output "Next steps:"
     Write-Output "  reya-browser doctor"
     Write-Output "  claude mcp add reya-browser -- reya-browser mcp"
+    Write-Output ""
+    Write-Output "To add it to every MCP client on this machine (Claude, Codex, Cursor, VS Code...), run:"
+    Write-Output "  & `"$dest`" setup"
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }

@@ -64,7 +64,14 @@ Windows support is new and has seen little use: please report what breaks.
 
 ## Quick start
 
-Add it to an MCP client. In Claude Code:
+Add it to the MCP clients on this machine (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, VS Code,
+Windsurf, Zed, Kiro): `setup` finds them, shows what it will change, and asks once.
+
+```bash
+reya-browser setup
+```
+
+Or add it to one client yourself. In Claude Code:
 
 ```bash
 claude mcp add reya-browser -- reya-browser mcp

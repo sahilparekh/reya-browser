@@ -28,6 +28,7 @@ var commands = []struct {
 	subs []string
 }{
 	{"mcp", nil},
+	{"setup", nil},
 	{"start", nil},
 	{"stop", nil},
 	{"status", nil},
