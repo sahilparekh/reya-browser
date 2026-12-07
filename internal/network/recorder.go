@@ -92,6 +92,8 @@ type targetState struct {
 	// st is the clock's count read before the event the target is handling now was judged
 	// (AttachFrom); what the handler creates or publishes carries it.
 	st atomic.Uint64
+	// lookups are the target's requests that are not captured (addressLookup).
+	lookups lookupSet
 }
 
 // New returns a Recorder. Call Attach for each target of the session and

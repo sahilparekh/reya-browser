@@ -216,3 +216,13 @@ func fakeBody(body string) cdptest.Handler {
 }
 
 func busFilterAll() events.Filter { return events.Filter{Session: events.AllSessions} }
+
+// targetLookups returns how many lookups of a target are remembered as under way.
+func (r *Recorder) targetLookups(sid target.SessionID) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ts := r.targets[sid]; ts != nil {
+		return int(ts.lookups.n.Load())
+	}
+	return -1
+}

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
 )
@@ -456,5 +457,153 @@ func TestCookieNamesAreStoredWhenTheGuardKeepsThem(t *testing.T) {
 	}
 	if !found {
 		t.Error("the cookies of a request the guard kept are not stored")
+	}
+}
+
+// A page of the browser asks the browser itself about another address: the icon of a page
+// the session visited, by that page's address. Who asks whom, and the shape of the address,
+// decide; what the address holds does not.
+func TestAddressLookup(t *testing.T) {
+	ntp := "chrome://new-tab-page/"
+	for _, c := range []struct {
+		u, doc, typ string
+		want        bool
+	}{
+		{"chrome://favicon2/?size=24&scaleFactor=1x&showFallbackMonogram=&pageUrl=https%3A%2F%2Fapp.test%2Fa%3Fg%3D1%2B2", ntp, "Image", true},
+		{"chrome://favicon2/?size=16&pageUrl=HTTPS%3a%2f%2fapp.test%2f", "chrome://history/", "Image", true},
+		{"chrome://favicon/size/16@1x/https://app.test/a", ntp, "Image", true},
+		{"chrome://image/?https://app.test/pic.png", "chrome-untrusted://new-tab-page/one", "Fetch", true},
+		{"chrome-search://favicon/https://app.test/", "chrome-search://local-ntp/local-ntp.html", "Other", true},
+		// What a browser page loads of its own names no other address.
+		{"chrome://resources/images/add.svg", ntp, "Image", false},
+		{"chrome://new-tab-page/lazy_load.js", ntp, "Script", false},
+		{"chrome://theme/colors.css?sets=ui%2Cchrome&version=1", ntp, "Stylesheet", false},
+		// The load of a document is none, whatever its address names.
+		{"chrome://history/?q=https%3A%2F%2Fapp.test%2F", "chrome://history/?q=https%3A%2F%2Fapp.test%2F", "Document", false},
+		// What a browser page asks of a site leaves the browser.
+		{"https://www.google.com/s2/favicons?url=https%3A%2F%2Fapp.test%2F", ntp, "Image", false},
+		// A page of a site is no page of the browser, whatever it asks for.
+		{"chrome://favicon2/?pageUrl=https%3A%2F%2Fapp.test%2F", "https://evil.test/", "Image", false},
+		{"https://evil.test/?u=https%3A%2F%2Fapp.test%2F", "https://evil.test/", "Fetch", false},
+		// An extension is not the browser.
+		{"chrome-extension://abcdef/_favicon/?pageUrl=https%3A%2F%2Fapp.test%2F", "chrome-extension://abcdef/newtab.html", "Image", false},
+	} {
+		if got := addressLookup(c.u, c.doc, c.typ); got != c.want {
+			t.Errorf("addressLookup(%q, %q, %q) = %v, want %v", c.u, c.doc, c.typ, got, c.want)
+		}
+	}
+}
+
+// Such a request is not captured, whatever its address holds: the guard is not asked about
+// it, nobody is told of it, and it is not stored, from its announcement to its end. A
+// request that is none of these is captured as before, in the same target, right after.
+func TestBrowserAddressLookupsAreNotCaptured(t *testing.T) {
+	ntp := "chrome://new-tab-page/"
+	p := newPlacesRig(t, ntp, "")
+	lookup := "chrome://favicon2/?size=24&scaleFactor=1x&showFallbackMonogram=&pageUrl=https%3A%2F%2Fapp.test%2Fplain%3Fg%3D111%2BNNN%2B333"
+	p.emit("S1", evRequestWillBeSent, request("L1", "GET", lookup, "Image", map[string]any{"documentURL": ntp}))
+	p.emit("S1", evResponseReceived, response("L1", 200, "image/png", map[string]any{}, map[string]any{"url": lookup}))
+	p.emit("S1", evDataReceived, map[string]any{"requestId": "L1", "timestamp": 100.02, "dataLength": 759, "encodedDataLength": 0})
+	p.emit("S1", evLoadingFinished, finished("L1", 100.03, 759))
+	// The same page loads something of its own, and asks a site for something.
+	p.emit("S1", evRequestWillBeSent, request("O1", "GET", "chrome://resources/images/add.svg", "Image", map[string]any{"documentURL": ntp}))
+	p.emit("S1", evRequestWillBeSent, request("W1", "GET", "https://www.google.com/async/newtab_promos?u=https%3A%2F%2Fapp.test%2FWWW", "Fetch", map[string]any{"documentURL": ntp}))
+	p.flush("S1")
+	p.mu.Lock()
+	for _, g := range p.guarded {
+		if strings.Contains(g.raw, "favicon2") || strings.Contains(g.raw, "NNN") {
+			t.Errorf("the guard was asked about a lookup: %s", g.raw)
+		}
+	}
+	for _, q := range p.told {
+		if strings.Contains(q.URL, "favicon2") {
+			t.Errorf("a lookup was told as a request: %s", q.URL)
+		}
+	}
+	guards, tolds := len(p.guarded), len(p.told)
+	p.mu.Unlock()
+	if guards == 0 || tolds != 2 {
+		t.Errorf("the requests that are no lookups: the guard was asked %d times and %d were told, want some and 2", guards, tolds)
+	}
+	f, _ := ParseQuery(Query{Scope: "session", Type: "all", Internal: true}, time.Now())
+	res := p.rec.List(f)
+	if res.Total != 2 {
+		t.Fatalf("%d entries are stored, want the two that are no lookups: %+v", res.Total, res.Entries)
+	}
+	for _, e := range p.rec.Entries(&Filter{Internal: true}) {
+		if strings.Contains(e.URL, "favicon2") || !e.Internal {
+			t.Errorf("stored: %s (internal %v)", e.URL, e.Internal)
+		}
+	}
+	for _, typ := range busTypes(p.bus) {
+		if typ != "network.request" {
+			t.Errorf("published for a lookup or its answer: %s", typ)
+		}
+	}
+	if n := len(busData(p.bus, "network.request")); n != 2 {
+		t.Errorf("%d requests were published, want 2", n)
+	}
+	// Nothing of a finished lookup is remembered, and its number can be used again.
+	if n := p.rec.targetLookups("S1"); n != 0 {
+		t.Errorf("%d lookups are still remembered after they ended", n)
+	}
+	p.emit("S1", evRequestWillBeSent, request("L1", "GET", "chrome://resources/images/again.svg", "Image", map[string]any{"documentURL": ntp}))
+	p.emit("S1", evLoadingFinished, finished("L1", 100.2, 10))
+	p.flush("S1")
+	if res := p.rec.List(f); res.Total != 3 {
+		t.Errorf("a request that used the number of an ended lookup is not stored: %d entries", res.Total)
+	}
+}
+
+// The capture can begin while a lookup is under way: its answer is then told without the
+// request before it. The answer is left out like the rest, by the document of the target.
+// The answer to a request that was captured is judged as before, and so is an answer shaped
+// like a lookup's in a page of a site.
+func TestAnswerToALookupNeverAnnouncedIsNotJudged(t *testing.T) {
+	ntp := "chrome://new-tab-page/"
+	lookup := "chrome://favicon2/?size=24&scaleFactor=1x&showFallbackMonogram=&pageUrl=https%3A%2F%2Fapp.test%2Fplain%3Fg%3D111%2BNNN%2B333"
+	p := newPlacesRig(t, ntp, "")
+	p.emit("S1", evResponseReceived, response("L9", 200, "image/png", map[string]any{}, map[string]any{"url": lookup}))
+	p.emit("S1", evLoadingFinished, finished("L9", 100.03, 759))
+	// A request of the page that is captured, and its answer.
+	own := "chrome://resources/images/add.svg?NNN"
+	p.emit("S1", evRequestWillBeSent, request("O1", "GET", own, "Image", map[string]any{"documentURL": ntp}))
+	p.emit("S1", evResponseReceived, response("O1", 200, "image/svg+xml", map[string]any{}, map[string]any{"url": own}))
+	p.flush("S1")
+	p.mu.Lock()
+	answers := 0
+	for _, g := range p.guarded {
+		if strings.Contains(g.raw, "favicon2") {
+			t.Errorf("the guard was asked about the answer to a lookup: %s", g.raw)
+		}
+		if strings.Contains(g.raw, "add.svg") {
+			answers++
+		}
+	}
+	p.mu.Unlock()
+	if answers < 2 {
+		t.Errorf("the guard was asked %d times about a captured request and its answer, want both", answers)
+	}
+	if n := len(p.rec.Entries(&Filter{Internal: true})); n != 1 {
+		t.Errorf("%d entries are stored, want the one request that is no lookup", n)
+	}
+
+	site := newPlacesRig(t, "https://evil.test/page", "")
+	site.emit("S1", evResponseReceived, response("L9", 200, "image/png", map[string]any{}, map[string]any{"url": lookup}))
+	if got, want := site.guardedFrom("NNN"), []string{"https://evil.test/page"}; !slices.Equal(got, want) {
+		t.Errorf("an answer shaped like a lookup's in a page of a site: from = %q, want %q", got, want)
+	}
+}
+
+// The same lookup from a page of a site is a request like any other: the guard is asked.
+func TestLookupShapedRequestOfASiteIsCaptured(t *testing.T) {
+	now := "https://evil.test/page"
+	p := newPlacesRig(t, now, "")
+	p.emit("S1", evRequestWillBeSent, request("E1", "GET", "https://evil.test/icon?pageUrl=https%3A%2F%2Fapp.test%2FNNN", "Image", map[string]any{"documentURL": now}))
+	if got, want := p.guardedFrom("NNN"), []string{now}; !slices.Equal(got, want) {
+		t.Errorf("a site's request naming another address: from = %q, want %q", got, want)
+	}
+	if q := p.toldLast("NNN"); q.URL == "" {
+		t.Error("a site's request naming another address was not told")
 	}
 }

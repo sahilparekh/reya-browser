@@ -455,6 +455,15 @@ headers or its body is a guess sent on. The tab is closed and a strike is record
 arguments hold the value. A request that does not hold it goes through, and the page it leads to is labelled
 like any other page of the secret's own site.
 
+The browser has pages of its own that repeat the addresses a session visited: the shortcuts of its new-tab page
+(for every site, the address typed there last) and its history page. For each address such a page asks the
+browser itself for an icon, with a request that carries the address, whenever the browser draws the page again,
+which it may do by itself at any time, also after the tab that showed the address has closed. A request a page
+of the browser sends to the browser itself about another address is not captured: it is in no network log, with
+`filter.internal` or without, and nothing is counted for it, whatever the address holds. So an address that was
+counted where its tab showed it is not counted a second time, in the tab of the new-tab page, when the browser
+repeats it. Everything else a page of the browser sends is captured as before.
+
 Typing a stored secret is the one thing that makes an old page new, so that the ordinary order works: open the
 sign-in page, ask for the secret, type it there. Before the first character of a stored secret goes into a
 page that is from before its value (or into a tab linked by an opener to such a page), the service reads
@@ -1113,6 +1122,15 @@ The limits, which the rules above do not close:
   contain a stored value is counted too, on the secret's own site as well (a password `admin` and a cookie
   named `admin_session`): every tab that sends it is closed with a strike, so such a value cannot be used on
   that site. Only short or common values meet a cookie's name by chance.
+- The browser's own pages are read like any page. The new-tab page a session starts with lists the addresses the
+  session typed as shortcuts (once the browser has drawn them again), and the history page lists every address
+  it visited; neither is a secret's own place. After a strike has closed the tab an agent worked in, the session
+  is left on the new-tab page when that is the only other tab. A snapshot or a `read` of that page that shows a
+  shortcut whose address holds a stored value is withheld and counted, and the new-tab page is closed: a second
+  strike for the address the first tab was closed for. A long address is left out of both, a short one is
+  shown. Continue in a new tab after a withheld result, as its hint says, and nothing reads the new-tab page.
+  (What these pages ask the browser for in the background is not counted; see
+  [What was already there](#what-was-already-there).)
 - A sign-in page that another site opens in a window it keeps a reference to, or holds in a frame, takes a stored
   secret only when that site is in the secret's scope or among its `--embed-origins`; otherwise typing is refused
   (`SECRET_FRAME_DENIED`) until the page is opened in a tab of its own.

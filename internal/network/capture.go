@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
@@ -110,6 +111,11 @@ func (r *Recorder) AttachFrom(ctx context.Context, t Target, tab string, where f
 	var removes []func()
 	on := func(method string, fn func(*targetState, cdp.Event)) {
 		removes = append(removes, t.OnEvent(method, func(ev cdp.Event) {
+			// What a page of the browser asks the browser itself about another address is
+			// not traffic of the session: it is left out before anything is made of it.
+			if ts.lookups.skip(method, ev.Params) || r.strayLookup(ts, method, ev.Params) {
+				return
+			}
 			// The clock is read before the event is judged: what is made of it is stamped
 			// with this count, never with a later one (Config.Known).
 			st := r.cfg.Known.Now()
@@ -1512,6 +1518,21 @@ func isDownload(e *Entry) bool {
 	return true
 }
 
+// browserSchemes begin the addresses of the browser's own pages (its new-tab page, its history
+// page, its settings) and of what the browser itself serves them.
+var browserSchemes = []string{"chrome://", "chrome-untrusted://", "chrome-search://", "devtools://", "chrome-native://"}
+
+// browserOwn reports whether u is an address of the browser itself.
+func browserOwn(u string) bool {
+	l := strings.ToLower(u)
+	for _, p := range browserSchemes {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // isInternalURL reports whether u belongs to the browser itself rather than
 // to a page: internal schemes, and the new-tab page served from the web.
 func isInternalURL(u string) bool {
@@ -1519,12 +1540,137 @@ func isInternalURL(u string) bool {
 		return false
 	}
 	l := strings.ToLower(u)
-	for _, p := range []string{"chrome://", "chrome-untrusted://", "chrome-extension://", "devtools://", "chrome-search://", "chrome-native://"} {
-		if strings.HasPrefix(l, p) {
+	if browserOwn(l) || strings.HasPrefix(l, "chrome-extension://") {
+		return true
+	}
+	return strings.Contains(l, "/_/chrome/newtab")
+}
+
+// The browser's own address lookups.
+//
+// The browser's own pages show the pages a session visited: the shortcuts of the new-tab
+// page, the list of the history page. For each they ask the browser itself for an icon or a
+// picture, by the address of the page (chrome://favicon2/?pageUrl=..., chrome://image/?...).
+// Such a request goes nowhere: a page of the browser asks the browser. But it repeats an
+// address a tab of the session had, whenever the browser chooses to draw its shortcuts again,
+// and the tab it stands in is none the agent works in. Captured, it was a second place the
+// address stood in: an address already judged where its own tab showed it was judged again
+// in the tab of the new-tab page, each time the browser asked.
+//
+// These requests are not captured: nothing is stored, listed, published or put to
+// Config.Guard and Config.OnRequest, from the request's announcement to its end, nor is the
+// answer to one that was under way when the capture began (strayLookup). The rule
+// looks at who asks whom and at the shape of the address, never at what the address holds.
+// What a browser page asks of a site, and what it loads of its own that names no other
+// address, is captured as before (Entry.Internal). What the browser's pages show of the
+// session's history is judged where it is read, like the text of any page.
+
+// addressLookup reports whether a request is one by which a page of the browser asks the
+// browser itself about another address: u is the address asked for, doc the address of the
+// document that asks, typ the kind of the request. The load of a document is none.
+func addressLookup(u, doc, typ string) bool {
+	if strings.EqualFold(typ, "document") || !browserOwn(doc) || !browserOwn(u) {
+		return false
+	}
+	_, rest, _ := strings.Cut(u, "://")
+	if strings.Contains(rest, "://") {
+		return true
+	}
+	// The address of the page is written as a parameter: percent-encoded.
+	rest = strings.NewReplacer("%3a", ":", "%2f", "/").Replace(strings.ToLower(rest))
+	return strings.Contains(rest, "://")
+}
+
+// maxLookups bounds the lookups of one target remembered while they are under way.
+const maxLookups = 1024
+
+// lookupSet are the requests of one target that are left out (addressLookup), from their
+// announcement to their end.
+type lookupSet struct {
+	n  atomic.Int32 // how many are remembered, read without the lock
+	mu sync.Mutex
+	m  map[string]struct{}
+}
+
+// skip reports whether an event of the target is left out: the announcement of a lookup, or
+// anything told later of one.
+func (l *lookupSet) skip(method string, params []byte) bool {
+	if method == evRequestWillBeSent {
+		var p struct {
+			RequestID   string `json:"requestId"`
+			DocumentURL string `json:"documentURL"`
+			Type        string `json:"type"`
+			Request     struct {
+				URL string `json:"url"`
+			} `json:"request"`
+		}
+		if !namesBrowser(params) && l.n.Load() == 0 {
+			return false // the common case: a page of a site, and no lookup under way
+		}
+		if jsonv2.Unmarshal(params, &p, decodeOpts) != nil || p.RequestID == "" {
+			return false
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !addressLookup(p.Request.URL, p.DocumentURL, p.Type) {
+			delete(l.m, p.RequestID) // the number is used again, for another request
+			l.n.Store(int32(len(l.m)))
+			return false
+		}
+		if l.m == nil || len(l.m) >= maxLookups {
+			l.m = map[string]struct{}{}
+		}
+		l.m[p.RequestID] = struct{}{}
+		l.n.Store(int32(len(l.m)))
+		return true
+	}
+	if l.n.Load() == 0 {
+		return false
+	}
+	id := requestID(params)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.m[id]; !ok {
+		return false
+	}
+	if method == evLoadingFinished || method == evLoadingFailed {
+		delete(l.m, id)
+		l.n.Store(int32(len(l.m)))
+	}
+	return true
+}
+
+// namesBrowser reports whether an event names an address of the browser itself anywhere.
+func namesBrowser(params []byte) bool {
+	for _, s := range browserSchemes {
+		if bytes.Contains(params, []byte(s)) {
 			return true
 		}
 	}
-	return strings.Contains(l, "/_/chrome/newtab")
+	return false
+}
+
+// strayLookup reports whether an event is the answer to a lookup whose announcement was never
+// told: the capture began while the request was under way (a tab that was open before the
+// service attached to it). No request is known for it, so it is the document of the target
+// that says who asked. It is left out like the rest of a lookup.
+func (r *Recorder) strayLookup(ts *targetState, method string, params []byte) bool {
+	if method != evResponseReceived || !namesBrowser(params) {
+		return false
+	}
+	var p struct {
+		RequestID string `json:"requestId"`
+		Type      string `json:"type"`
+		Response  struct {
+			URL string `json:"url"`
+		} `json:"response"`
+	}
+	if jsonv2.Unmarshal(params, &p, decodeOpts) != nil || !addressLookup(p.Response.URL, ts.here()[0], p.Type) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flightLocked(p.RequestID) == nil
 }
 
 func (r *Recorder) onServedFromCache(ts *targetState, ev cdp.Event) {

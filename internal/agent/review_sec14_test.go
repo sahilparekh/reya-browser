@@ -1,18 +1,22 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/cdp"
 	"github.com/sahilparekh/reya-browser/internal/launcher/chrometest"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
@@ -462,6 +466,202 @@ func TestReviewHistoryFromBeforeAValueIsKnownAnswersNoGuess(t *testing.T) {
 				sec11Strikes(t, r, sec12Name, 1, "after the tab was brought back to the list without the value")
 				sec14NoLabel(t, r, mark, "after the value became known")
 			})
+		})
+	}
+}
+
+// sec14Wire is the connection to one browser, with a way for a test to say what the browser
+// would: tell hands the service a message as if the browser had sent it, in its place among
+// the browser's own. It remembers the session of the page that shows the browser's own
+// new-tab page.
+type sec14Wire struct {
+	cdp.Transport
+	start, stop sync.Once
+	out         chan lateMessage
+	done        chan struct{}
+	mu          sync.Mutex
+	newTab      string
+}
+
+func newSec14Wire(tr cdp.Transport) *sec14Wire {
+	return &sec14Wire{Transport: tr, out: make(chan lateMessage), done: make(chan struct{})}
+}
+
+func (w *sec14Wire) send(m lateMessage) bool {
+	select {
+	case w.out <- m:
+		return true
+	case <-w.done:
+		return false
+	}
+}
+
+func (w *sec14Wire) ReadMessage() ([]byte, error) {
+	w.start.Do(func() {
+		go func() {
+			for {
+				m, err := w.Transport.ReadMessage()
+				if err != nil {
+					w.send(lateMessage{err: err})
+					return
+				}
+				if bytes.Contains(m, []byte(`"Target.attachedToTarget"`)) {
+					var a struct {
+						Params struct {
+							SessionID  string `json:"sessionId"`
+							TargetInfo struct {
+								Type, URL string
+							} `json:"targetInfo"`
+						} `json:"params"`
+					}
+					if json.Unmarshal(m, &a) == nil && a.Params.TargetInfo.Type == "page" &&
+						(strings.HasPrefix(a.Params.TargetInfo.URL, "chrome://newtab") || strings.HasPrefix(a.Params.TargetInfo.URL, "chrome://new-tab-page")) {
+						w.mu.Lock()
+						if w.newTab == "" {
+							w.newTab = a.Params.SessionID
+						}
+						w.mu.Unlock()
+					}
+				}
+				if !w.send(lateMessage{msg: m}) {
+					return
+				}
+			}
+		}()
+	})
+	select {
+	case m := <-w.out:
+		return m.msg, m.err
+	case <-w.done:
+		return nil, io.EOF
+	}
+}
+
+func (w *sec14Wire) Close() error {
+	w.stop.Do(func() { close(w.done) })
+	return w.Transport.Close()
+}
+
+// tell hands the service an event of the new-tab page's target. It reports false when the
+// browser showed no such page.
+func (w *sec14Wire) tell(method string, params map[string]any) bool {
+	w.mu.Lock()
+	sid := w.newTab
+	w.mu.Unlock()
+	if sid == "" {
+		return false
+	}
+	m, err := json.Marshal(map[string]any{"method": method, "params": params, "sessionId": sid})
+	return err == nil && w.send(lateMessage{msg: m})
+}
+
+// asks tells the service what the browser tells when its new-tab page asks the browser for
+// something: the request with id, its answer and its end, as a browser sends them.
+func (w *sec14Wire) asks(id, address string) bool {
+	const page = "chrome://new-tab-page/"
+	ok := w.tell("Network.requestWillBeSent", map[string]any{
+		"requestId": id, "loaderId": "SEC14", "documentURL": page, "timestamp": 500000.1, "wallTime": 1.7e9,
+		"request":   map[string]any{"url": address, "method": "GET", "headers": map[string]any{"Referer": ""}, "initialPriority": "Low", "referrerPolicy": "strict-origin-when-cross-origin"},
+		"initiator": map[string]any{"type": "other"}, "redirectHasExtraInfo": false, "type": "Image", "hasUserGesture": false,
+	})
+	ok = ok && w.tell("Network.responseReceived", map[string]any{
+		"requestId": id, "loaderId": "SEC14", "timestamp": 500000.2, "type": "Image", "hasExtraInfo": false,
+		"response": map[string]any{"url": address, "status": 200, "statusText": "OK", "headers": map[string]any{"Content-Type": "image/png"},
+			"mimeType": "image/png", "connectionReused": false, "connectionId": 0, "encodedDataLength": 0, "securityState": "secure"},
+	})
+	ok = ok && w.tell("Network.dataReceived", map[string]any{"requestId": id, "timestamp": 500000.3, "dataLength": 759, "encodedDataLength": 0})
+	return ok && w.tell("Network.loadingFinished", map[string]any{"requestId": id, "timestamp": 500000.4, "encodedDataLength": 759})
+}
+
+// The browser's own new-tab page lists the pages a session visited as shortcuts, and for each
+// it asks the browser for an icon by the page's address: for every site, the address typed
+// there last. It asks when it draws its shortcuts again, which a browser does when it
+// chooses, also seconds after the tab that showed the address was closed. The address a
+// tab was struck for is then told once more, by a page the agent never opened, in
+// a tab of its own. That is no second place the address stands in: the strike stays one, the
+// tab of the new-tab page stays open, and the request is in no list. The same request for an
+// address without the value is in no list either, so the two cannot be told apart.
+func TestReviewAddressTheBrowsersOwnPageAsksAboutIsNotCountedAgain(t *testing.T) {
+	sec14Test(t)
+	addr := func(kind string) string {
+		return "https://app.test/sec14/plain?g=" + strings.Join(sec12List(kind), "+")
+	}
+	for _, way := range sec14Ways("provided", "handed") {
+		t.Run(way.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var wires []*sec14Wire
+			r := startRigWith(t, func(o *runtime.Options) {
+				o.Launch.Transport = func(tr cdp.Transport) cdp.Transport {
+					w := newSec14Wire(tr)
+					mu.Lock()
+					wires = append(wires, w)
+					mu.Unlock()
+					return w
+				}
+			})
+			sec14Pages(r)
+			sec14Two(r)
+			// The same moves as in the test above, in a session for each list.
+			for _, s := range [][2]string{{"other", "miss"}, {"default", "hit"}} {
+				r.must("open", sec14In(s[0], `{"url":"https://app.test/sec14/plain"}`))
+				r.must("open", sec14In(s[0], `{"url":"`+addr(s[1])+`"}`))
+				r.must("open", sec14In(s[0], `{"go":"back"}`))
+			}
+			noStrikes(t, r, "before the value is known")
+			way.know(t, r)
+			mark := sec14Mark(r)
+			text, res := r.call("open", sec14In("default", `{"go":"forward"}`))
+			sec14Withheld(t, text, res, "the move forward to the address with the value")
+			sec11Strikes(t, r, sec12Name, 1, "after the tab was brought back to the address with the value")
+			r.must("open", sec14In("other", `{"go":"forward"}`))
+
+			mu.Lock()
+			ws := append([]*sec14Wire(nil), wires...)
+			mu.Unlock()
+			// The browser of "default" was started first (sec14Two), that of "other" second.
+			if len(ws) != 2 {
+				t.Fatalf("%d browsers were started, want one for each session", len(ws))
+			}
+			// The new-tab page of each browser asks for the icon of the address its session
+			// typed last, and then for a picture of its own, which is listed: once that one
+			// is in the list, the request before it has been dealt with.
+			listed := `{"action":"list","filter":{"internal":true,"scope":"session","type":["all"]}}`
+			for i, s := range [][2]string{{"default", "hit"}, {"other", "miss"}} {
+				lookup := "chrome://favicon2/?size=24&scaleFactor=1x&showFallbackMonogram=&pageUrl=" + url.QueryEscape(addr(s[1]))
+				if !ws[i].asks("sec14.1", lookup) || !ws[i].asks("sec14.2", "chrome://resources/images/sec14-own.svg") {
+					t.Skip("this browser starts without a new-tab page of its own: there is nothing to repeat an address")
+				}
+				// The new-tab page is the first tab of a session.
+				r.call("tabs", sec14In(s[0], `{"action":"switch","tab":"t1"}`))
+				var list string
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+					if n := strikesOf(t, r, sec12Name); n != 1 {
+						t.Fatalf("after the browser's own page asked about the address in session %q: %d strikes against %s, want 1", s[0], n, sec12Name)
+					}
+					var lres *tools.Result
+					if list, lres = r.call("network", sec14In(s[0], listed)); !lres.IsError() && strings.Contains(list, "sec14-own.svg") {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("the request of the new-tab page in session %q that is its own was never listed:\n%s", s[0], list)
+					}
+				}
+				if strings.Contains(list, "favicon2") || strings.Contains(list, "pageUrl") {
+					t.Errorf("session %q: the request about the address is listed:\n%s", s[0], sec12Around(list, "favicon2"))
+				}
+				if tabs, tres := r.call("tabs", sec14In(s[0], `{"action":"list"}`)); tres.IsError() || !strings.Contains(tabs, "t1 ") {
+					t.Errorf("session %q: the tab of the new-tab page is gone, or the list of tabs is withheld:\n%s", s[0], tabs)
+				}
+			}
+			sec11Strikes(t, r, sec12Name, 1, "after the browser's own page asked about each address")
+			// The page with the other list is as it was.
+			r.must("tabs", `{"session":"other","action":"switch","tab":"t2"}`)
+			got := r.must("read", `{"session":"other","format":"text"}`) + r.must("tabs", `{"session":"other","action":"list"}`)
+			if !strings.Contains(got, fmt.Sprint(sec12Base("miss")+1)) {
+				t.Errorf("the list without the value is not shown as written:\n%s", got)
+			}
+			sec11Strikes(t, r, sec12Name, 1, "after the page with the list without the value was read again")
+			sec14NoLabel(t, r, mark, "after the value became known")
 		})
 	}
 }
