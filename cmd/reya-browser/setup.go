@@ -18,7 +18,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/clients"
 )
 
-const setupUsage = `Usage: reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [-- MCP-FLAGS…]
+const setupUsage = `Usage: reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [--service] [-- MCP-FLAGS…]
 
 Register this program as the MCP server "reya-browser" with the MCP clients found on this
 machine, so they start it themselves: the entry runs the full path of this binary with the
@@ -43,6 +43,9 @@ Flags:
   --client LIST    only these clients (comma-separated ids), found or not; a missing file
                    is created
   --remove         take the reya-browser entry out again
+  --service        register reya-browser mcp --service: the clients' tool calls run on the
+                   background service (start it with reya-browser start), so the dashboard's
+                   live view and the session commands reach their sessions
 
 Arguments after -- go after mcp in the entry, for example: setup -- --headless.
 
@@ -97,6 +100,7 @@ func runSetup(args []string, env setupEnv, stdout, stderr io.Writer) int {
 	list := fs.Bool("list", false, "list the clients")
 	only := fs.String("client", "", "only these clients")
 	remove := fs.Bool("remove", false, "remove the entry")
+	useService := fs.Bool("service", false, "register mcp --service")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -108,10 +112,14 @@ func runSetup(args []string, env setupEnv, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "reya-browser setup: unexpected argument %q (put the server's flags after --)\n", extra[0])
 		return 2
 	}
-	if *remove && len(extra) > 0 {
+	if *remove && (len(extra) > 0 || *useService) {
 		fmt.Fprintln(stderr, "reya-browser setup: --remove takes no server flags")
 		return 2
 	}
+	if *useService && !slices.Contains(extra, "--service") {
+		extra = append([]string{"--service"}, extra...)
+	}
+	viaService := slices.Contains(extra, "--service")
 	var selected []string
 	if *only != "" {
 		for _, id := range strings.Split(*only, ",") {
@@ -154,6 +162,9 @@ func runSetup(args []string, env setupEnv, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Removing the MCP server reya-browser:\n")
 	} else {
 		fmt.Fprintf(stdout, "MCP server reya-browser: %s\n", strings.Join(append([]string{exe}, server.Args...), " "))
+		if viaService {
+			fmt.Fprintln(stdout, "It sends every tool call to the background service: start that with `reya-browser start` (or `reya-browser service install`\nto start it at login). `reya-browser dashboard --open` then shows the agent's sessions, with the live view to take one over.")
+		}
 	}
 	var work []clients.Status
 	var missing []string

@@ -83,6 +83,10 @@ type Options struct {
 	Prefix string
 	// Structured adds the JSON envelope as structuredContent.
 	Structured bool
+	// Forward, when set, sends every call that passes the tool filter to another process (the
+	// background service) instead of running it on Registry, which then only describes the
+	// tools. A forwarded result is rendered with the text the far side made of it.
+	Forward Forwarder
 	// Logger receives diagnostics; it must not write to the protocol stream.
 	Logger *slog.Logger
 }
@@ -550,6 +554,7 @@ func (c *conn) call(ctx context.Context, m message) {
 func (c *conn) run(ctx context.Context, caller session.Caller, name string, args json.RawMessage, token json.RawMessage) callResult {
 	s := c.s
 	var r *tools.Result
+	var text string
 	if s.o.Prefix != "" && !strings.HasPrefix(name, s.o.Prefix) {
 		r = tools.ErrorResult(action.New(tools.CodeUnknownTool, fmt.Sprintf("no tool named %q", name),
 			"tool names start with "+s.o.Prefix))
@@ -558,9 +563,24 @@ func (c *conn) run(ctx context.Context, caller session.Caller, name string, args
 		if len(token) > 0 && string(token) != "null" {
 			progress = c.progress(token)
 		}
-		r = s.calls.Dispatch(ctx, caller, strings.TrimPrefix(name, s.o.Prefix), args, progress)
+		tool := strings.TrimPrefix(name, s.o.Prefix)
+		if s.o.Forward != nil {
+			r, text = s.calls.Forward(ctx, caller, tool, args, progress, s.o.Forward)
+		} else {
+			r = s.calls.Dispatch(ctx, caller, tool, args, progress)
+		}
 	}
-	out := callResult{Content: []any{content{Type: "text", Text: s.o.Render(r)}}, IsError: r.IsError()}
+	return s.toolResult(r, text)
+}
+
+// toolResult is the tools/call result of r: its text rendering (text when the far side of a
+// forwarded call made it, else Render's), the image of a screenshot, and with Structured the
+// JSON envelope.
+func (s *Server) toolResult(r *tools.Result, text string) callResult {
+	if text == "" {
+		text = s.o.Render(r)
+	}
+	out := callResult{Content: []any{content{Type: "text", Text: text}}, IsError: r.IsError()}
 	if img := r.Image; img != nil && len(img.Data) > 0 && !r.IsError() {
 		// Pixels are not text: the masker cannot read them, so the tool that made the image
 		// painted over everything secret before it got here.

@@ -129,6 +129,14 @@ To get the compact text rendering agents read over MCP instead of JSON, add `?fo
 `Accept: text/plain`. The error code is then in the `X-Reya-Error` header (it is set on every
 failed answer).
 
+`?format=mcp` is the form `reya-browser mcp --service` uses. The answer
+(`Content-Type: application/x-ndjson`, with an `X-Reya-Format: mcp` header) is one JSON object per
+line: zero or more `{"progress": {"progress": N, "total": N, "message": "…"}}` lines while the call
+runs (messages masked), then `{"text": "…", "result": {…}}` with the text rendering and the JSON
+envelope (with `image` for a screenshot). Once a progress line has been sent the status is 200,
+whatever the call's outcome; the result line says how it ended. Refusals before a call runs (a
+missing token, an unknown client) come in this form too, with their usual status.
+
 `GET /v1/tools` lists the tools this credential may call, with their input schemas and
 annotations, as `data.tools`. `POST /v1/events` is the `events` tool; `GET /v1/events` is the
 event stream (see [Events](#events)).

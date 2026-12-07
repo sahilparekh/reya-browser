@@ -651,6 +651,9 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, res *tools.
 	if res == nil {
 		res = &tools.Result{OK: true}
 	}
+	if s.streamedResult(w, res) {
+		return
+	}
 	if status == 0 {
 		status = http.StatusOK
 		if res.Error != nil {
@@ -658,15 +661,24 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, res *tools.
 		}
 	}
 	mode, ctype := tools.ModeJSON, "application/json"
-	if wantsText(r) {
+	var body string
+	asMCP := wantsMCP(r)
+	switch {
+	case asMCP:
+		ctype = MCPContentType
+		w.Header().Set(FormatHeader, FormatMCP)
+		body = string(s.mcpResultLine(res))
+	case wantsText(r):
 		mode, ctype = tools.ModeText, "text/plain; charset=utf-8"
-	}
-	body := s.o.Render(res, mode)
-	if res.Image != nil && !res.IsError() {
-		if mode == tools.ModeJSON {
-			body = tools.AppendImageJSON(body, res.Image)
-		} else {
-			body += fmt.Sprintf("\nimage %s, %d bytes: ask for application/json to receive it", res.Image.MIME, len(res.Image.Data))
+		fallthrough
+	default:
+		body = s.o.Render(res, mode)
+		if res.Image != nil && !res.IsError() {
+			if mode == tools.ModeJSON {
+				body = tools.AppendImageJSON(body, res.Image)
+			} else {
+				body += fmt.Sprintf("\nimage %s, %d bytes: ask for application/json to receive it", res.Image.MIME, len(res.Image.Data))
+			}
 		}
 	}
 	h := w.Header()
@@ -681,7 +693,7 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, res *tools.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
-	if mode == tools.ModeJSON || !strings.HasSuffix(body, "\n") {
+	if mode == tools.ModeJSON && !asMCP || !strings.HasSuffix(body, "\n") {
 		_, _ = io.WriteString(w, "\n")
 	}
 }

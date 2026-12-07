@@ -398,6 +398,11 @@ type MCP struct {
 	Structured bool `toml:"structured"`
 	// MaxTokens is the default cap on returned observation text.
 	MaxTokens int `toml:"max_tokens"`
+	// Backend is where `reya-browser mcp` runs the tools: own (a browser engine in the MCP
+	// process, which ends with the client) or service (every call goes to the background
+	// service, so the dashboard, live view, takeover and the operator commands reach the
+	// agent's sessions).
+	Backend string `toml:"backend"`
 }
 
 // Update configures update checks.
@@ -678,7 +683,7 @@ func Default(d Dirs) Config {
 		Network: Network{BodyPolicy: "auto", MaxEntries: 5000, BodyMaxMB: 10, BodyMemoryMB: 64,
 			RedactHeaders: []string{}, RedactKeys: []string{}},
 		Secrets:   Secrets{Source: "vault", ScriptedSites: "auto", EvalGuard: "site", GuessLimit: 3},
-		MCP:       MCP{Tools: "all", MaxTokens: 3000},
+		MCP:       MCP{Tools: "all", MaxTokens: 3000, Backend: "own"},
 		Update:    Update{Check: true, Channel: "stable"},
 		Webhooks:  Webhooks{URLs: []string{}, Events: []string{}, Timeout: Duration(10 * time.Second), MaxAttempts: 8, QueueSize: 1000},
 		Stealth:   Stealth{Identity: true},
@@ -816,6 +821,7 @@ func (c *Config) Validate() error {
 		bad("mcp.tools", `must be "all" or a comma-separated list of tool names`)
 	}
 	oneOf("update.channel", c.Update.Channel, "stable", "beta")
+	oneOf("mcp.backend", c.MCP.Backend, "own", "service")
 	if len(c.Webhooks.Events) > 0 {
 		if _, err := webhook.ExpandEvents(c.Webhooks.Events); err != nil {
 			bad("webhooks.events", "%v", err)

@@ -54,6 +54,32 @@ The same actions are operator routes of the HTTP API: `POST /v1/sessions/{id}/pa
 `POST /v1/sessions/{id}/resume` and `POST /v1/sessions/{id}/handback`. See
 [HTTP API](http-api.md#operator-routes).
 
+### Sessions of an MCP agent
+
+The operator commands and the dashboard reach the sessions of the background service. An MCP client
+that starts `reya-browser mcp` with its default settings runs its own browsers in that process instead,
+which nothing else reaches: a person cannot take those sessions over or hand them back, and a `human`
+`wait` there ends only at its timeout. To let a person in, register the server in its background-service
+mode and run the service:
+
+```bash
+reya-browser start
+reya-browser setup --service          # the clients' entry becomes: reya-browser mcp --service
+```
+
+Every tool call then runs on the service, and the agent's sessions are its own (see
+[MCP server](mcp.md#using-the-background-service)). When the agent calls `human` with `wait` or `login`:
+
+1. Run `reya-browser dashboard --open`. The session is listed with the MCP client as its holder
+   (`api:mcp-<client name>:…`) and its pause and reason.
+2. Open its live view, which works for headless sessions too, and use **Take over**. Do what the reason
+   asks.
+3. Use **Hand back**. The agent's `human` call returns and it carries on.
+
+From a terminal, `reya-browser session resume NAME` ends the pause without taking over, and
+`reya-browser session takeover NAME` / `reya-browser session handback NAME` work for a session with a
+window. A secret the agent asks for is answered in the dashboard or with `reya-browser secret provide`.
+
 ### Private pauses
 
 A private pause hides the page from agents until it ends: no snapshots, reads or screenshots, and events captured

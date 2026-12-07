@@ -5009,6 +5009,15 @@
       "doc": "The default cap on returned observation text."
     },
     {
+      "key": "mcp.backend",
+      "type": "string",
+      "default": "\"own\"",
+      "env": [
+        "REYA_BROWSER_MCP_BACKEND"
+      ],
+      "doc": "Where `reya-browser mcp` runs the tools: own (a browser engine in the MCP process, which ends with the client) or service (every call goes to the background service, so the dashboard, live view, takeover and the operator commands reach the agent's sessions)."
+    },
+    {
       "key": "update.check",
       "type": "boolean",
       "default": "true",
@@ -5483,6 +5492,7 @@
         "max-tokens",
         "secrets-fd",
         "secrets-file",
+        "service",
         "structured",
         "tool-prefix",
         "tools",
@@ -5496,6 +5506,7 @@
         "dry-run",
         "list",
         "remove",
+        "service",
         "yes"
       ],
       "exit_codes": [

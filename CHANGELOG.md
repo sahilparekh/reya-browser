@@ -12,6 +12,8 @@ All notable changes to Reya Browser are recorded here. The format follows
 - `reya-browser setup` finds the MCP clients on this machine (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, VS Code, Windsurf, Zed, Kiro) and adds the server to each with the full path of the binary, changing only its own entry and keeping a backup; `--list`, `--dry-run`, `--client` and `--remove` ([docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client)).
 - `reya-browser mcp` started by hand in a terminal now says that it has no URL or port and how to add it to a client.
 - Set-up steps for Codex, Gemini CLI and other MCP clients, and for Windows paths, in [docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client).
+- `reya-browser mcp --service` (or `mcp.backend = "service"`): the MCP server runs no browser and sends every tool call to the background service, with the same tool list and results. The agent's sessions then show in the dashboard, a person can take them over and hand them back in the live view (headless sessions too) or with `reya-browser session resume|takeover|handback`, and secret requests can be answered. Each MCP connection is its own client of the service; its sessions close when it disconnects. `reya-browser setup --service` registers it ([docs/mcp.md](docs/mcp.md#using-the-background-service)).
+- The HTTP API's tool calls take `?format=mcp`, which streams the call's progress and then returns its text rendering and JSON envelope together ([docs/http-api.md](docs/http-api.md#calling-tools)).
 
 ## [0.1.0] - 2026-12-07
 

@@ -109,24 +109,9 @@ func (d *Dispatcher) Tools() []tools.MCPTool {
 // them (see tools.CheckMembers), and the caller rides on the context. progress may be nil.
 func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool string, args json.RawMessage,
 	progress func(progress, total float64, message string)) *tools.Result {
-	if !d.Enabled(tool) {
-		if _, ok := d.reg.Lookup(tool); ok {
-			return d.disabled(tool, false)
-		}
-	}
-	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
-		args = json.RawMessage("{}")
-	}
-	if err := tools.CheckMembers(args); err != nil {
-		return tools.ErrorResult(err)
-	}
-	if res := d.checkBatch(tool, args); res != nil {
+	args, res := d.check(tool, args)
+	if res != nil {
 		return res
-	}
-	if d.guard != nil {
-		if res := d.guard(tool, args); res != nil {
-			return res
-		}
 	}
 	call := &tools.Call{Tool: tool, Args: args, Owner: caller.Owner, Progress: progress}
 	if d.withCaller != nil {
@@ -138,6 +123,53 @@ func (d *Dispatcher) Dispatch(ctx context.Context, caller session.Caller, tool s
 		return d.Dispatch(ctx, caller, tool, args, nil)
 	})
 	return d.reg.Invoke(ctx, call)
+}
+
+// check is what Dispatch does before a call runs: a known tool the filter turns off is refused,
+// missing or null arguments become {}, duplicate members are refused, and the batch steps and the
+// guard are checked. It returns the arguments to run with, or the refusal.
+func (d *Dispatcher) check(tool string, args json.RawMessage) (json.RawMessage, *tools.Result) {
+	if !d.Enabled(tool) {
+		if _, ok := d.reg.Lookup(tool); ok {
+			return nil, d.disabled(tool, false)
+		}
+	}
+	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
+		args = json.RawMessage("{}")
+	}
+	if err := tools.CheckMembers(args); err != nil {
+		return nil, tools.ErrorResult(err)
+	}
+	if res := d.checkBatch(tool, args); res != nil {
+		return nil, res
+	}
+	if d.guard != nil {
+		if res := d.guard(tool, args); res != nil {
+			return nil, res
+		}
+	}
+	return args, nil
+}
+
+// Forwarder runs a call somewhere else (the background service) and returns its result with the
+// text rendering the far side made of it; an empty text means the result is rendered here.
+type Forwarder func(ctx context.Context, caller session.Caller, call *tools.Call) (*tools.Result, string)
+
+// Forward is Dispatch for a call another process runs: the same refusals come from here, a name
+// that is not a tool, or a tool only a person may run, is answered here as the registry answers
+// it, and every other call goes to fwd with the checked arguments. The caller is not attached to
+// the context: the far side knows the caller by its own means.
+func (d *Dispatcher) Forward(ctx context.Context, caller session.Caller, tool string, args json.RawMessage,
+	progress func(progress, total float64, message string), fwd Forwarder) (*tools.Result, string) {
+	args, res := d.check(tool, args)
+	if res != nil {
+		return res, ""
+	}
+	call := &tools.Call{Tool: tool, Args: args, Owner: caller.Owner, Progress: progress}
+	if spec, ok := d.reg.Lookup(tool); !ok || spec.HumanOnly {
+		return d.reg.Invoke(ctx, call), ""
+	}
+	return fwd(ctx, caller, call)
 }
 
 // checkBatch applies the tool filter and the guard to each step of a batch: a batch runs its

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,6 +38,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	verbose := fs.Bool("verbose", false, "log debug details")
 	secretsFile := fs.String("secrets-file", "", "hand over secrets from this JSON file (needs secrets.source host or vault+host)")
 	secretsFD := fs.Int("secrets-fd", -1, "hand over secrets read from this inherited file descriptor, then closed")
+	useService := fs.Bool("service", false, "send every call to the background service instead of running a browser engine here (sets mcp.backend to service)")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, "Usage: reya-browser mcp [flags]\n\nServe the browser tools over MCP on stdin/stdout.\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -79,6 +81,9 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		flags = append(flags, config.Flag{Key: "browser.headless", Value: strconv.FormatBool(*headless),
 			Name: map[bool]string{true: "--headless", false: "--headed"}[*headless]})
 	}
+	if *useService {
+		flags = append(flags, config.Flag{Key: "mcp.backend", Value: "service", Name: "--service"})
+	}
 	loaded, err := config.LoadDefault(flags...)
 	if err != nil {
 		fmt.Fprintln(stderr, "reya-browser mcp:", err)
@@ -86,6 +91,21 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	for _, w := range loaded.Warnings {
 		fmt.Fprintln(stderr, "reya-browser mcp: warning:", w)
+	}
+	if loaded.Config.MCP.Backend == "service" {
+		// These set up the engine of this process; with the service there is none here.
+		var own []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "headless", "headed", "max-tokens", "secrets-file", "secrets-fd":
+				own = append(own, "--"+f.Name)
+			}
+		})
+		if len(own) > 0 {
+			fmt.Fprintf(stderr, "reya-browser mcp: %s only applies to a browser engine of its own, and with the background service (mcp.backend = \"service\") there is none here.\n", strings.Join(own, ", "))
+			fmt.Fprint(stderr, mcpServiceFlagsNote)
+			return 2
+		}
 	}
 	// The tool filter and prefix are checked before anything starts.
 	if _, err := mcp.CheckTools(tools.Default(), loaded.Config.MCP.Tools, loaded.Config.MCP.ToolPrefix); err != nil {
@@ -119,6 +139,9 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	log := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: level}))
 
 	setup := mcpSetup{Config: loaded.Config, Dirs: dirs, Log: log}
+	if loaded.Config.MCP.Backend == "service" {
+		return runMCPFront(setup, stdin, stdout, stderr)
+	}
 	if *secretsFile != "" || *secretsFD >= 0 {
 		data, err := readHostSecrets(*secretsFile, *secretsFD)
 		if err != nil {
@@ -158,6 +181,11 @@ Or add it to one client yourself, for example:
   Others        command "reya-browser", arguments ["mcp"] in the client's MCP settings
 
 If the client cannot find the command, give it the full path of this program.
+
+By default this server runs its own browsers, which end with the client. To let a person watch
+and take over the agent's sessions (dashboard, live view, reya-browser session takeover), run
+the tools on the background service instead: reya-browser start, then
+reya-browser setup --service (the entry then runs reya-browser mcp --service).
 More: https://github.com/sahilparekh/reya-browser/blob/main/docs/getting-started.md#connect-an-mcp-client
 
 Press Ctrl+C to stop.

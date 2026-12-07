@@ -79,6 +79,12 @@ Every client needs the same two things, whatever its settings look like:
 If you run `reya-browser mcp` by hand in a terminal, it prints a short note saying this and then
 waits for a client; press Ctrl+C to leave.
 
+To let a person watch the agent's browser and take over when it asks for help (the dashboard's
+live view, also for headless sessions, and `reya-browser session takeover`), run the tools on the
+background service instead: start it with `reya-browser start`, and use the arguments
+`mcp --service` (`reya-browser setup --service` registers them). The client still starts the
+command; each call then goes to the service. See [mcp.md](mcp.md#using-the-background-service).
+
 ### The easy way: reya-browser setup
 
 ```bash

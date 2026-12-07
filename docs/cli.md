@@ -16,13 +16,16 @@ Commands that run tools or the service read the configuration ([configuration.md
 
 ## mcp
 
-Serve the browser tools over MCP on stdin and stdout. The process runs its own browser sessions.
+Serve the browser tools over MCP on stdin and stdout. By default the process runs its own
+browser sessions; with `--service` it sends every tool call to the background service instead.
 See [mcp.md](mcp.md).
 
 ```text
 reya-browser mcp [--tools LIST] [--tool-prefix PREFIX] [--structured] [--max-tokens N]
                  [--headless | --headed] [--log-file FILE] [--verbose]
                  [--secrets-file FILE | --secrets-fd N]
+reya-browser mcp --service [--tools LIST] [--tool-prefix PREFIX] [--structured]
+                 [--log-file FILE] [--verbose]
 ```
 
 | Flag | What it does |
@@ -36,6 +39,13 @@ reya-browser mcp [--tools LIST] [--tool-prefix PREFIX] [--structured] [--max-tok
 | `--verbose` | log debug details |
 | `--secrets-file` | hand over secrets from this JSON file (needs `secrets.source` `host` or `vault+host`) |
 | `--secrets-fd` | hand over secrets read from this inherited file descriptor, then closed (default -1: none) |
+| `--service` | run every tool call on the background service instead of a browser of this process (sets `mcp.backend` to `service`) |
+
+With `--service` (or `mcp.backend = "service"`), `--headless`, `--headed`, `--max-tokens`,
+`--secrets-file` and `--secrets-fd` are usage errors (exit status 2): the service runs the
+browsers, and these are its settings. The command does not start the service: while it is not
+running, each tool call fails with `SERVICE_UNAVAILABLE` and the server keeps serving. See
+[Using the background service](mcp.md#using-the-background-service).
 
 ## setup
 
@@ -44,7 +54,7 @@ take it out again. See [getting-started.md](getting-started.md#the-easy-way-reya
 for the clients and the files it changes.
 
 ```text
-reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [-- MCP-FLAGS…]
+reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [--service] [-- MCP-FLAGS…]
 ```
 
 | Flag | What it does |
@@ -53,14 +63,16 @@ reya-browser setup [--yes] [--dry-run] [--list] [--remove] [--client LIST] [-- M
 | `--dry-run` | show what would change and change nothing |
 | `--list` | list every client: found or not, set up or not, and its file |
 | `--client LIST` | only these clients (comma-separated: `claude-code`, `claude-desktop`, `codex`, `gemini`, `cursor`, `vscode`, `vscode-profile`, `vscode-insiders-profile`, `windsurf`, `zed`, `kiro`), found or not; a missing file is created |
+| `--remove` | take the `reya-browser` entry out again |
+| `--service` | register `reya-browser mcp --service`, so the clients' tool calls run on the background service (the same as `-- --service`) |
 
 VS Code has two entries, each selectable on its own: `vscode` writes Copilot's
 `~/.copilot/mcp-config.json`, and `vscode-profile` (`vscode-insiders-profile` for VS Code
 Insiders) writes the profile `mcp.json` in the user folder, which VS Code's older editor-managed
 MCP handling reads. Both are set up when the user folder exists.
-| `--remove` | take the `reya-browser` entry out again |
 
 Arguments after `--` go after `mcp` in the entry, for example `reya-browser setup -- --headless`.
+With `--service`, setup also says that the background service has to run (`reya-browser start`).
 The entry runs the full path of the binary (a temporary build, such as one from `go run`, gets a
 warning). Only the `reya-browser` entry of each file changes; the file is copied to
 `FILE.bak-TIME` beside it first and replaced atomically, a symbolic link to it is followed, and a

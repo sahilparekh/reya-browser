@@ -272,8 +272,14 @@ func (s *Server) invoke(w http.ResponseWriter, r *http.Request, c *apiClient, to
 		limited, stop = context.WithTimeout(ctx, s.o.MaxCallDuration)
 		defer stop()
 	}
+	// A forwarding MCP server asked for the call's progress as it runs.
+	var progress func(progress, total float64, message string)
+	if wantsMCP(r) {
+		pw := &progressWriter{ResponseWriter: w, mask: s.o.Mask}
+		w, progress = pw, pw.report
+	}
 	// The MCP server's dispatcher, so a call runs exactly as it would there.
-	res := s.dispatcher(p).Dispatch(limited, c.callerFor(p), tool, args, nil)
+	res := s.dispatcher(p).Dispatch(limited, c.callerFor(p), tool, args, progress)
 	if errors.Is(limited.Err(), context.DeadlineExceeded) && ctx.Err() == nil && res.Error != nil &&
 		res.Error.Code != tools.CodeTimeout {
 		res.Error = action.New(tools.CodeTimeout, fmt.Sprintf("the call ran longer than the API's limit of %s", s.o.MaxCallDuration),

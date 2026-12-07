@@ -148,6 +148,7 @@ The tables are generated from the configuration code by `go run ./docs/gen` (key
 | `mcp.tool_prefix` | string | `""` | `REYA_BROWSER_MCP_TOOL_PREFIX` | Prepended to tool names for clients that don't namespace tools. |
 | `mcp.structured` | boolean | `false` | `REYA_BROWSER_MCP_STRUCTURED` | `structured` adds the JSON result envelope to each tool result as structuredContent. No tool declares an output schema. |
 | `mcp.max_tokens` | integer | `3000` | `REYA_BROWSER_MCP_MAX_TOKENS` | The default cap on returned observation text. |
+| `mcp.backend` | string | `"own"` | `REYA_BROWSER_MCP_BACKEND` | Where `reya-browser mcp` runs the tools: own (a browser engine in the MCP process, which ends with the client) or service (every call goes to the background service, so the dashboard, live view, takeover and the operator commands reach the agent's sessions). |
 
 ## update
 
