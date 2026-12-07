@@ -5,7 +5,7 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-07
 
 ### Added
 

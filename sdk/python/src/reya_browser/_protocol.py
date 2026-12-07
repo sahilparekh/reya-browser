@@ -17,7 +17,7 @@ from .errors import (
     error_class,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 USER_AGENT = f"reya-browser-python/{__version__}"
 
