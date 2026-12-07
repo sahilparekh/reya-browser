@@ -170,7 +170,8 @@ func TestSetupCommand(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Gemini CLI") || strings.Contains(out, "Codex") {
 		t.Fatalf("--client: exit %d\n%s", code, out)
 	}
-	if b, err := os.ReadFile(clientFile(env, "gemini")); err != nil || !strings.Contains(string(b), bin) {
+	// In the JSON file each backslash of a Windows path is written twice.
+	if b, err := os.ReadFile(clientFile(env, "gemini")); err != nil || !strings.Contains(string(b), strings.ReplaceAll(bin, `\\`, `\\\\`)) {
 		t.Errorf("gemini: %v %s", err, b)
 	}
 
