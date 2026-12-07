@@ -837,7 +837,19 @@ func TestChromeDownloadFromShortLivedTab(t *testing.T) {
 	if _, err := env.tr.WaitDownloads(env.ctx(20*time.Second), "", 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	env.waitFor("the agent back on t1", func() bool { return env.tr.ActiveTab() == t1 && len(env.tr.List().Tabs) == 1 })
+	// The browser's own first tab is sometimes listed beside the agent's; it is the user's and
+	// does not count. What must be gone is the tab the page opened.
+	env.waitFor("the agent back on t1", func() bool {
+		if env.tr.ActiveTab() != t1 {
+			return false
+		}
+		for _, tab := range env.tr.List().Tabs {
+			if tab.ID != t1 && fmt.Sprint(tab.Origin) != "user" {
+				return false
+			}
+		}
+		return true
+	})
 	env.waitNotice(tabs.EventTabClosed, func(n tabs.Notice) bool { return n.Tab != t1 })
 	ds := env.tr.Downloads()
 	if len(ds) != 1 || ds[0].Tab == "" || ds[0].Tab == t1 || ds[0].State != tabs.DownloadCompleted {
