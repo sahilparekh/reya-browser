@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reya-browser"
-version = "0.0.0"
+version = "0.1.0"
 description = "Python client for the Reya Browser agent API (sync and asyncio, standard library only)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -13,9 +13,7 @@ requires-python = ">=3.10"
 dependencies = []
 keywords = ["browser", "automation", "agents", "chrome", "mcp"]
 classifiers = [
-    # PyPI refuses any upload carrying this classifier: remove it deliberately to publish.
-    "Private :: Do Not Upload",
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",

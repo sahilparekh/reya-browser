@@ -3,21 +3,20 @@
 TypeScript client for the [Reya Browser](https://github.com/sahilparekh/reya-browser) agent API:
 ESM with type declarations, the global `fetch` of Node.js 18 or later, no runtime dependencies.
 
-> **Not on npm yet.** Nothing is published, and `package.json` says `"private": true`, which npm
-> refuses to publish, so it cannot be published by accident. Build it from this repository
-> (below).
-
 Every tool the service serves (`open`, `snapshot`, `click`, `fill`, `act`, `batch`, `wait`,
 `screenshot`, `read`, `eval`, `tabs`, `dialog`, `downloads`, `network`, `console`, `events`,
 `session`, `profile`, `secret`, `human`, `record`) is a method with typed parameters. The methods
 and result types are generated from the service's own tool catalog, so they match the service
 built from the same commit.
 
-## Install from source
+## Install
 
 ```bash
-cd sdk/typescript && npm ci && npm pack    # then: npm install /path/to/reya-browser-0.0.0.tgz
+npm install reya-browser
 ```
+
+Or from a checkout of this repository: `cd sdk/typescript && npm ci && npm pack`, then install the
+`.tgz` it writes.
 
 The service itself is the `reya-browser` binary; start it with `reya-browser start`.
 

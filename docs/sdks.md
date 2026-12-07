@@ -1,7 +1,7 @@
 # SDKs
 
 This page introduces the Python and TypeScript clients for the background service's agent API:
-what they cover, how to install them from this repository, and how they stay in step with the
+what they cover, how to install them, and how they stay in step with the
 service. Each SDK's own README is the full reference.
 
 | | Python | TypeScript |
@@ -11,24 +11,25 @@ service. Each SDK's own README is the full reference.
 | Style | `Client` (synchronous) and `AsyncClient` (asyncio) | `ReyaBrowser` (promises) |
 | Package name | `reya-browser` | `reya-browser` |
 
-## Not published yet
+## Install
 
-Neither SDK is on PyPI or npm. Both carry markers that stop an accidental upload (the Python
-package's `Private :: Do Not Upload` classifier, the TypeScript package's `"private": true`), and
-both are at version 0.0.0. Install them from a checkout of this repository.
+Both SDKs are published under the name `reya-browser`, at the same version as the service they
+were built from.
 
 Python:
 
 ```bash
-pip install ./sdk/python
+pip install reya-browser
 ```
 
 TypeScript:
 
 ```bash
-cd sdk/typescript && npm ci && npm pack
-npm install /path/to/reya-browser-0.0.0.tgz    # in your project
+npm install reya-browser
 ```
+
+Either can also be installed from a checkout of this repository (`pip install ./sdk/python`, or
+`npm ci && npm pack` in `sdk/typescript`).
 
 Both talk to the background service, so start it first:
 

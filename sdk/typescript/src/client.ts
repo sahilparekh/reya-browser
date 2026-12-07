@@ -24,7 +24,7 @@ import {
 } from "./generated.js";
 import { SSEParser, type StreamItem } from "./sse.js";
 
-export const VERSION = "0.0.0";
+export const VERSION = "0.1.0";
 const USER_AGENT = `reya-browser-typescript/${VERSION}`;
 
 /** The service sends a keep-alive comment every 20 s. */

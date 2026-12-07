@@ -4,21 +4,19 @@ Python client for the [Reya Browser](https://github.com/sahilparekh/reya-browser
 synchronous `Client` and an asyncio `AsyncClient`, standard library only, typed (`py.typed`),
 Python 3.10 or later.
 
-> **Not on PyPI yet.** Nothing is published, and the package carries the
-> `Private :: Do Not Upload` classifier, which PyPI refuses, so it cannot be uploaded by accident.
-> Install it from this repository (below).
-
 Every tool the service serves (`open`, `snapshot`, `click`, `fill`, `act`, `batch`, `wait`,
 `screenshot`, `read`, `eval`, `tabs`, `dialog`, `downloads`, `network`, `console`, `events`,
 `session`, `profile`, `secret`, `human`, `record`) is a method with typed keyword arguments. The
 methods and result types are generated from the service's own tool catalog, so they match the
 service built from the same commit.
 
-## Install from source
+## Install
 
 ```bash
-pip install ./sdk/python          # from a checkout of this repository
+pip install reya-browser
 ```
+
+Or from a checkout of this repository: `pip install ./sdk/python`.
 
 The service itself is the `reya-browser` binary; start it with `reya-browser start`.
 

@@ -6,8 +6,8 @@ project_name: reya-browser
 
 before:
   hooks:
+    # The test suite runs in CI on every push; a release is tagged only from a green commit.
     - go mod tidy
-    - go test ./...
 
 builds:
   - id: reya-browser

@@ -1,7 +1,6 @@
 {
   "name": "reya-browser",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "TypeScript client for the Reya Browser agent API (ESM, typed, no runtime dependencies)",
   "license": "Apache-2.0",
   "type": "module",
