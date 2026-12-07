@@ -3,6 +3,7 @@ package proc
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +180,7 @@ type target struct {
 }
 
 type killer struct {
+	ctx       context.Context // bounds every listing and the matching of what it found
 	sys       system
 	m         DirMatcher
 	exes      []string
@@ -208,7 +210,7 @@ func killByUserDataDir(ctx context.Context, sys system, dir string, opts KillOpt
 	termGrace := cmp.Or(opts.TermGrace, DefaultTermGrace)
 	killGrace := cmp.Or(opts.KillGrace, DefaultKillGrace)
 
-	k := &killer{sys: sys, m: NewDirMatcher(dir), exes: opts.Exes, current: map[int]*target{}, protected: map[int]bool{
+	k := &killer{ctx: ctx, sys: sys, m: NewDirMatcher(dir), exes: opts.Exes, current: map[int]*target{}, protected: map[int]bool{
 		0: true, 1: true, os.Getpid(): true, os.Getppid(): true,
 	}}
 	for _, p := range opts.Exclude {
@@ -216,6 +218,9 @@ func killByUserDataDir(ctx context.Context, sys system, dir string, opts KillOpt
 	}
 
 	if _, err := k.discover(); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return rep, err
+		}
 		return rep, action.Wrap(err, CodeListFailed, "could not list processes: "+err.Error(), "")
 	}
 	err := k.run(ctx, termGrace, killGrace)
@@ -316,13 +321,18 @@ func (k *killer) wait(ctx context.Context, grace time.Duration, sig syscall.Sign
 // still the same instance. A pid we tracked earlier is never adopted again just because it is
 // the same number: if it now belongs to another program, it stays out.
 func (k *killer) discover() (int, error) {
-	procs, err := k.sys.list()
+	procs, err := k.list()
 	if err != nil {
 		return 0, err
 	}
 	trusted := map[int]bool{}
 	var roots []int
 	for _, p := range procs {
+		// Matching can touch the file system (resolving another process's directory spelling):
+		// a sweep whose time is up stops here rather than after the whole table.
+		if err := k.ctx.Err(); err != nil {
+			return 0, err
+		}
 		if p.Zombie || !k.m.Match(p) || (len(k.exes) > 0 && !exeMatches(p, k.exes)) {
 			continue
 		}
@@ -354,6 +364,30 @@ func (k *killer) discover() (int, error) {
 		trusted[d.PID] = true
 	}
 	return k.refresh(), nil
+}
+
+// list lists the processes, but returns when ctx ends even if the listing has not: the system
+// can be slow to answer for some process (on Windows, one being torn down on a loaded machine),
+// and a sweep must not outlive the time it was given. A listing left behind finishes on its own.
+func (k *killer) list() ([]Process, error) {
+	if err := k.ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		procs []Process
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		ps, err := k.sys.list()
+		ch <- result{ps, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.procs, r.err
+	case <-k.ctx.Done():
+		return nil, k.ctx.Err()
+	}
 }
 
 // track records p as a target. The caller has established that p belongs to the profile.

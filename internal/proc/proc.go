@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/sahilparekh/reya-browser/internal/winpath"
@@ -147,6 +148,43 @@ func Descendants(procs []Process, roots ...int) []Process {
 type DirMatcher struct {
 	forms []string // accepted directory spellings, without trailing slash
 	real  string   // symlink-resolved directory, "" if it could not be resolved
+	// resolved keeps, for this matcher's life, what other processes' directory spellings resolve
+	// to. Resolving walks the file system one component at a time (on Windows it also looks up
+	// each component's long name), and a sweep matches every browser process on the machine many
+	// times a second: each spelling is resolved once. Nil (a zero DirMatcher) resolves each time.
+	resolved *resolveCache
+}
+
+// resolveCache maps a path to its symlink-resolved, cleaned form ("" when it could not be
+// resolved).
+type resolveCache struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+// resolve returns v resolved and cleaned, or "" when it cannot be resolved.
+func (m DirMatcher) resolve(v string) string {
+	if m.resolved != nil {
+		m.resolved.mu.Lock()
+		r, ok := m.resolved.m[v]
+		m.resolved.mu.Unlock()
+		if ok {
+			return r
+		}
+	}
+	r := ""
+	if real, err := filepath.EvalSymlinks(v); err == nil {
+		r = filepath.Clean(real)
+	}
+	if m.resolved != nil {
+		m.resolved.mu.Lock()
+		if len(m.resolved.m) >= 1024 {
+			clear(m.resolved.m)
+		}
+		m.resolved.m[v] = r
+		m.resolved.mu.Unlock()
+	}
+	return r
 }
 
 // NewDirMatcher returns a matcher for dir. It accepts the raw spelling, the cleaned path, and the
@@ -172,7 +210,7 @@ func NewDirMatcher(dir string) DirMatcher {
 	if resolved == "/" || (onWindows && trimSep(resolved) == filepath.VolumeName(resolved)) { // a root is never a profile; it must match nothing
 		resolved = ""
 	}
-	return DirMatcher{forms: forms, real: resolved}
+	return DirMatcher{forms: forms, real: resolved, resolved: &resolveCache{m: map[string]string{}}}
 }
 
 // switchPrefixes are the spellings Chrome accepts for the switch (Windows adds "/").
@@ -197,7 +235,7 @@ func (m DirMatcher) MatchArg(arg string) bool {
 		// v comes from another process's command line: on Windows a UNC or device path is never
 		// resolved (that would connect to the host or device it names), and so never matches.
 		if m.real != "" && filepath.IsAbs(v) && winpath.Guard(v) == nil {
-			if r, err := filepath.EvalSymlinks(v); err == nil && sameSpelling(filepath.Clean(r), m.real) {
+			if r := m.resolve(v); r != "" && sameSpelling(r, m.real) {
 				return true
 			}
 		}

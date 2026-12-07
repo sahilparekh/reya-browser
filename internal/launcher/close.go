@@ -171,29 +171,36 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 		// The main process has terminated: let its reap land.
 		b.p.waitDone(2 * time.Second)
 	}
-	exit, reaped := b.p.exitInfo()
-	if reaped {
-		rep.Exit = exit
-		rep.EndedBy = b.endedBy
-		if rep.EndedBy == "" {
-			// stop gave up waiting after ending the group, and the main process was reaped
-			// later (on Windows, it was still finishing its termination): it was ended by the
-			// first step that ended the group.
-			rep.EndedBy = b.trace.endedAs
-		}
-		b.p.stopStderr()
-	} else {
-		rep.EndedBy = ""
-	}
-	if reaped && left == 0 && groupErr == nil {
-		b.p.releaseGroup()
-	}
+	reaped := b.settle(&rep, left == 0 && groupErr == nil, false)
 
 	// The sweep and the removal always run to the end, even when ctx has
 	// ended: leaving them half done is worse than a late return.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	sweepOK := b.sweep(sctx, &rep)
+	if groupErr == nil && (!reaped || left > 0) {
+		// The group was last looked at before the sweep, which can take seconds on a loaded
+		// machine: processes that were finishing their termination then (the main process among
+		// them) may have finished since. One more look, so a browser whose every process has
+		// exited is reported gone rather than left to a later close.
+		wasReaped := reaped
+		running, finishing, groupErr = b.p.drain(0)
+		left = len(running) + len(finishing)
+		if left == 0 && groupErr == nil && !wasReaped {
+			b.p.waitDone(2 * time.Second)
+		}
+		reaped = b.settle(&rep, left == 0 && groupErr == nil, wasReaped)
+	}
+	if !sweepOK && reaped && left == 0 && groupErr == nil && rep.Sweep != nil && rep.Sweep.OnlyExiting() {
+		// The sweep found only processes finishing their termination, and the group is gone
+		// now: sweep once more, within the sweep's own time, to see whether they have finished
+		// too. Its answer is kept only when it confirms them gone.
+		next := rep
+		next.Sweep, next.SweepSkipped = nil, ""
+		if b.sweep(sctx, &next) {
+			rep.Sweep, rep.SweepSkipped, sweepOK = next.Sweep, next.SweepSkipped, true
+		}
+	}
 	rep.ConfirmedGone = reaped && sweepOK && left == 0 && groupErr == nil
 	if !rep.ConfirmedGone {
 		rep.Finishing = deferredCleanup(b.p.pid, reaped, running, finishing, groupErr, sweepOK, rep.Sweep)
@@ -238,6 +245,32 @@ func (b *Browser) confirm(ctx context.Context, o CloseOptions, rep CloseReport, 
 		"removed_profile", rep.RemovedUserDataDir, "looked_again", again)
 	b.closeReport, b.closeErr = &rep, err
 	return rep, err
+}
+
+// settle reads whether the main process has been reaped and records its exit in rep. Once it
+// is reaped and groupGone (every process of its group confirmed gone), the group is released.
+// settled says an earlier call already found it reaped.
+func (b *Browser) settle(rep *CloseReport, groupGone, settled bool) bool {
+	exit, reaped := b.p.exitInfo()
+	if !reaped {
+		rep.EndedBy = ""
+		return false
+	}
+	if !settled {
+		rep.Exit = exit
+		rep.EndedBy = b.endedBy
+		if rep.EndedBy == "" {
+			// stop gave up waiting after ending the group, and the main process was reaped
+			// later (on Windows, it was still finishing its termination): it was ended by the
+			// first step that ended the group.
+			rep.EndedBy = b.trace.endedAs
+		}
+		b.p.stopStderr()
+	}
+	if groupGone {
+		b.p.releaseGroup()
+	}
+	return true
 }
 
 // closeDetail says why a close was not confirmed: whether the main process was reaped (and, if

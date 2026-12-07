@@ -297,3 +297,60 @@ func dirExists(dir string) bool {
 	_, err := os.Lstat(dir)
 	return err == nil
 }
+
+// A browser that ignores Browser.close until its close's time is up is ended at the very end of
+// that time, and the close still confirms it gone: what comes after the kill (the wait for its
+// group, the sweep, the removal of its profile) has time of its own, not what is left of the
+// close's.
+func TestCloseForcedAtTheEndOfItsTimeConfirmsGone(t *testing.T) {
+	t.Parallel()
+	b := launchFake(t, fakeOptions(t, fakebrowser.Config{IgnoreClose: true}))
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	rep, err := b.Close(ctx, CloseOptions{})
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if rep.EndedBy != proc.EndedBySIGKILL || !rep.ConfirmedGone || rep.CleanupDeferred || !rep.RemovedUserDataDir {
+		t.Errorf("report = %+v, want ended by SIGKILL, confirmed gone, profile removed", rep)
+	}
+	if b.trace.ended < 400*time.Millisecond {
+		t.Errorf("trace = %s, want the processes ended once the close's time was up", b.trace)
+	}
+	if took > 15*time.Second {
+		t.Errorf("Close took %s", took)
+	}
+}
+
+// Processes of the browser that are still finishing their termination when the wait for its
+// group ends, but have finished by the time the sweep is done, are gone: the close looks at the
+// group once more and confirms the browser gone, rather than deferring the cleanup to a later
+// close.
+func TestCloseConfirmsGoneWhatFinishedDuringTheSweep(t *testing.T) {
+	t.Parallel()
+	b := launchFake(t, fakeOptions(t, fakebrowser.Config{}))
+	b.p.testGroup = func() ([]groupProcess, error) {
+		if b.p.testDrains.Load() > 1 {
+			return nil, nil // the look after the sweep: every process has finished
+		}
+		return []groupProcess{
+			{PID: b.p.pid, Opened: true, InJob: true, Exited: true},
+			{PID: finishingPID, Opened: true, InJob: true, Exited: true},
+		}, nil
+	}
+	rep, err := b.Close(context.Background(), CloseOptions{})
+	if err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !rep.ConfirmedGone || rep.CleanupDeferred || len(rep.Finishing) != 0 || !rep.RemovedUserDataDir {
+		t.Fatalf("report = %+v, want confirmed gone and the profile removed", rep)
+	}
+	if rep.EndedBy != proc.EndedByBrowser || b.p.testDrains.Load() != 2 {
+		t.Errorf("report = %+v after %d looks at the group, want ended by the browser after two", rep, b.p.testDrains.Load())
+	}
+	if dirExists(b.UserDataDir()) {
+		t.Error("the profile is still there")
+	}
+}

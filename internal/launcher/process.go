@@ -36,6 +36,9 @@ type process struct {
 	// testGroup, when set (tests), replaces the per-OS look at the browser's process group in
 	// drain: it says what each process of the group is doing, as the Windows job's would.
 	testGroup func() ([]groupProcess, error)
+	// testDrains counts the calls of drain that used testGroup, so a test can tell the looks of
+	// one drain from those of the next.
+	testDrains atomic.Int32
 
 	startTook time.Duration // how long starting the process took
 	setupTook time.Duration // how long afterStart took
@@ -229,6 +232,7 @@ func (p *process) waitDone(d time.Duration) bool {
 // still run; finishing those that have stopped and are only finishing their termination.
 func (p *process) drain(budget time.Duration) (running, finishing []int, err error) {
 	if p.testGroup != nil {
+		p.testDrains.Add(1)
 		return waitGroup(p.testGroup, time.Now().Add(budget))
 	}
 	return p.drainGroup(budget)
