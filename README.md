@@ -71,7 +71,9 @@ claude mcp add reya-browser -- reya-browser mcp
 ```
 
 Then ask the agent to open a page: it gets tools such as `open`, `snapshot`, `click`, `fill` and `batch`, and reads
-pages as compact accessibility snapshots with `@eN` refs. Claude Desktop, Cursor, Codex and VS Code are set up the
+pages as compact accessibility snapshots with `@eN` refs. There is no URL or port to enter: the client starts
+`reya-browser mcp` itself. Codex (`codex mcp add reya-browser -- reya-browser mcp`), Gemini CLI
+(`gemini mcp add reya-browser reya-browser mcp`), Claude Desktop, Cursor, VS Code and other clients are set up the
 same way: see [docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client).
 
 From the command line, each tool is a command:

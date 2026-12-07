@@ -10,6 +10,10 @@ The client starts `reya-browser mcp` as a child process and talks to it over std
 (newline-delimited JSON-RPC, the protocol's stdio transport). Standard output carries only
 protocol messages; diagnostics go to standard error or to `--log-file`.
 
+There is no URL and no port: the server does not listen on the network, and a client that only
+takes a URL cannot use it. Started by hand in a terminal, the command prints a note saying so
+and how to add it to a client, then waits for a client on standard input.
+
 The process runs its own browser engine, with the configuration, vault and profiles of the data
 directory. It does not use the background service, even when one runs: sessions it starts belong
 to this client alone and are closed when the client disconnects (sessions released with

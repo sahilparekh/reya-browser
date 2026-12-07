@@ -5,6 +5,13 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [Unreleased]
+
+### Added
+
+- `reya-browser mcp` started by hand in a terminal now says that it has no URL or port and how to add it to a client.
+- Set-up steps for Codex, Gemini CLI and other MCP clients, and for Windows paths, in [docs/getting-started.md](docs/getting-started.md#connect-an-mcp-client).
+
 ## [0.1.0] - 2026-12-07
 
 The first release. Everything below is new.

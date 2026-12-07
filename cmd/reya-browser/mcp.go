@@ -128,6 +128,9 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		setup.HostSecrets = data
 	}
 
+	if typedAt(stdin) {
+		fmt.Fprint(stderr, mcpTerminalNote)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	code := serveMCP(ctx, setup, stdin, stdout)
@@ -135,6 +138,34 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "reya-browser mcp: stopped with an error; see the log")
 	}
 	return code
+}
+
+// mcpTerminalNote is shown when the command is started by hand in a terminal: the server is
+// waiting for a client on its standard input, which looks like a hang to a person.
+const mcpTerminalNote = `reya-browser mcp: waiting for an MCP client on standard input.
+
+This server has no URL and no port: an MCP client starts this command itself and talks to it
+over stdin and stdout. Do not keep it running here; add it to your client instead, for example:
+
+  Claude Code   claude mcp add reya-browser -- reya-browser mcp
+  Codex         codex mcp add reya-browser -- reya-browser mcp
+  Gemini CLI    gemini mcp add reya-browser reya-browser mcp
+  Others        command "reya-browser", arguments ["mcp"] in the client's MCP settings
+
+If the client cannot find the command, give it the full path of this program.
+More: https://github.com/sahilparekh/reya-browser/blob/main/docs/getting-started.md#connect-an-mcp-client
+
+Press Ctrl+C to stop.
+`
+
+// typedAt reports whether r is a terminal a person types at, as opposed to a pipe from a client.
+func typedAt(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // mcpSetup is what serveMCP needs; tests fill it with a test browser and directories.

@@ -64,12 +64,41 @@ Every check should say `OK` or `SKIP`. See [troubleshooting.md](troubleshooting.
 
 ## Connect an MCP client
 
-`reya-browser mcp` serves the browser tools over MCP on stdin and stdout. The client starts it as
-a child process; each such process runs its own browser sessions and ends them when the client
-disconnects (see [mcp.md](mcp.md)).
+`reya-browser mcp` serves the browser tools over MCP on stdin and stdout. **There is no URL and
+no port to enter anywhere.** You do not start the server yourself: you tell the client the
+command, and the client starts it as a child process whenever it needs it. Each such process runs
+its own browser sessions and ends them when the client disconnects (see [mcp.md](mcp.md)).
 
-GUI applications often do not see your shell's PATH. If a client says it cannot find
-`reya-browser`, give the absolute path that `command -v reya-browser` prints.
+Every client needs the same two things, whatever its settings look like:
+
+| | |
+|---|---|
+| Command | `reya-browser` |
+| Arguments | `mcp` |
+
+If you run `reya-browser mcp` by hand in a terminal, it prints a short note saying this and then
+waits for a client; press Ctrl+C to leave.
+
+Clients that only take a URL (remote MCP servers) cannot use it: the server speaks the stdio
+transport only. Programs that want an address to call use the background service's HTTP API
+instead, which is not MCP (see [http-api.md](http-api.md)).
+
+### If the client cannot find the command
+
+Desktop applications often do not see your shell's `PATH`. Give the full path of the program in
+place of `reya-browser`:
+
+- macOS and Linux: the path that `command -v reya-browser` prints.
+- Windows: the path that `where.exe reya-browser` prints. The installer puts it at
+  `%LOCALAPPDATA%\Programs\reya-browser\reya-browser.exe`, which is
+  `C:\Users\YOU\AppData\Local\Programs\reya-browser\reya-browser.exe`.
+
+In a JSON file each backslash of a Windows path is written twice
+(`"C:\\Users\\YOU\\AppData\\Local\\Programs\\reya-browser\\reya-browser.exe"`). In a TOML file put the path in
+single quotes and write it as it is.
+
+After changing a client's settings, restart the client (or reload its MCP servers), then check
+its list of MCP servers or tools for `reya-browser`.
 
 ### Claude Code
 
@@ -77,10 +106,67 @@ GUI applications often do not see your shell's PATH. If a client says it cannot 
 claude mcp add reya-browser -- reya-browser mcp
 ```
 
+That adds it to the current project. Add `--scope user` to have it in every project:
+
+```bash
+claude mcp add --scope user reya-browser -- reya-browser mcp
+```
+
+The Claude Code desktop app and editor extensions use the servers added this way. `claude mcp list`
+shows whether the server connects.
+
 ### Claude Desktop
 
-Add the server to Claude Desktop's `claude_desktop_config.json` (see Claude Desktop's
-documentation for where the file is on your system), then restart the app:
+Add the server to `claude_desktop_config.json` (Settings, Developer, Edit Config opens it), then
+quit and start the app again. The file is at
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows and
+`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS.
+
+```json
+{
+  "mcpServers": {
+    "reya-browser": {
+      "command": "reya-browser",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Codex
+
+```bash
+codex mcp add reya-browser -- reya-browser mcp
+```
+
+The command writes this entry to `~/.codex/config.toml` (on Windows
+`C:\Users\YOU\.codex\config.toml`), which you can also edit by hand. The Codex command line, its
+editor extension and its desktop app read the same file, so the server set up once is there in
+all of them after a restart:
+
+```toml
+[mcp_servers.reya-browser]
+command = "reya-browser"
+args = ["mcp"]
+```
+
+With a full Windows path:
+
+```toml
+[mcp_servers.reya-browser]
+command = 'C:\Users\YOU\AppData\Local\Programs\reya-browser\reya-browser.exe'
+args = ["mcp"]
+```
+
+### Gemini CLI
+
+```bash
+gemini mcp add reya-browser reya-browser mcp
+```
+
+The first `reya-browser` is the name of the server, the second is the command. Add `--scope user`
+to have it in every project. The command writes this to `settings.json` (`~/.gemini/settings.json`
+for your user, `.gemini/settings.json` for a project):
 
 ```json
 {
@@ -109,16 +195,6 @@ project or global; see Cursor's documentation):
 }
 ```
 
-### Codex
-
-Codex reads MCP servers from its TOML configuration (see the Codex documentation for the file):
-
-```toml
-[mcp_servers.reya-browser]
-command = "reya-browser"
-args = ["mcp"]
-```
-
 ### VS Code
 
 VS Code reads MCP servers from an mcp.json file (per workspace in `.vscode/mcp.json`, or in your
@@ -135,6 +211,15 @@ user settings; see the VS Code documentation):
   }
 }
 ```
+
+### Other clients
+
+Any client that can start a local (stdio) MCP server works. Look for "MCP servers" in its
+settings and add a server with the command `reya-browser` and the single argument `mcp`. Most
+clients that use a JSON file take the `mcpServers` block shown for Claude Desktop above.
+
+Flags go after `mcp` as further arguments, for example `"args": ["mcp", "--headless"]`; see
+[mcp.md](mcp.md#flags).
 
 ### First session
 
