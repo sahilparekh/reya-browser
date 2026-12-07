@@ -132,3 +132,53 @@ func TestStampCarriedByACall(t *testing.T) {
 		t.Fatalf("notes: %q, %q", one, many)
 	}
 }
+
+// A value carries the count from which it is known; a thing stamped earlier is from before
+// that value, and stays so however many values are learned later.
+func TestBeforeAValue(t *testing.T) {
+	c := New()
+	old := c.Now() // a document made before any change
+	since1, end1 := c.Learn()
+	during := c.Now()
+	if !Before(old, since1) || !Before(during, since1) {
+		t.Fatal("a thing made before or while a value was learned is not from before it")
+	}
+	end1()
+	mid := c.Now()
+	if mid != since1 {
+		t.Fatalf("the count after the change is %d, the value is known since %d", mid, since1)
+	}
+	if Before(mid, since1) {
+		t.Fatal("a thing made after a value was learned is from before it")
+	}
+	since2, end2 := c.Learn()
+	end2()
+	if !Before(mid, since2) || Before(mid, since1) || !Before(old, since2) {
+		t.Fatal("a thing made between two values is from before the second and not the first")
+	}
+	if Before(c.Now(), since2) || Before(0, 0) || Before(c.Now(), 0) {
+		t.Fatal("nothing is from before a value known from the start, nor a new thing from before the last value")
+	}
+
+	// Changes that overlap end together: both values are known from the same count.
+	a, endA := c.Learn()
+	b, endB := c.Learn()
+	if a != b {
+		t.Fatalf("two changes under way together are known since %d and %d", a, b)
+	}
+	endA()
+	if !Before(c.Now(), a) {
+		t.Fatal("a thing made while one of two changes is still under way is not from before its value")
+	}
+	endB()
+	if Before(c.Now(), a) || c.Now() != a {
+		t.Fatal("a thing made after both changes is from before their values")
+	}
+
+	var none *Clock
+	if s, end := none.Learn(); s != 0 || end == nil {
+		t.Fatal("a nil clock learns since a count other than zero")
+	} else {
+		end()
+	}
+}

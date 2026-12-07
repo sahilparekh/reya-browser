@@ -94,6 +94,8 @@ func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Han
 		return a.fail(ctx, c, refusedInput())
 	})
 	return func(ctx context.Context, c *tools.Call) (*tools.Result, error) {
+		// The name a client gave itself is repeated in lists of sessions (who holds a lease).
+		a.svc.Wrote(CallerOf(ctx, c).Owner)
 		ctx = context.WithValue(ctx, genKey{}, a.svc.StrikeGen())
 		// The clock of known values is read before the arguments are judged: what the call
 		// stores of them is stamped with this count, and its result is held to it (finish).
@@ -139,9 +141,14 @@ func (a *Agent) gate(b *runtime.Browser, res *tools.Result, gen uint64) *tools.R
 		if tab == "" {
 			tab = b.Tabs.ActiveTab()
 		}
-		// What the result lists of the session's other tabs was judged with them, just now.
-		if names := a.resultNames(res, b.HeldTabTexts(tab)); len(names) > 0 {
-			if !b.Judge(tab, names) || b.StruckOpen() {
+		// What the result lists of the session's other tabs was judged with them, just now:
+		// each by its own address and title. What may be shown there is labelled. What struck
+		// its own tab is not held against the tab the call was for as well (one text, one
+		// strike), and the result is withheld while that tab is open.
+		shown, struck := b.HeldTabTexts(tab)
+		if len(a.svc.RawNames(a.resultRaw(res, shown))) > 0 {
+			rest := a.resultRaw(res, append(shown, struck...))
+			if (len(a.svc.RawNames(rest)) > 0 && !b.Judge(tab, rest)) || b.StruckOpen() {
 				return withheldResult(res)
 			}
 		}
@@ -156,6 +163,12 @@ func (a *Agent) gate(b *runtime.Browser, res *tools.Result, gen uint64) *tools.R
 // strings (its image apart). The texts in apart are left out wherever the result repeats them:
 // they are accounted for by where they came from.
 func (a *Agent) resultNames(res *tools.Result, apart []string) []string {
+	return a.svc.RawNames(a.resultRaw(res, apart))
+}
+
+// resultRaw is a result as the gate looks through it: encoded, its image apart, with the
+// texts in apart left out wherever it repeats them.
+func (a *Agent) resultRaw(res *tools.Result, apart []string) []byte {
 	c := *res
 	c.Image = nil
 	raw, err := json.Marshal(&c)
@@ -167,7 +180,9 @@ func (a *Agent) resultNames(res *tools.Result, apart []string) []string {
 			raw = bytes.ReplaceAll(raw, enc[1:len(enc)-1], []byte(" "))
 		}
 	}
-	return a.svc.RawNames(raw)
+	// A name or a setting an agent gave that holds a value is no text of a page: it is
+	// counted against the secret by itself and shown as withheld (runtime/written.go).
+	return a.svc.DropWritten(raw)
 }
 
 // withheldResult is the result a withheld one is replaced by: the error, and the tab the call

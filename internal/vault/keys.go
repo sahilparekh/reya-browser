@@ -338,7 +338,7 @@ func (v *Vault) resealLocked(keys2 *keySet) (*vaultFile, map[string]*record, []*
 		if err != nil {
 			return nil, nil, nil, newErr(CodeCorrupt, "secret "+name+" cannot be decrypted")
 		}
-		nr := &record{meta: r.meta, readable: true, stale: r.stale}
+		nr := &record{meta: r.meta, readable: true, stale: r.stale, since: r.since}
 		nr.nonce, nr.ct = keys2.seal(pt, aad)
 		wipe(pt)
 		out[name] = nr
@@ -355,7 +355,7 @@ func (v *Vault) resealLocked(keys2 *keySet) (*vaultFile, map[string]*record, []*
 		if err != nil {
 			continue
 		}
-		nr := &retiredRec{name: rr.name, kind: rr.kind, version: rr.version, retiredAt: rr.retiredAt}
+		nr := &retiredRec{name: rr.name, kind: rr.kind, version: rr.version, retiredAt: rr.retiredAt, since: rr.since}
 		nr.nonce, nr.ct = keys2.seal(pt, aad)
 		wipe(pt)
 		retired = append(retired, nr)

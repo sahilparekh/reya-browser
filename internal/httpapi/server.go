@@ -112,6 +112,9 @@ type Options struct {
 	// Mask hides secret values in text the API writes outside results (event streams, logs).
 	// Nil leaves text as it is.
 	Mask func(string) string
+	// Wrote, if set, is told the name a client gives itself and the owner id made of it:
+	// lists of sessions repeat them, and a value is never labelled inside one.
+	Wrote func(texts ...string)
 	// Known, if set, counts the changes to the set of values the service hides: an event
 	// stream sends an agent only the events captured since the last change (the operator gets
 	// them all). Nil sends every event.
@@ -326,6 +329,7 @@ func ForAgent(ag *agent.Agent, o Options) (*Server, error) {
 	o.Registry = reg
 	o.Render = ag.Render
 	o.Mask = svc.Mask
+	o.Wrote = svc.Wrote
 	o.Known = svc.Known()
 	o.WithCaller = agent.WithCaller
 	o.OnDisconnect = ag.Disconnect

@@ -242,3 +242,49 @@ func FuzzRedactMalformedJSON(f *testing.F) {
 		}
 	})
 }
+
+// A request's cookies are masked as the log shows them: the values are taken out first, so a
+// label can stand only in a cookie's name, which is the text the recorder has judged
+// (shownCookie). A value that begins in a name and runs on into the cookie's value is not
+// labelled: what is shown of it is the name alone, as it is for any other cookie.
+func TestCookieHeaderIsMaskedAsItIsShown(t *testing.T) {
+	r := NewRedactor(RedactRules{}, stubMasker{secret: "n=v", name: "S"})
+	for _, c := range []struct{ in, want string }{
+		{"n=v=z; a=1", "n=" + Redacted + "; a=" + Redacted},
+		{"x=n=v", "x=" + Redacted},
+		{"a=1; lone", "a=" + Redacted + ";" + Redacted},
+	} {
+		if got, _ := r.Header("Cookie", c.in); got != c.want {
+			t.Errorf("Header(Cookie, %q) = %q, want %q", c.in, got, c.want)
+		}
+		if got, want := shownCookie(r, c.in), c.want; got != want {
+			t.Errorf("shownCookie(%q) = %q, want what is stored when nothing is masked: %q", c.in, got, want)
+		}
+	}
+	// A value in a name is labelled there, and is in the text the recorder has judged.
+	r = NewRedactor(RedactRules{}, stubMasker{secret: "hunter2", name: "APP_PW"})
+	got, n := r.Header("cookie", "g1+hunter2+g3=1; sid=hunter2")
+	if want := "g1+[secret:APP_PW]+g3=" + Redacted + "; sid=" + Redacted; got != want || n != 2 {
+		t.Errorf("Header = %q (%d hidden), want %q (2 hidden)", got, n, want)
+	}
+	if s := shownCookie(r, "g1+hunter2+g3=1; sid=hunter2"); !strings.Contains(s, "g1+hunter2+g3=") || strings.Contains(s, "sid=hunter2") {
+		t.Errorf("shownCookie = %q, want the names and no value", s)
+	}
+	// A redactor that does not hide cookies shows all of the header, and one that does not
+	// say what it shows is taken to show all of it.
+	open := NewRedactor(RedactRules{RemoveHeaders: []string{"cookie"}}, nil)
+	if s := shownCookie(open, "a=1; b=2"); s != "a=1; b=2" {
+		t.Errorf("shownCookie without the cookie rule = %q, want the whole header", s)
+	}
+	if s := shownCookie(plainRedactor{}, "a=1"); s != "a=1" {
+		t.Errorf("shownCookie of a redactor that does not say = %q, want the whole header", s)
+	}
+}
+
+// plainRedactor hides nothing and does not say what it shows of a Cookie header.
+type plainRedactor struct{}
+
+func (plainRedactor) URL(u string) (string, int)               { return u, 0 }
+func (plainRedactor) Header(_, v string) (string, int)         { return v, 0 }
+func (plainRedactor) Body(_, _ string, b []byte) ([]byte, int) { return b, 0 }
+func (plainRedactor) Text(s string) (string, int)              { return s, 0 }

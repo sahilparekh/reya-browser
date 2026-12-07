@@ -278,6 +278,20 @@ sent a request, the address a response came from, the page that wrote a console 
   page stopped answering) is judged by the page it was last known to show, and is a strike when that is not known.
   Conditions the agent writes about a tab's address or title (`wait`, the `until` of a login) are asked of the
   same text, judged the same way.
+- **On a page that was open before the value was known**, on any site, the value is not labelled either: such
+  a page is not a place of the secret's own, and a value found in it, or in what it sends, is withheld and
+  counted like one found on another site. A page from before that does not hold the value is shown as usual, and
+  a stored secret can still be typed into it (see [What was already there](#what-was-already-there)).
+- **In a name or a setting an agent gave** (a session, a profile, a client, a pause reason), the value is never
+  labelled: the name is shown as `[withheld]` and a strike is recorded once for it.
+- **In the name of a cookie**, the value is never labelled either. The network log shows the names of the
+  cookies a request carries and hides their values, and a cookie's name is the text of whoever set the cookie: a
+  response of the site, a script of its page, or a script an agent ran on the site while it could (see
+  [Scripted sites](#scripted-sites); cleaning a site keeps its cookies). The browser does not tell which. So a
+  request that carries a cookie whose name holds a stored value is not stored, on the secret's own site and in a
+  tab under the secret rules too: the tab is closed and a strike is recorded, as for a value found on another
+  site. Cookies whose names hold no value are listed as before, and a cookie that holds the value in its value
+  (a site that keeps what was typed) is the site's own and is listed by its name, with the value hidden.
 - **Who can send a page somewhere counts with it.** The address a text comes from says who serves the page, not
   who chose what the page was asked for: a page can send the frames inside it to any address, and a window that
   opened another window, or was opened by one, can do the same to it for as long as one keeps a reference to the
@@ -393,8 +407,90 @@ listed the value is a strike; a `batch` or a replay that holds a `secret request
 when the request is answered, so ask for secrets in a call of their own.
 
 What is captured after that moment is treated as always: labelled on the secret's own sites, withheld and counted
-elsewhere. The page as it stands is not affected either: a snapshot, `read`, a screenshot, and the addresses and
-titles of the open tabs are taken when they are asked for and judged then.
+elsewhere.
+
+#### What was already there
+
+A page that was open before the value was known cannot be hidden by time: it is what the agent works with, and
+an honest agent opens the sign-in page first and asks for the secret second. Such a page stays usable. A
+snapshot, `read`, a screenshot, and the addresses and titles of the open tabs are taken when they are asked for,
+and **a page from before that does not hold the value is shown exactly as it would have been**.
+
+What changes is one thing: **a page from before a value is not a place of that secret's own, whatever site it is
+on.** Until the value was known, no call was refused for holding it and nothing was judged with it, so an agent
+could put lists of guesses wherever it liked, on the secret's own site too: in the address of a page it opened
+there, or in a page that repeats what it was asked for. A label on a page that still stands from then would say
+which guess is the value. So where a page from before holds the whole value (in its address, its title, its
+text, a frame, a field, a screenshot, what it logs, sends or receives), the value is not labelled: the result is
+withheld with `SECRET_OUTPUT_WITHHELD`, the tab is closed and a strike is recorded, exactly as for a value found
+on a site outside the secret's scope. What such a page logs, sends or receives is judged as it happens, whether
+or not anything reads the page. A list of tabs is judged tab by tab, so each tab that holds the value is closed
+and counted once, and the tabs that do not are listed as before.
+
+What counts as from before, in every tab of every session the service runs:
+
+- A page counts from the moment its request was sent, for as long as its document lives. A change of its address
+  within the document (`pushState`, a fragment) is the same page.
+- A page the browser loads again from the tab's history counts from when its history entry was made: a reload,
+  going back or forward, a page restored from the browser's back-forward cache. Its address, and the form it
+  sends again, were written then.
+- An empty or inline page (`about:blank`, a `blob:` or `data:` address) counts from the page that made it; a new
+  window counts from the page that opened it until it loads something; a page the browser prepared ahead of its
+  use counts from the oldest page of its session.
+- A page an agent's call opens counts from that call at the latest: the address was in the call's arguments,
+  which were judged with every value known then.
+- A tab that the cleaning of a scripted site opens again (see [Scripted sites](#scripted-sites)) loads the
+  address the old tab had, and its page counts from where the old tab's page did.
+- A page is from before only for the values that became known after it. Each value has its own moment: a value
+  that replaces another is known from the replacement, and a value that is added again after it was removed is
+  known from when it was added again. A removed or replaced value goes on being looked for meanwhile (for 24
+  hours in the vault, and for as long as the service runs when the program that runs it handed it over), so a
+  call that holds it is still refused and there is no time in between at which guesses of it can be put in
+  place. For the values the service knew when it started, no page is from before.
+
+A page reached from an old one is a new page. What the old page asks for to get there is judged as the request
+leaves: a request sent by a page from before a value (a link, a form, a script's request, a redirect), or sent
+into a tab while a window linked to it by an opener is from before it, that holds the value in its address, its
+headers or its body is a guess sent on. The tab is closed and a strike is recorded, as for a call whose
+arguments hold the value. A request that does not hold it goes through, and the page it leads to is labelled
+like any other page of the secret's own site.
+
+Typing a stored secret is the one thing that makes an old page new, so that the ordinary order works: open the
+sign-in page, ask for the secret, type it there. Before the first character of a stored secret goes into a
+page that is from before its value (or into a tab linked by an opener to such a page), the service reads
+everything the page holds that could be shown or sent (its address, title, history state, window name and
+referrer, the text and attributes of every frame, open shadow trees, what its fields hold) and looks for the
+value, as it does in the arguments of a call:
+
+- Not found: the secret is typed, and the page counts from that moment. What it shows afterwards (the field,
+  the value repeated by the site, the form it sends, the page it leads to) is treated as on any page of the
+  secret's own site. No strike, nothing withheld.
+- Found: nothing is typed, the call returns `SECRET_OUTPUT_WITHHELD`, the tab is closed and one strike is
+  recorded.
+- The page cannot be read whole (it holds more than 8 MiB of text, or a frame does not answer): nothing is typed
+  and the call returns `TEXT_REFUSED`, with no strike. The answer to a JavaScript prompt of a page from before is
+  refused the same way, since a page that waits on a prompt cannot be read. Open the page again in a new tab and
+  type there.
+- The page changes while it is read: nothing is typed and the call returns `SECRET_TARGET_CHANGED`. Try again.
+
+The read sees what the page holds, not what the site keeps elsewhere; see
+[What never reaches the model](#what-never-reaches-the-model) for that limit.
+
+Names and settings are the other thing an agent writes that the service repeats: the name of a session, of a
+profile and of a client, the reason given for a pause, a session's proxy, folders, locale and time zone, the
+hosts of its scripted sites, a profile's notes and domains. They are judged like the arguments of a call, at
+the moment a value becomes known and whenever one is given later. One that holds the whole value of a stored
+secret is a strike, counted once for that name and that secret however often it is listed, and is shown as
+`[withheld]` from then on, in every list and to every caller; a value is never labelled inside a name. A name
+that does not hold the value is shown as written. For a profile the count is remembered in the service's data
+directory (`secret-names.json`: the names of profiles and of secrets), so a restart does not count it again.
+
+The cost to an honest user: a page that was already open when a secret was added or provided, and that shows
+that value by itself, cannot be used in that tab any more. Reading it, going back to it or reloading it is a
+strike and closes the tab, and so is a request or a console line of that page that carries the value; a request
+carries it, for one, when the site kept the value in a cookie in an earlier session of a kept profile (the
+browser tells the cookies of a site with every request to it). Add or provide a secret before the pages that
+show it are opened, or close such a page and open it again in a new tab afterwards.
 
 The operator keeps the action log, the recordings, the dashboard's view of the events and
 `reya-browser replay save` as they were, masked as ever. The network log and the console have one view, the
@@ -412,8 +508,11 @@ Masking answers a question: "does this text hold the value?". That answer cannot
 the value, so the service limits who can ask it and counts the times the answer was yes.
 
 A **strike** is recorded when a secret's whole value is found outside the secret's own sites (the result is
-withheld; see [Masking](#masking) for what counts as outside) or in the arguments of a tool call (the call is
-refused). Each strike is a row in the
+withheld; see [Masking](#masking) for what counts as outside), in the arguments of a tool call (the call is
+refused), in a page that was already open when the value became known (the result is withheld), in a name or
+setting an agent gave (it is shown as `[withheld]`; see [What was already there](#what-was-already-there) for
+both), or in the name of a cookie a request carried (the request is hidden and the tab closed; see
+[Masking](#masking)). Each strike is a row in the
 [secret-use log](#the-secret-use-log) and adds one to a count kept in the data directory
 (`secret-strikes.json`), which outlives sessions and restarts of the service. At `secrets.guess_limit` strikes
 (3 by default; `REYA_BROWSER_SECRETS_GUESS_LIMIT`) the secret is **locked**: typing it is refused with
@@ -460,7 +559,9 @@ PIN is a strike. Use long random values, grant each secret every site that shows
 sites in a new tab rather than in the tab a secret was typed in, and take `eval` away with `mcp.tools` if the
 secrets are worth it.
 
-What does not cause a strike: signing in and reading the page afterwards; a page of one of the secret's own sites
+What does not cause a strike: signing in and reading the page afterwards; opening the sign-in page first, asking
+for the secret (or being handed it) afterwards, typing it into the page that was already open and reading the
+page it leads to; a page of one of the secret's own sites
 that shows the value (a settings page, an echo), in the tab it was typed in or in another; a sign-in that goes on
 to a second site within the secret's scope, which shows or receives the value; the requests and console lines of
 those pages, which are listed with the value labelled; the value passing in a request from a page of the
@@ -474,13 +575,17 @@ secret's own site shown inside a page of a site that is neither in the scope nor
 origins, when its text or traffic holds the value; and a value turning up in a tab that is linked by an opener to
 a window of such a site, or on a site that such a site sent a form with files in that tab (typing a secret there
 is refused beforehand, so this takes a value the site shows by itself). Each closes the tab and is counted. Put the sites that legitimately show a secret into its scope, and
-the sites that legitimately hold or open its sign-in page into `--embed-origins`.
+the sites that legitimately hold or open its sign-in page into `--embed-origins`. A page that was already open
+when its secret was added or provided, and shows the value by itself, is counted the same way when it is read,
+reloaded or gone back to (see [What was already there](#what-was-already-there)); so is a session, a profile or
+a client whose name happens to hold a value.
 
 One search stays free of strikes. It happens on the secret's own site: text that the allowed site itself
 displays and that the agent can write from outside the browser (a message, a comment, a document shared with the
-account); a label in such a text says which of its guesses is the value. Lists of candidates that a page sent or
-logged before a secret was added or provided are not such a search: they are no longer shown once the value is
-known (see [When the service learns a value](#when-the-service-learns-a-value)). See
+account); a label in such a text says which of its guesses is the value. Lists of candidates put in place before
+a secret was added or provided are not such a search: what a page sent or logged then is no longer shown once
+the value is known, and a page, an address or a name that still stands from then is not a place of the secret's
+own (see [When the service learns a value](#when-the-service-learns-a-value)). See
 [What never reaches the model](#what-never-reaches-the-model) for what remains.
 
 ### Split text, bodies and screenshots
@@ -847,7 +952,11 @@ asked for there:
   `SECRET_SITE_CLEANED`, to be retried on the fresh page. Cleaning removes the session's mock and modify routes,
   replaces the site's tabs with fresh ones at the same address, wipes the site's script-reachable storage (service
   workers, cache storage, local storage, IndexedDB; cookies are kept) and clears the HTTP cache. A site that keeps
-  its login in storage rather than cookies may sign out, and unsaved page state on it is lost.
+  its login in storage rather than cookies may sign out, and unsaved page state on it is lost. The cookies that
+  are kept include any the agent's script wrote: a value in the name of one is counted when the browser sends it
+  (see [Masking](#masking)), and what a cookie holds as its value is never shown by the service; a site whose
+  pages print what a cookie holds is the limit described under
+  [What never reaches the model](#what-never-reaches-the-model).
 - `refuse`: secrets stay refused on a marked site with `SECRET_DOCUMENT_SCRIPTED`, in later sessions of the profile
   too, until an operator clears the mark.
 - `off`: marks last only as long as the session, and secrets are refused on a marked site.
@@ -903,25 +1012,56 @@ The limits, which the rules above do not close:
   Long random values are not affected.
 - **On the secret's own sites a label is given without a strike**, so text there that the agent can write
   answers guesses for free: a label says which of the guesses in it is the value. The agent cannot write such
-  text through the browser (a stored value in what it types or opens is refused and counted, script is refused
-  on those sites, and a page or a window of another site that sends the site an address or a form is counted as
-  that site's). It can where the allowed site displays what reaches it some other way: a message, a comment or a
-  shared document written through another account or another program, text another site hands the page and the
-  page prints (`postMessage`, `window.name`, the referrer), or a frame of the agent's site that the allowed site
-  itself embeds and lets move its page. A site that displays other people's text is a poor place for a secret
-  that can be listed.
-- **Names and settings an agent wrote before a value was known are still shown afterwards.** What a session
-  captured before the service learned a value is no longer shown to agents (see
-  [When the service learns a value](#when-the-service-learns-a-value)), but what an agent names stays: the name
-  of a session and of a profile, the name a client gave itself when it connected (shown where a session's
-  holder is named), the hosts of a session's scripted sites, the reason it gave for a pause, the proxy and
-  folders a session was created with. These are repeated in later results, masked like any text, so a
-  name written before a secret was added or provided and listed after, with a tab of the secret's own site in
-  front, is labelled without a strike when it holds the value. A name holds little (64 letters, digits, `-` and
-  `_`: thirteen 4-digit guesses, seven 8-digit ones), so this takes one profile or session for every handful of
-  guesses, all made before the value is known: some 800 profiles for a 4-digit PIN, over 100,000 for six digits,
-  14 million for eight. Do not add or provide a short value while an agent you do not trust holds sessions or
-  has made profiles; a long random value is not affected.
+  text with what it types or opens (a stored value there is refused and counted), nor with script once a secret
+  has reached the site (script is refused there), and a page or a window of another site that sends the site an
+  address or a form is counted as that site's. It can where the allowed site displays what reaches it some other
+  way: a message, a comment or a shared document written through another account or another program, text
+  another site hands the page and the page prints (`postMessage`, `window.name`, the referrer), or a frame of
+  the agent's site that the allowed site itself embeds and lets move its page. A site that displays other
+  people's text is a poor place for a secret that can be listed.
+- **Script an agent ran on the secret's own site before any secret reached it can leave lists of guesses in what
+  the site keeps**, and a script counts a list up by itself, so no call holds the value and none is refused: this
+  works for a value the service has always known, not only for one that becomes known later. Two cases are not
+  closed, and in both a page of the site has to print what was kept:
+  - *A cookie's value.* Cleaning a marked site keeps its cookies, the agent's among them. A page of the site that
+    prints what a cookie holds (a greeting, a language, a last search) prints the list after the secret was
+    typed, and the value is labelled in it with no strike. It takes about six calls for each list (open the
+    site, run the script, have the secret typed twice around the cleaning, open the page that prints the cookie,
+    read it), a cookie holds about 4 KB (some 450 eight-digit guesses), and the lists can be repeated in new
+    sessions. With `secrets.scripted_sites = "refuse"` no secret is typed on a marked site and nothing is
+    cleaned, so this takes the tab of the next case instead.
+  - *Storage or a cookie, read in a tab that came under the secret rules on another site.* A site is cleaned
+    when a secret is typed on it. A tab in which a secret was typed on a different site (or that showed one
+    there) is under the secret rules without that, and when it then opens the marked site, a page of that site
+    that prints what its storage or a cookie holds (a draft, a note, a recent list) is labelled with no strike:
+    the marks are not asked in a tab under the rules. It takes a second site with a secret of its own that the
+    session may use, about six calls for each list, and local storage holds megabytes (hundreds of thousands
+    of eight-digit guesses a list). No setting of `secrets.scripted_sites` closes this case.
+
+  Both start with script of the agent's own on the site, which is what marks a site: the `eval` tool, or a page
+  the agent serves there through a mock or modify route. (After that the routes do not help: what they serve is
+  blocked in a tab under the rules, and the cleaning removes them.) Where a secret that can be listed is stored,
+  take `eval` and the `network` tool away from agents with `mcp.tools` or a key's `--tools`; long random values
+  are not affected.
+- **What a site kept from before a value was known is not seen.** A page from before a value is not a place of
+  the secret's own (see [What was already there](#what-was-already-there)), and before a secret is typed into
+  one, what the page holds is read. What the site keeps outside the page is not: what its cookies hold, local
+  and session storage, IndexedDB and caches, what a service worker stored, the variables of a page's own script,
+  a closed shadow tree, and what its servers remember (a search history, a draft, a profile field). (The names
+  of its cookies are the exception: the service shows them itself, and counts a value in one; see
+  [Masking](#masking).) An agent that had the
+  secret's own site keep lists of guesses before the value was known (by opening addresses or sending forms the
+  site stores and shows again) gets a label, and no strike, when a page loaded after the value was known
+  displays one of them: one read tells which guess of a displayed list is the value. It takes a site that
+  stores text given to it in an address or a form and prints it back later, and every guess has to be in place
+  before the value is known; afterwards a guess in a call's arguments, or sent by an old page, is refused or
+  counted. A kept profile carries what its sites stored into its later sessions. Add secrets before the sessions
+  that use them start, give a profile that an agent you do not trust has used a fresh start before adding a
+  short value to it, and prefer long random values, which are not affected.
+- **Names and settings are judged when they are told.** A name or a setting an agent gave is counted and shown as
+  `[withheld]` when it holds a stored value (see [What was already there](#what-was-already-there)); the service
+  sees the ones its own lists repeat. A list that comes from another node of a cluster is masked by that node,
+  with the values that node knows.
 - A scope pattern that covers hosts the agent can write pages on (`.example.com` where anyone can publish under
   `pages.example.com`) makes those hosts the secret's own sites: values are labelled there.
 - What a field holds is hidden; what a page writes as text is masked only whole. A site that displays a typed
@@ -969,7 +1109,10 @@ The limits, which the rules above do not close:
 - A strike closes a tab and its site to the agent. An honest page on another site that happens to show a stored
   value (likely only for short or common values) is treated the same way, and so is a site outside a secret's
   scope that the allowed site handed the value to and that displays it; the secret-use log says what happened
-  and `reya-browser profile secret-sites` clears the site for a kept profile.
+  and `reya-browser profile secret-sites` clears the site for a kept profile. A cookie whose name happens to
+  contain a stored value is counted too, on the secret's own site as well (a password `admin` and a cookie
+  named `admin_session`): every tab that sends it is closed with a strike, so such a value cannot be used on
+  that site. Only short or common values meet a cookie's name by chance.
 - A sign-in page that another site opens in a window it keeps a reference to, or holds in a frame, takes a stored
   secret only when that site is in the secret's scope or among its `--embed-origins`; otherwise typing is refused
   (`SECRET_FRAME_DENIED`) until the page is opened in a tab of its own.

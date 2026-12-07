@@ -155,6 +155,16 @@ func mutate(v reflect.Value) bool {
 			}
 		}
 		return false
+	case reflect.Func:
+		// A hook (the connection's transport): any function is another launch than none.
+		typ := v.Type()
+		v.Set(reflect.MakeFunc(typ, func([]reflect.Value) []reflect.Value {
+			out := make([]reflect.Value, typ.NumOut())
+			for i := range out {
+				out[i] = reflect.Zero(typ.Out(i))
+			}
+			return out
+		}))
 	default:
 		return false
 	}

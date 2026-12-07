@@ -14,6 +14,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/epoch"
 	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/profile"
 	"github.com/sahilparekh/reya-browser/internal/session"
@@ -473,6 +474,14 @@ func (rt *Session) cleanSites(ctx context.Context, b *Browser, sites []string) (
 	type repl struct {
 		old tabs.TabInfo
 		new string
+		// from is the count the old tab's document counted from (stale.go). The fresh tab
+		// loads the address the old one had, which is as old as that document was: a page
+		// from before a value is not made new by being cleaned.
+		from uint64
+	}
+	// again is ctx for loading an old tab's address into its fresh tab.
+	again := func(ctx context.Context, r repl) context.Context {
+		return epoch.With(ctx, min(r.from, rt.svc.known.From(ctx)))
 	}
 	var reps []repl
 	oldClosed, unmarked := false, false
@@ -492,7 +501,7 @@ func (rt *Session) cleanSites(ctx context.Context, b *Browser, sites []string) (
 				continue
 			}
 			if p, _, perr := b.Page(r.new); perr == nil && reloadable(r.old.URL) {
-				_ = p.Navigate(rctx, page.NavigateOptions{URL: r.old.URL, Common: page.Common{Observe: "none", TimeoutMS: 5000}})
+				_ = p.Navigate(again(rctx, r), page.NavigateOptions{URL: r.old.URL, Common: page.Common{Observe: "none", TimeoutMS: 5000}})
 			}
 		}
 	}()
@@ -502,7 +511,7 @@ func (rt *Session) cleanSites(ctx context.Context, b *Browser, sites []string) (
 		if err != nil {
 			return res, fmt.Errorf("a fresh tab for %s could not be opened: %w", t.ID, err)
 		}
-		reps = append(reps, repl{old: t, new: info.ID})
+		reps = append(reps, repl{old: t, new: info.ID, from: rt.docFrom(t.ID)})
 	}
 	oldClosed = true
 	for _, id := range popups {
@@ -580,7 +589,7 @@ func (rt *Session) cleanSites(ctx context.Context, b *Browser, sites []string) (
 		if err != nil {
 			return res, fmt.Errorf("the fresh tab for %s is gone: %w", r.old.ID, err)
 		}
-		nr := p.Navigate(ctx, page.NavigateOptions{URL: r.old.URL, Common: page.Common{Observe: "none", TimeoutMS: 20000}})
+		nr := p.Navigate(again(ctx, r), page.NavigateOptions{URL: r.old.URL, Common: page.Common{Observe: "none", TimeoutMS: 20000}})
 		if nr != nil && nr.Error != nil {
 			return res, fmt.Errorf("the fresh tab for %s did not load its page (%s)", r.old.ID, nr.Error.Message)
 		}

@@ -112,6 +112,11 @@ type Options struct {
 	// whatever it holds: notices and downloads are left out, and a dialog is listed without
 	// what it showed, so the page can still be freed. Nil keeps nothing back.
 	Known *epoch.Clock
+	// Opening, if set, is called when a tab is about to be opened for a call (Open), with
+	// the call's context, and returns what to call once the tab is open and has loaded the
+	// address the call gave. It lets the caller count the tab's first document from when the
+	// call began.
+	Opening func(ctx context.Context) (opened func())
 	// Bus, if set, receives every event as it happens.
 	Bus events.Bus
 	// Worlds runs our page scripts in isolated worlds. Needed for uploads

@@ -289,6 +289,7 @@ func (t *Tracker) watchTarget(tg *targets.Target, isPage bool) []func() {
 				var dirs []string
 				update(func(r *tabRec) {
 					r.url = u
+					r.docs++
 					r.committed(u)
 					// The page that was given upload copies is gone.
 					dirs = t.dropSnapshotsLocked(r.id)
@@ -358,7 +359,7 @@ func (t *Tracker) titleSoon(id target.ID) {
 func (t *Tracker) onInfoChanged(info *target.Info) {
 	tg := lockedGet(t, func() *targets.Target {
 		if r := t.byTarget[info.TargetID]; r != nil {
-			r.title = info.Title
+			r.title, r.titleAt, r.titleDoc = info.Title, info.URL, r.docs
 			if r.url == "" || r.url == "about:blank" {
 				r.url = info.URL
 			}

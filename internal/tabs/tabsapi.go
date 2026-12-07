@@ -26,6 +26,10 @@ type TabInfo struct {
 	Dialog string `json:"dialog,omitempty"`
 	// TargetID is the browser's id for the tab (not shown to agents).
 	TargetID target.ID `json:"-"`
+	// TitleAt is the address the browser told Title with (not shown to agents): the title
+	// is judged by it. It is not always URL: the two are told by different parts of the
+	// browser, and for a moment after a page arrives one can be ahead of the other.
+	TitleAt string `json:"-"`
 }
 
 // TabsResult is the answer to a `tabs` call.
@@ -102,7 +106,8 @@ func (t *Tracker) List() TabsResult {
 }
 
 func (t *Tracker) infoLocked(r *tabRec) TabInfo {
-	i := TabInfo{ID: r.id, Kind: r.kind, URL: t.urlLocked(r), Title: t.titleLocked(r), Origin: r.origin, Active: r.id == t.active, TargetID: r.target}
+	i := TabInfo{ID: r.id, Kind: r.kind, URL: t.urlLocked(r), Origin: r.origin, Active: r.id == t.active, TargetID: r.target}
+	i.Title, i.TitleAt = t.titleAtLocked(r)
 	if r.opener != "" {
 		o := r.opener
 		i.Opener = &o
@@ -215,6 +220,20 @@ func (t *Tracker) Target(id string) (*targets.Target, error) {
 	return r.tg, nil
 }
 
+// TargetIfFree is Target for a caller the tracker itself may be calling with its lock held (a
+// masking hook, see Options.MaskAt): it never waits for the lock. free is false when the lock
+// was taken; the caller then goes by what it knows itself.
+func (t *Tracker) TargetIfFree(id string) (tg *targets.Target, free bool) {
+	if !t.mu.TryLock() {
+		return nil, false
+	}
+	defer t.mu.Unlock()
+	if r := t.liveLocked(id); r != nil {
+		return r.tg, true
+	}
+	return nil, true
+}
+
 // TabOf returns the tab id of a page target, or "".
 func (t *Tracker) TabOf(id target.ID) string {
 	t.mu.Lock()
@@ -262,6 +281,11 @@ func (t *Tracker) listHintLocked() string {
 // in a window of its own (see targets.OpenOptions.Focus); a background tab
 // opens behind the active tab of the session's window, as a person's does.
 func (t *Tracker) Open(ctx context.Context, url string, background bool) (TabInfo, error) {
+	if f := t.o.Opening; f != nil {
+		if opened := f(ctx); opened != nil {
+			defer opened()
+		}
+	}
 	oo := lockedGet(t, func() targets.OpenOptions {
 		t.agentOpening++
 		no := false

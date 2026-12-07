@@ -111,8 +111,9 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	if !decode(ev, &p) || p.RequestID == "" {
 		return
 	}
+	here := ts.here() // asked before the lock is taken
 	if f := r.cfg.OnRequest; f != nil {
-		defer f(RequestSeen{Tab: ts.tab, From: ts.here(), URL: p.URL}) // runs after the unlock below
+		defer f(RequestSeen{Tab: ts.tab, From: here, URL: p.URL}) // runs after the unlock below
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -130,7 +131,9 @@ func (r *Recorder) onWSCreated(ts *targetState, ev cdp.Event) {
 	e.Initiator = r.initiatorLocked(p.Initiator)
 	e.WS = &WSInfo{}
 	e.RespBody = &BodyRef{State: BodyEmpty}
-	fl := &flight{id: p.RequestID, hops: []*Entry{e}, targets: map[target.SessionID]bool{ts.t.ID(): true}, dest: destOf(p.URL)}
+	// A WebSocket ends with the document that opened it: all that is sent over it is that
+	// document's, whenever it is told.
+	fl := &flight{id: p.RequestID, hops: []*Entry{e}, targets: map[target.SessionID]bool{ts.t.ID(): true}, dest: destOf(p.URL), author: here}
 	r.flights[p.RequestID] = fl
 	r.touchLocked(e)
 	r.st.byType[e.Type]++
@@ -176,7 +179,8 @@ func (r *Recorder) onWSHandshakeRequest(ts *targetState, ev cdp.Event) {
 		return
 	}
 	if r.cfg.OnRequest != nil {
-		seen = &RequestSeen{Tab: ts.tab, From: here, URL: r.flights[p.RequestID].dest, Headers: rawHs}
+		fl := r.flights[p.RequestID]
+		seen = &RequestSeen{Tab: ts.tab, From: fl.sender(here), URL: fl.dest, Headers: rawHs}
 	}
 	e.T0 = p.Timestamp
 	e.Start = wallTime(p.WallTime, e.Start)
@@ -279,7 +283,8 @@ func (r *Recorder) onWSFrame(ts *targetState, ev cdp.Event, dir string) {
 		return
 	}
 	if r.cfg.OnRequest != nil && dir == "send" {
-		seen = &RequestSeen{Tab: ts.tab, From: here, URL: r.flights[p.RequestID].dest, Body: sent}
+		fl := r.flights[p.RequestID]
+		seen = &RequestSeen{Tab: ts.tab, From: fl.sender(here), URL: fl.dest, Body: sent}
 	}
 	if dir == "send" {
 		e.WS.Sent++

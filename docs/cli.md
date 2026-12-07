@@ -286,7 +286,9 @@ provided, in which session, on which site, and when, oldest first.
 
 `secret strikes` lists the secrets that have strikes: how many, when the last one was recorded and
 what kind it was. A strike is recorded when a secret's whole value is found outside the secret's
-own sites, or in the arguments of a tool call. At `secrets.guess_limit` strikes (default 3) the secret
+own sites, in the arguments of a tool call, in a page that was already open when the value became
+known, in a name or setting an agent gave (see [secrets.md](secrets.md#what-was-already-there)), or in the name of a
+cookie a request carried (see [secrets.md](secrets.md#masking)). At `secrets.guess_limit` strikes (default 3) the secret
 is locked: it is typed nowhere, and the agent gets `SECRET_LOCKED`. The counts are a file in the
 data directory (`secret-strikes.json`), so they outlive sessions and the background service; when
 the file cannot be read every secret counts as locked.

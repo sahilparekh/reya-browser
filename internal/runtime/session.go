@@ -77,12 +77,16 @@ type Session struct {
 	// sites a form nobody read (steer.go); judging counts, by tab, the verdicts asked for on
 	// the side that are not in yet (strike.go).
 	typedNames typedOn
-	steer      steerSet
-	judging    judging
-	live       sync.Map
-	tabLive    sync.Map
-	places     sync.Map
-	ranScript  sync.Map
+	// typedAt is, by secret, the count from which the value typed in this session is known,
+	// and opens the calls that are opening tabs now (stale.go).
+	typedAt   sync.Map
+	opens     callsNow
+	steer     steerSet
+	judging   judging
+	live      sync.Map
+	tabLive   sync.Map
+	places    sync.Map
+	ranScript sync.Map
 	// routeHold is set from the start of a cleaning until the session next types a secret or
 	// the agent runs script again: no new mock or modify route is accepted meanwhile (see
 	// scripted.go).
@@ -139,6 +143,9 @@ func newSession(svc *Service, ss *session.Session, headless bool) *Session {
 			svc.log.Warn("the session's download folder could not be made; downloads are off", "session", ss.ID())
 		}
 	}
+	// What the agent named the session and set it up with is repeated in every list of
+	// sessions: it is kept, to be judged when a value becomes known (written.go).
+	rt.WrittenNow()
 	var masker network.Masker = svc.masker
 	rt.redactor = network.NewRedactor(network.RedactRules{
 		AddHeaders: cfg.Network.RedactHeaders, AddKeys: cfg.Network.RedactKeys,
@@ -178,6 +185,31 @@ func metaBytesFor(entries int) int64 {
 
 // ID returns the session id.
 func (rt *Session) ID() string { return rt.id }
+
+// WrittenNow tells the service what the session is listed with that an agent gave: its name,
+// its profile, its settings, and the sites kept for it (the ones the agent's code ran on,
+// the ones a secret reached). It is cheap, and is called again before a result of the
+// session leaves.
+func (rt *Session) WrittenNow() {
+	c := rt.ss.Config()
+	texts := []string{rt.name, c.Name, c.DownloadDir, c.Proxy, c.Locale, c.Timezone}
+	for k := range c.Permissions {
+		texts = append(texts, k)
+	}
+	sites, _ := rt.taint.list()
+	texts = append(texts, sites...)
+	sites, _ = rt.typed.list()
+	texts = append(texts, sites...)
+	rt.struck.mu.Lock()
+	for s := range rt.struck.sites {
+		texts = append(texts, s)
+	}
+	rt.struck.mu.Unlock()
+	rt.svc.Wrote(texts...)
+	if rt.profile != "" {
+		rt.svc.WroteProfile(rt.profile, rt.profile)
+	}
+}
 
 // private reports whether the session is under a private pause now: what is captured then is
 // the person's, and is marked so agents never see it.
@@ -229,6 +261,7 @@ func (rt *Session) setup(ctx context.Context, inst *supervisor.Instance) error {
 	to := tabs.Options{
 		Private: rt.private,
 		Known:   rt.svc.known,
+		Opening: rt.Opening,
 		Session: rt.id,
 		Bus:     tabBus{Bus: rt.svc.bus, closed: rt.pace.forget},
 		Worlds:  inst.Worlds,
@@ -487,7 +520,8 @@ func (b *Browser) Page(tab string) (*page.Page, string, error) {
 		ClipboardGuard: b.rt.ClipboardGuard(tab),
 		Mask:           func(s string) string { return b.Shown(tab, s) },
 		MaskFrom:       func(from []string, s string) string { return b.ShownFrom(tab, from, s) },
-		OwnFrom:        func(from []string, name string) bool { return b.rt.ownFast(tab, readPlaces(from), []string{name}) },
+		OwnFrom:        func(from []string, name string) bool { return b.rt.ownTyped(tab, readPlaces(from), name) },
+		Navigating:     func(ctx context.Context) func() { return b.rt.Navigating(ctx, tab) },
 		Tab:            tab,
 		Activation:     activation(b.rt.headless || b.rt.onVirtualDisplay(), b.rt.svc.cfg.Browser.RaiseWindow),
 		Logger:         b.rt.svc.log,

@@ -240,8 +240,16 @@ func (r *ruleRedactor) redactPairs(s, u string) (string, int) {
 }
 
 func (r *ruleRedactor) Header(name, value string) (string, int) {
-	value, n := r.maskString(value)
 	lname := strings.ToLower(name)
+	if lname == "cookie" && r.headers[lname] {
+		// A request's cookies: the values are taken out first and what is left is masked, so
+		// that a label can stand only where the log shows text (shownCookie tells that text,
+		// and the recorder has it judged before anything is stored).
+		_, n := r.maskString(value)
+		out, _ := r.maskString(redactCookie(value))
+		return out, n + 1
+	}
+	value, n := r.maskString(value)
 	if !r.headers[lname] {
 		if urlHeaders[lname] {
 			v, k := r.urlHeader(lname, value)
@@ -252,8 +260,6 @@ func (r *ruleRedactor) Header(name, value string) (string, int) {
 	switch lname {
 	case "authorization", "proxy-authorization":
 		return redactAuthorization(value), n + 1
-	case "cookie":
-		return redactCookie(value), n + 1
 	case "set-cookie":
 		lines := strings.Split(value, "\n")
 		for i, l := range lines {
@@ -343,6 +349,23 @@ func redactCookie(v string) string {
 		}
 	}
 	return strings.Join(parts, ";")
+}
+
+// shownCookie returns what red leaves readable of a Cookie request header, before it is
+// masked: the names of the cookies under the default rules. A Redactor that does not say
+// leaves all of it.
+func shownCookie(red Redactor, v string) string {
+	if s, ok := red.(interface{ shownCookie(string) string }); ok {
+		return s.shownCookie(v)
+	}
+	return v
+}
+
+func (r *ruleRedactor) shownCookie(v string) string {
+	if !r.headers["cookie"] {
+		return v
+	}
+	return redactCookie(v)
 }
 
 // redactSetCookie keeps the name and the attributes of one Set-Cookie line.

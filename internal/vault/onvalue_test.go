@@ -17,11 +17,11 @@ func TestPutTellsBeforeAndAfterAValueIsStored(t *testing.T) {
 	const first, second = "First-Late-Value-Qz7k", "Second-Late-Value-Xp55"
 	known := epoch.New()
 	var order []string
-	v.OnValue(func() func() {
-		end := known.Begin()
+	v.OnValue(func() (uint64, func()) {
+		since, end := known.Learn()
 		// The vault's lock is held here: the table is the one the mask would use now.
 		order = append(order, "begin masked="+v.tableLocked().MaskString(first+" "+second))
-		return func() {
+		return since, func() {
 			order = append(order, "stored")
 			end()
 		}
@@ -69,5 +69,59 @@ func TestPutTellsBeforeAndAfterAValueIsStored(t *testing.T) {
 	mustPut(t, v, "LATE_THREE", KindPassword, "Third-Late-Value-Rs81", "app.test")
 	if len(order) != 0 || !known.Fresh(at) {
 		t.Fatalf("a removed hook was called: %q", order)
+	}
+}
+
+// Every hit tells the count from which the value found is known: the one OnValue's begin
+// answered when the value was stored. A value that was replaced keeps its own count while it
+// is still masked, a change of scope keeps the value's count, and a form two values share is
+// known since the newer of them.
+func TestHitsTellSinceWhenAValueIsKnown(t *testing.T) {
+	e := newEnv(t)
+	v := e.open()
+	defer v.Close()
+	const first, second = "First-Late-Value-Qz7k", "Second-Late-Value-Xp55"
+	mustPut(t, v, "EARLY", KindPassword, "Early-Value-Known-From-Start-1", "app.test")
+	known := epoch.New()
+	v.OnValue(known.Learn)
+	since := func(text string) map[string]uint64 {
+		t.Helper()
+		_, hits := v.Masker().Mask([]byte(text))
+		out := map[string]uint64{}
+		for _, h := range hits {
+			out[h.Name] = max(out[h.Name], h.Since)
+		}
+		return out
+	}
+	start := known.Now()
+	mustPut(t, v, "LATE", KindPassword, first, "app.test")
+	s1 := known.Now()
+	got := since("a Early-Value-Known-From-Start-1 b " + first + " c")
+	if got["EARLY"] != 0 || got["LATE"] != s1 || !epoch.Before(start, got["LATE"]) {
+		t.Fatalf("hits tell %v; the late value is known since %d and the early one from the start", got, s1)
+	}
+	// A change of scope stores no value: the count stays.
+	if _, err := v.UpdateScope("LATE", ScopeUpdate{Domains: StringList("app.test", "other.test")}, ActorCLI); err != nil {
+		t.Fatal(err)
+	}
+	if got := since(first); got["LATE"] != s1 {
+		t.Fatalf("after a change of scope the value is known since %d, want %d", got["LATE"], s1)
+	}
+	// A new value under the same name: the old one is still masked, with its own count.
+	mustPut(t, v, "LATE", KindPassword, second, "app.test")
+	s2 := known.Now()
+	if got := since(first); got["LATE"] != s1 {
+		t.Fatalf("the replaced value is known since %d, want %d", got["LATE"], s1)
+	}
+	if got := since(second); got["LATE"] != s2 || s2 <= s1 {
+		t.Fatalf("the new value is known since %d, want %d", got["LATE"], s2)
+	}
+	// The same value stored again, under another name: the form is known since the newer.
+	mustPut(t, v, "TWIN", KindPassword, first, "app.test")
+	s3 := known.Now()
+	for name, at := range since(first) {
+		if at != s3 {
+			t.Fatalf("a value stored again is known (as %s) since %d, want %d", name, at, s3)
+		}
 	}
 }

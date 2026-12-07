@@ -92,6 +92,8 @@ type liveTarget struct {
 	opened bool
 	// parent is the target a frame or a worker belongs to.
 	parent target.SessionID
+	// doc is, for a page, the count its document counts from (stale.go).
+	doc *docTime
 }
 
 func (lt *liveTarget) now() string {
@@ -112,6 +114,9 @@ func (lt *liveTarget) set(u string) {
 func (rt *Session) trackLive(m *targets.Manager, tr *tabs.Tracker, t *targets.Target, tab string) *liveTarget {
 	info := t.Info()
 	lt := &liveTarget{id: t.ID(), typ: t.Type(), tab: tab, parent: info.ParentSession}
+	if lt.typ == "page" {
+		lt.doc = rt.firstDoc(info.OpenerID, info.URL)
+	}
 	if lt.typ == "page" && info.OpenerID != "" {
 		// A window another page opened. The address the browser tells for it before it has
 		// loaded anything is the one its opener asked for, so it is not taken as the window's
@@ -140,24 +145,39 @@ func (rt *Session) trackLive(m *targets.Manager, tr *tabs.Tracker, t *targets.Ta
 		rt.tabLive.Store(tab, lt)
 	}
 	s := t.Session()
-	var remove func()
+	var removes []func()
 	if lt.typ == "page" || lt.typ == "iframe" {
-		remove = s.OnEvent(page.FrameNavigated.Method, func(ev cdp.Event) {
+		removes = append(removes, s.OnEvent(page.FrameNavigated.Method, func(ev cdp.Event) {
 			var p struct {
 				Frame struct {
-					ID  string `json:"id"`
-					URL string `json:"url"`
+					ID          string `json:"id"`
+					URL         string `json:"url"`
+					LoaderID    string `json:"loaderId"`
+					Unreachable string `json:"unreachableUrl"`
 				} `json:"frame"`
 			}
 			if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ID == string(lt.id) {
 				lt.set(p.Frame.URL)
 				rt.steer.show(tab, string(lt.id), placeOrigin(p.Frame.URL))
+				// The page has a new document: it counts from now, or from where its
+				// history entry does (stale.go).
+				rt.docCommitted(lt, s, p.Frame.URL, p.Frame.Unreachable, p.Frame.LoaderID)
 			}
-		})
+		}))
+	}
+	if lt.doc != nil {
+		removes = append(removes, s.OnEvent(page.NavigatedWithinDocument.Method, func(ev cdp.Event) {
+			var p struct {
+				FrameID string `json:"frameId"`
+			}
+			if json.Unmarshal(ev.Params, &p) == nil && p.FrameID == string(lt.id) {
+				rt.docMoved(lt, s)
+			}
+		}))
 	}
 	go func() {
 		<-s.Done()
-		if remove != nil {
+		for _, remove := range removes {
 			remove()
 		}
 		rt.live.CompareAndDelete(lt.id, lt)

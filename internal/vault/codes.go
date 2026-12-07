@@ -35,7 +35,7 @@ const (
 	CodePlaintextDenied action.Code = "SECRET_PLAINTEXT_DENIED"
 	// CodeEvaluateBlocked: page script, a raw read, a selector that tests what elements hold, a text directive in an address, or copy, cut, paste or drag, refused because a secret this session typed reached the tab or the site (or a page holds one now).
 	CodeEvaluateBlocked action.Code = "SECRET_EVALUATE_BLOCKED"
-	// CodeOutputWithheld: a result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was.
+	// CodeOutputWithheld: a result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on), or in a page that was open before the value was known. The message says nothing about the value, the secret or where it was.
 	CodeOutputWithheld action.Code = "SECRET_OUTPUT_WITHHELD"
 	// CodeInputRefused: a tool call was refused before it ran because its arguments hold a stored secret's value. The message says nothing about the value, the secret or where it was.
 	CodeInputRefused action.Code = "SECRET_INPUT_REFUSED"

@@ -180,12 +180,16 @@ func (w *watcher) until(ctx context.Context, deadline time.Time, cond func(s wat
 	}
 }
 
-// notices adds what the watcher saw to a result.
-func (w *watcher) notices(r *action.Result, p *Page) {
+// notices adds what the watcher saw to a result. started is the address the tab showed when
+// the action began.
+func (w *watcher) notices(r *action.Result, p *Page, started string) {
 	s := w.snapshot()
 	for _, o := range s.opened {
 		r.Changed = true
-		r.AddNotice("tab.opened", "the action opened a new tab: "+o.URL, map[string]any{"target_id": string(o.TargetID), "url": o.URL})
+		// The address a window opens with is written by the page that opened it, which the
+		// tab may have left since (maskStarted).
+		u := p.maskStarted(started, o.URL)
+		r.AddNotice("tab.opened", "the action opened a new tab: "+u, map[string]any{"target_id": string(o.TargetID), "url": u})
 	}
 	if s.dialog {
 		r.AddNotice("dialog.opened", "a JavaScript dialog is open: "+p.clip(s.dialogMsg, 120), nil)

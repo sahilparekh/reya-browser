@@ -146,6 +146,11 @@ type Options struct {
 	// site's to write, and a label in it would tell which of the texts it lists is the value.
 	// It must not block. Unset, every place is one.
 	OwnFrom func(from []string, name string) bool
+	// Navigating, if set, is called when a call is about to load something into the tab (an
+	// address, a reload, a move in its history), with the call's context, and returns what
+	// to call when the call's work on the tab is over. It lets the caller count the document
+	// the call loads from when the call began.
+	Navigating func(ctx context.Context) (done func())
 	// DisableMainWorld turns main-world evaluation off (MAIN_WORLD_DISABLED).
 	DisableMainWorld bool
 	// Tab labels the tab in snapshot headers (for example "t1").
@@ -457,7 +462,7 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	stopped := ""
 	switch {
 	case errors.Is(err, errInputClosedTab) || (err == nil && p.closed(nil)):
-		return p.closedByAction(r, w, start)
+		return p.closedByAction(r, w, before.url, start)
 	case errors.Is(err, errInputDialog):
 		// The input opened a dialog, which holds the page until it is
 		// answered: the action ends here, successfully.
@@ -472,12 +477,12 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 	}
 	r.Settle = p.settle(ctx, w, settleMode)
 	if r.Error == nil && p.closed(nil) {
-		return p.closedByAction(r, w, start)
+		return p.closedByAction(r, w, before.url, start)
 	}
 	if nl, ok := ctx.Value(navLimitKey{}).(*navLimit); ok && nl.expired && r.Error == nil {
 		r.Error = action.NavigationTimeout(nl.url, nl.timeout.Seconds())
 	}
-	w.notices(r, p)
+	w.notices(r, p, before.url)
 	if stopped == "dialog" {
 		if !hasNotice(r, "dialog.opened") {
 			_, msg := p.dialogOpen()
@@ -501,11 +506,11 @@ func (p *Page) job(ctx context.Context, tool string, c Common, fn func(ctx conte
 
 // closedByAction ends an action that closed its own tab: nothing is left
 // to settle or read.
-func (p *Page) closedByAction(r *action.Result, w *watcher, start time.Time) *action.Result {
+func (p *Page) closedByAction(r *action.Result, w *watcher, started string, start time.Time) *action.Result {
 	r.Error = nil
 	r.Changed = true
 	r.AddNotice("tab.closed", "the action closed the tab", nil)
-	w.notices(r, p)
+	w.notices(r, p, started)
 	return p.finish(r, start)
 }
 

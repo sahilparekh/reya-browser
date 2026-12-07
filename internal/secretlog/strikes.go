@@ -37,7 +37,8 @@ type StrikeCount struct {
 	Name  string    `json:"-"`
 	Count int       `json:"count"`
 	Last  time.Time `json:"last"`
-	// Where says where the last strike was seen ("output", "input", "request", "log").
+	// Where says where the last strike was seen ("output", "input", "request", "log",
+	// "before", "name", "cookie").
 	Where string `json:"where,omitempty"`
 }
 

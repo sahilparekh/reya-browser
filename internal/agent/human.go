@@ -44,6 +44,7 @@ func (a *Agent) human(ctx context.Context, c *tools.Call) (*tools.Result, error)
 		if err != nil {
 			return a.fail(ctx, c, err)
 		}
+		a.svc.Wrote(info.Reason) // the reason is the agent's to write, and lists repeat it
 		name := a.sessionName(ctx, caller, ref)
 		text := fmt.Sprintf("Session %q is paused for a person (%s). Driving calls are refused until it is resumed; reads still work. "+
 			`Call human(action="wait") to block until they hand it back, or human(action="resume") when you no longer need them.`, name, info.ID)
@@ -141,6 +142,7 @@ func (a *Agent) waitHuman(ctx context.Context, c *tools.Call, caller session.Cal
 	if err != nil {
 		return a.fail(ctx, c, err)
 	}
+	a.svc.Wrote(info.Reason)
 	name := a.sessionName(ctx, caller, ref)
 	s := mgr.Lookup(name)
 	if s == nil {
@@ -329,6 +331,7 @@ func (a *Agent) Login(ctx context.Context, caller session.Caller, o LoginOptions
 		if err != nil {
 			return res, err
 		}
+		a.svc.Wrote(p.Reason)
 		if !created {
 			return res, action.New(session.CodePaused, fmt.Sprintf("session %q was paused by %s before the sign-in could start", res.Session, p.By),
 				`Wait for the session.resumed event, or call human(action="wait"), then call login again.`)

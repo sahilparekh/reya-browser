@@ -189,6 +189,27 @@ func (s *steerSet) of(tab string) (origins []string, known bool) {
 	return origins, !s.lost[tab]
 }
 
+// linked returns the tabs linked to tab by an opener, tab itself left out, in order.
+func (s *steerSet) linked(tab string) []string {
+	if tab == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.group[tab]
+	if !ok {
+		return nil
+	}
+	var out []string
+	for t := range s.tabs[g] {
+		if t != tab {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // form records that a document of origin ("" when it cannot be told) sent a page or a frame of
 // tab to site with a form nobody read.
 func (s *steerSet) form(tab, site, origin string) {

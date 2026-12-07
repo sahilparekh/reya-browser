@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/sahilparekh/reya-browser/internal/action"
+	"github.com/sahilparekh/reya-browser/internal/network"
 	"github.com/sahilparekh/reya-browser/internal/secretlog"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
@@ -82,6 +84,14 @@ const (
 	strikeInput   = "input"
 	strikeRequest = "request"
 	strikeLog     = "log"
+	// strikeBefore: in a document that was there before the value was known, or in what such
+	// a document sent, showed or logged (stale.go).
+	strikeBefore = "before"
+	// strikeWritten: in a name or a setting an agent gave (written.go).
+	strikeWritten = "name"
+	// strikeCookie: in what the network log shows of a request's cookies, their names
+	// (network.CookieSetter).
+	strikeCookie = "cookie"
 )
 
 // codeTable holds the one-time codes typed in live sessions, by session: a code is not a stored
@@ -142,16 +152,25 @@ func (c *codeTable) rebuildLocked() {
 	c.table.Store(vault.NewMaskTable(es))
 }
 
-// outMasker is the sources' masker followed by the typed one-time codes.
+// outMasker is the sources' masker followed by the typed one-time codes. Before either, a
+// name or a setting an agent gave that holds a stored value is replaced whole (written.go):
+// no label is ever put inside one.
 type outMasker struct {
-	inner textMasker
-	codes *codeTable
+	inner   textMasker
+	codes   *codeTable
+	written *Service // nil: no such texts are kept
 }
 
 func (m outMasker) MaskString(s string) string {
+	if m.written != nil {
+		s = m.written.withheldString(s)
+	}
 	return m.codes.table.Load().MaskString(m.inner.MaskString(s))
 }
 func (m outMasker) MaskBytes(b []byte) []byte {
+	if m.written != nil {
+		b = m.written.withheld(b)
+	}
 	return m.codes.table.Load().MaskBytes(m.inner.MaskBytes(b))
 }
 
@@ -321,6 +340,12 @@ func strikeWhere(where string) string {
 		return "in a request sent from outside the secret's own sites; the tab answers no more calls"
 	case strikeLog:
 		return "in what a page or worker outside the secret's own sites sent, received or logged; it is hidden"
+	case strikeBefore:
+		return "in a page that was open before the value was known to the service (in its address, in what it showed, or in what it sent or logged), where a list of guesses could have been put in advance; the result was withheld and the tab answers no more calls"
+	case strikeWritten:
+		return "in a name or a setting an agent gave (a session, a profile, a client, a pause reason, a site it visited); it is shown as withheld from now on"
+	case strikeCookie:
+		return "in the name of a cookie a request carried; a script can give a cookie any name, so a name is never one of a secret's own places; the request is hidden and the tab answers no more calls"
 	}
 	return "in what a tab showed outside the secret's own sites; the result was withheld and the tab answers no more calls"
 }
@@ -527,11 +552,11 @@ func (b *Browser) ShownFrom(tab string, from []string, text string) string {
 	if tab != "" && rt.struck.tab(tab) {
 		return withheldText
 	}
-	names := rt.svc.strictNames([]byte(text))
-	if names == nil {
+	sn := rt.svc.strictSeen([]byte(text))
+	if sn.names == nil {
 		return rt.svc.Mask(text)
 	}
-	if rt.verdict(tab, readPlaces(from), strikeOutput, names) {
+	if rt.judge(tab, readPlaces(from), strikeOutput, sn) {
 		return rt.svc.Mask(text)
 	}
 	return withheldText
@@ -611,8 +636,8 @@ func (rt *Session) shownFastAt(tab, at string, above []string, text string) stri
 	if tab != "" && rt.struck.tab(tab) {
 		return withheldText
 	}
-	names := rt.svc.strictNames([]byte(text))
-	if names == nil {
+	sn := rt.svc.strictSeen([]byte(text))
+	if sn.names == nil {
 		return rt.svc.Mask(text)
 	}
 	var from []string
@@ -633,10 +658,10 @@ func (rt *Session) shownFastAt(tab, at string, above []string, text string) stri
 			}
 		}
 	}
-	if tab != "" && rt.ownFast(tab, from, names) {
+	if tab != "" && rt.ownSeen(tab, from, sn, false) {
 		return rt.svc.Mask(text)
 	}
-	rt.judgeLater(tab, from, strikeOutput, names)
+	rt.judgeLater(tab, from, strikeOutput, sn)
 	return withheldText
 }
 
@@ -704,7 +729,8 @@ func (rt *Session) logGuard(tab string, from func() []string, raw []byte) bool {
 	if rt.svc.secrets == nil {
 		return false
 	}
-	names := rt.svc.rawNames(raw)
+	sn := rt.svc.rawSeen(raw)
+	names := sn.names
 	if names == nil {
 		return false
 	}
@@ -730,10 +756,16 @@ func (rt *Session) logGuard(tab string, from func() []string, raw []byte) bool {
 		if sites, ok := sitesOfPlaces(places); ok && rt.reachedAll(sites) && !rt.struck.anySite(sites) && rt.ownPlaces(names, places) {
 			return true
 		}
-	} else if rt.ownFast(tab, places, names) {
+	} else if rt.ownSeen(tab, places, sn, false) {
 		return false
 	}
-	rt.judgeLater(tab, places, strikeLog, names)
+	// What the log shows of a request's cookies is the text of whoever set them, and that is
+	// not told: it is nobody's own, and a value found in it is never labelled.
+	where := strikeLog
+	if slices.Contains(places, network.CookieSetter) {
+		where = strikeCookie
+	}
+	rt.judgeLater(tab, places, where, sn)
 	return true
 }
 
@@ -878,6 +910,16 @@ func (rt *Session) verdictNow(tab string, from []string, where string, names []s
 	for s := range sites {
 		if first == "" || s < first {
 			first = s
+		}
+	}
+	if first == "" && (where == strikeBefore || where == strikeCookie) {
+		// No site is struck for a page from before a value, or for a cookie's name on the
+		// secret's own site: the log names the page's site, or the one the request went to.
+		for _, p := range places {
+			if s, ok := siteOf(placeOrigin(p)); ok && s != "" && !strings.HasPrefix(p, abovePlace) {
+				first = s
+				break
+			}
 		}
 	}
 	rt.svc.strike(rt.name, first, where, names)
@@ -1115,27 +1157,66 @@ func (s *Service) RawNames(raw []byte) []string {
 	return s.rawNames(raw)
 }
 
-// Judge decides about stored values found in what a call on tab is about to return: true when
-// they may be shown as labels (the tab's page is one of the secrets' own places: verdict),
-// false when the result must be withheld (the tab is struck, now or before). With no tab to
-// judge by, the values are labelled.
-func (b *Browser) Judge(tab string, names []string) bool {
-	if len(names) == 0 || tab == "" {
+// Judge decides about stored values found in raw, the encoded result a call on tab is about
+// to return: true when they may be shown as labels (the tab's page is one of the secrets' own
+// places, and is not from before one of the values: judge), false when the result must be
+// withheld (the tab is struck, now or before). With no tab to judge by, or no value, the
+// result is returned.
+func (b *Browser) Judge(tab string, raw []byte) bool {
+	if tab == "" || len(raw) == 0 || b.rt.svc.secrets == nil {
+		return true
+	}
+	sn := b.rt.svc.rawSeen(raw)
+	if len(sn.names) == 0 {
 		return true
 	}
 	if b.rt.struck.tab(tab) {
 		return false
 	}
-	return b.rt.verdict(tab, nil, strikeOutput, names)
+	return b.rt.judge(tab, nil, strikeOutput, sn)
 }
 
-// listedAt is the place of the address and title a tab is listed with: that address, which
-// was read together with the title. An address that names no site stands for the tab's page.
+// listedAt is the place of the address a tab is listed with: that address itself. An address
+// that names no site stands for the tab's page.
 func listedAt(u string) []string {
 	if placeOrigin(u) == "" {
 		return nil
 	}
 	return []string{u}
+}
+
+// titleAt is the address the title a tab is listed with is judged by: the one the browser
+// told the title with (tabs.TabInfo.TitleAt), which for a moment after a page arrives is not
+// the address the tab is listed with. A title judged by the tab's address then would be the
+// last page's title held against the next page, or the next page's passed off as the last's.
+func titleAt(t tabs.TabInfo) string {
+	if t.TitleAt != "" {
+		return t.TitleAt
+	}
+	return t.URL
+}
+
+// listedSeen judges what the address and the title a tab is listed with hold, each by the
+// address it was told with, and reports whether all of it may be shown as labels. held are
+// the texts of the two that hold a stored value.
+func (rt *Session) listedSeen(t tabs.TabInfo) (held []string, ok bool) {
+	for _, s := range []string{t.URL, t.Title} {
+		if s != "" && rt.svc.strictNames([]byte(s)) != nil {
+			held = append(held, s)
+		}
+	}
+	// Told together, the two are one text with one verdict.
+	parts := [][2]string{{t.URL + "\n" + t.Title, t.URL}}
+	if at := titleAt(t); !sameAddress(at, t.URL) {
+		parts = [][2]string{{t.URL, t.URL}, {t.Title, at}}
+	}
+	ok = true
+	for _, p := range parts {
+		if sn := rt.svc.strictSeen([]byte(p[0])); sn.names != nil && !rt.judge(t.ID, listedAt(p[1]), strikeOutput, sn) {
+			ok = false
+		}
+	}
+	return held, ok
 }
 
 // SweepTabs judges every open tab by what its own address and title hold: a result may list
@@ -1146,44 +1227,42 @@ func (b *Browser) SweepTabs() {
 		return
 	}
 	for _, t := range b.Tabs.List().Tabs {
-		if t.URL == "" && t.Title == "" {
+		if (t.URL == "" && t.Title == "") || rt.struck.tab(t.ID) {
 			continue
 		}
-		if names := rt.svc.strictNames([]byte(t.URL + "\n" + t.Title)); names != nil && !rt.struck.tab(t.ID) {
-			rt.verdict(t.ID, listedAt(t.URL), strikeOutput, names)
-		}
+		rt.listedSeen(t)
 	}
 }
 
-// HeldTabTexts returns the address and the title of every open tab but skip that holds a stored
-// value there and may show it as a label. A result may list the session's tabs whatever tab
-// the call was for; each tab is judged by its own address and title (as SweepTabs does), so
-// what such a tab shows there is labelled and is not held against the tab the call was for.
-func (b *Browser) HeldTabTexts(skip string) []string {
+// HeldTabTexts returns the address and the title of every open tab but skip that hold a stored
+// value. A result may list the session's tabs whatever tab the call was for; each tab is
+// judged by its own address and title (as SweepTabs does), so what another tab is listed with
+// is not held against the tab the call was for. shown are the texts of the tabs that may show
+// the value as a label. struck are those of the tabs that were struck, for that or for
+// anything else: they were counted against their own tab, once, and a result that lists such
+// a tab is withheld whole while the tab is open (StruckOpen).
+func (b *Browser) HeldTabTexts(skip string) (shown, struck []string) {
 	rt := b.rt
 	if rt.svc.secrets == nil {
-		return nil
+		return nil, nil
 	}
-	var out []string
 	for _, t := range b.Tabs.List().Tabs {
-		if t.ID == skip || rt.struck.tab(t.ID) {
+		if t.ID == skip {
 			continue
 		}
-		var held []string
-		for _, s := range []string{t.URL, t.Title} {
-			if s != "" && rt.svc.strictNames([]byte(s)) != nil {
-				held = append(held, s)
+		if !rt.struck.tab(t.ID) {
+			if held, ok := rt.listedSeen(t); ok {
+				shown = append(shown, held...)
+				continue
 			}
 		}
-		if held == nil {
-			continue
+		for _, s := range []string{t.URL, t.Title} {
+			if s != "" && rt.svc.strictNames([]byte(s)) != nil {
+				struck = append(struck, s)
+			}
 		}
-		if !rt.verdict(t.ID, listedAt(t.URL), strikeOutput, rt.svc.strictNames([]byte(strings.Join(held, "\n")))) {
-			continue
-		}
-		out = append(out, held...)
 	}
-	return out
+	return shown, struck
 }
 
 // StruckOpen reports whether a struck tab of the session is still open: until it is closed, its
@@ -1252,12 +1331,12 @@ func (b *Browser) CloseStruck() {
 // of it is labelled on what is already known, and a verdict asked for directly waits. A value
 // in what a page sends is found as the request leaves, before the page it asks for exists;
 // what that page then shows is not labelled ahead of the verdict on the request.
-func (rt *Session) judgeLater(tab string, from []string, where string, names []string) {
+func (rt *Session) judgeLater(tab string, from []string, where string, sn seen) {
 	rt.judging.begin(tab)
 	go func() {
 		own := func() bool {
 			defer rt.judging.end(tab)
-			return rt.verdictNow(tab, from, where, names)
+			return rt.judgeNow(tab, from, where, sn)
 		}()
 		if own {
 			return

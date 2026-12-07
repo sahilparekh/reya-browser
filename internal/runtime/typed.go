@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/target"
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/network"
 	"github.com/sahilparekh/reya-browser/internal/profile"
@@ -118,22 +118,39 @@ func (rt *Session) observeRequest(q network.RequestSeen) {
 			}
 		}
 	}
-	holds, names, cookieNames := rt.requestHolds(q)
-	judge := func(names []string, from []string) {
-		if len(names) == 0 || rt.struck.tab(q.Tab) {
+	// A request that loads a page's document: the document counts from when its request was
+	// sent, not from when the answer came (stale.go).
+	if q.Document && q.Loader != "" && q.Frame != "" {
+		if v, ok := rt.live.Load(target.ID(q.Frame)); ok {
+			if d := v.(*liveTarget).doc; d != nil {
+				d.requested(q.Loader, q.Stamp)
+			}
+		}
+	}
+	holds, sent, cookies := rt.requestSeen(q)
+	judge := func(sn seen, from []string, where string) {
+		if len(sn.names) == 0 || rt.struck.tab(q.Tab) {
 			return
 		}
 		places, judged := capturePlaces(from)
 		if !judged {
 			return
 		}
-		if q.Tab != "" && q.Tab != swTab && rt.ownFast(q.Tab, places, names) {
+		if q.Tab != "" && q.Tab != swTab && rt.ownSeen(q.Tab, places, sn, where == strikeRequest) {
 			return
 		}
-		rt.judgeLater(q.Tab, places, strikeRequest, names)
+		rt.judgeLater(q.Tab, places, where, sn)
 	}
-	judge(names, q.From)
-	judge(cookieNames, []string{q.URL})
+	// What the sending document wrote is judged with the document's age too: a request sent
+	// by a document from before a value (or into a tab a window from before it can send
+	// anywhere) that holds the value is a guess written in advance and sent on. The cookies
+	// are the browser's to add, whoever sends: they are judged by place alone. What the
+	// capture's guard dropped was judged there (logGuard), by the same places: it is not
+	// judged twice, but where it went is noted below all the same.
+	if !q.Dropped {
+		judge(sent, q.From, strikeRequest)
+		judge(cookies, []string{q.URL}, strikeLog)
+	}
 	if !holds || !rt.holdsTyped() {
 		return
 	}
@@ -151,6 +168,12 @@ func (rt *Session) observeRequest(q network.RequestSeen) {
 // compressed body too large to decompress is looked at by nobody, so it counts as holding a
 // value: the site it goes to is one a secret reached.
 func (rt *Session) requestHolds(q network.RequestSeen) (held bool, names, cookieNames []string) {
+	held, sent, cookies := rt.requestSeen(q)
+	return held, sent.names, cookies.names
+}
+
+// requestSeen is requestHolds that also tells from which count each value found is known.
+func (rt *Session) requestSeen(q network.RequestSeen) (held bool, names, cookieNames seen) {
 	into := &names
 	look := func(b []byte) {
 		if len(b) == 0 {
@@ -158,11 +181,7 @@ func (rt *Session) requestHolds(q network.RequestSeen) (held bool, names, cookie
 		}
 		if !bytes.Equal(rt.svc.MaskBytes(b), b) {
 			held = true
-			for _, n := range rt.svc.strictNames(b) {
-				if !slices.Contains(*into, n) {
-					*into = append(*into, n)
-				}
-			}
+			*into = into.with(rt.svc.strictSeen(b))
 		}
 	}
 	holds := func(s string) {
@@ -223,7 +242,7 @@ func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 		// A stored value in the address or title is judged like one in the page, by the
 		// address it is listed with (strike.go): the tab is covered here only when that
 		// allows it.
-		if names := rt.svc.strictNames([]byte(t.URL + "\n" + t.Title)); len(names) > 0 && !rt.verdict(t.ID, listedAt(t.URL), strikeOutput, names) {
+		if _, ok := rt.listedSeen(t); !ok {
 			continue
 		}
 		held[t.ID] = "it showed a secret in its address or title"
@@ -241,7 +260,7 @@ func (b *Browser) noteHeldTabs(ctx context.Context, tab string) bool {
 		if st == "" || rt.svc.Mask(st) == st {
 			continue
 		}
-		if names := rt.svc.strictNames([]byte(st)); len(names) > 0 && !rt.verdict(t, nil, strikeOutput, names) {
+		if sn := rt.svc.strictSeen([]byte(st)); len(sn.names) > 0 && !rt.judge(t, nil, strikeOutput, sn) {
 			continue
 		}
 		held[t] = "it kept a secret in its history state"

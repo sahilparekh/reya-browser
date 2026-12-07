@@ -210,7 +210,10 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, fail(CodeBusy, why, "End clients that are done with DELETE /v1/clients/{id}."))
 		return
 	}
-	s.log.Debug("api client started", "owner", c.caller.Owner)
+	if s.o.Wrote != nil {
+		s.o.Wrote(p.Name, c.caller.Owner)
+	}
+	s.log.Debug("api client started", "owner", s.o.Mask(c.caller.Owner))
 	s.writeData(w, r, map[string]any{"client": c.id, "owner": c.caller.Owner, "header": ClientHeader,
 		"idle_timeout_s": int(s.o.ClientIdle.Seconds())})
 }

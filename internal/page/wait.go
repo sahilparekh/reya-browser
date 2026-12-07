@@ -148,7 +148,7 @@ func (p *Page) waitTimeout(ctx context.Context, cond string, timeout time.Durati
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	ns := p.navState(nctx)
-	return action.WaitTimeout(cond, timeout.Milliseconds(), p.Mask(ns.url), p.Mask(ns.title))
+	return action.WaitTimeout(cond, timeout.Milliseconds(), p.maskAt(ns.url, ns.url), p.maskAt(ns.url, ns.title))
 }
 
 // waitCondition returns a description and a check for a polled condition.
@@ -160,14 +160,22 @@ func (p *Page) waitCondition(o WaitOptions) (string, func(context.Context) (bool
 			return "", nil, err
 		}
 		// Matched as the agent is shown it (masked), so that the answer tells nothing about a
-		// secret the address may hold that a result does not.
-		return "url " + o.URL, func(ctx context.Context) (bool, error) { return m(p.Mask(p.navState(ctx).url)), nil }, nil
+		// secret the address may hold that a result does not. The address and the title are
+		// judged by the address they were read with (maskAt): the tab may have gone on to
+		// another page by the time they are.
+		return "url " + o.URL, func(ctx context.Context) (bool, error) {
+			ns := p.navState(ctx)
+			return m(p.maskAt(ns.url, ns.url)), nil
+		}, nil
 	case o.Title != "":
 		m, err := textMatcher("title", o.Title)
 		if err != nil {
 			return "", nil, err
 		}
-		return "title " + o.Title, func(ctx context.Context) (bool, error) { return m(p.Mask(p.navState(ctx).title)), nil }, nil
+		return "title " + o.Title, func(ctx context.Context) (bool, error) {
+			ns := p.navState(ctx)
+			return m(p.maskAt(ns.url, ns.title)), nil
+		}, nil
 	case o.Text != "":
 		return fmt.Sprintf("text %q", o.Text), func(ctx context.Context) (bool, error) { return p.textPresent(ctx, o.Text) }, nil
 	case o.Gone != "":

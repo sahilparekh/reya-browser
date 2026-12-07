@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -181,9 +182,12 @@ func (a *Agent) pollTab(ctx context.Context, b *runtime.Browser, tab, what, v, m
 		// Compared as the agent is shown them (masked, and judged by the tab they come from),
 		// like the page engine's waits: a pattern that looks for a label finds none in a tab no
 		// secret reached.
+		// The title is judged by the address the browser told it with, which for a moment
+		// after a page arrives is not the one the tab is listed with.
+		titled := cmp.Or(info.TitleAt, info.URL)
 		got := b.ShownAt(tab, info.URL, info.URL)
 		if what == "title" {
-			got = b.ShownAt(tab, info.URL, info.Title)
+			got = b.ShownAt(tab, titled, info.Title)
 		}
 		if !m(got) {
 			r := &tools.Result{OK: true, Tab: tab, URL: info.URL, Title: info.Title, Data: map[string]any{"condition": what + " " + match + " " + v}}
@@ -193,7 +197,7 @@ func (a *Agent) pollTab(ctx context.Context, b *runtime.Browser, tab, what, v, m
 			return r, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, action.WaitTimeout(what+" "+match+" "+v, timeout.Milliseconds(), b.ShownAt(tab, info.URL, info.URL), b.ShownAt(tab, info.URL, info.Title))
+			return nil, action.WaitTimeout(what+" "+match+" "+v, timeout.Milliseconds(), b.ShownAt(tab, info.URL, info.URL), b.ShownAt(tab, titled, info.Title))
 		}
 		select {
 		case <-ctx.Done():

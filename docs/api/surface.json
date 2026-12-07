@@ -3558,7 +3558,7 @@
     {
       "code": "SECRET_OUTPUT_WITHHELD",
       "http_status": 200,
-      "meaning": "A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was.",
+      "meaning": "A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on), or in a page that was open before the value was known. The message says nothing about the value, the secret or where it was.",
       "packages": [
         "vault"
       ]

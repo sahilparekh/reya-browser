@@ -84,6 +84,12 @@ type tabRec struct {
 	closedBy  string
 
 	url, title string
+	// titleAt is the address the browser told the title with, and titleDoc the number of
+	// documents the tab had loaded (docs) when it did: a title belongs to the page it was
+	// told for, which is not always the one the tab shows by now (titleAtLocked).
+	titleAt    string
+	titleDoc   uint64
+	docs       uint64
 	loading    bool
 	navSeq     uint64 // main-frame navigations started
 	lastActive time.Time
@@ -731,16 +737,43 @@ func (t *Tracker) rawURLLocked(r *tabRec) string {
 
 // titleLocked returns a tab's title ("" for a blank or new-tab page).
 func (t *Tracker) titleLocked(r *tabRec) string {
+	title, _ := t.titleAtLocked(r)
+	return title
+}
+
+// titleAtLocked returns a tab's title and the address the browser told it with. The address
+// of a tab comes from its page's own events and its title from the browser's, so for a moment
+// after the tab loads a new document the two are of different pages. A title is judged by the
+// address it was told with (TabInfo.TitleAt). One that was told before the tab's newest
+// document, for another address than the tab shows, is the title of a page that is gone: it
+// is not given, whatever it says, until the browser tells the new one.
+func (t *Tracker) titleAtLocked(r *tabRec) (title, at string) {
 	if t.urlLocked(r) == "about:blank" {
-		return ""
+		return "", ""
 	}
+	raw := t.rawURLLocked(r)
 	if r.title != "" {
-		return r.title
+		if r.titleDoc != r.docs && !sameDocAddress(r.titleAt, raw) {
+			return "", ""
+		}
+		return r.title, r.titleAt
 	}
-	if info, ok := t.m.Get(r.target); ok {
-		return info.Title
+	if info, ok := t.m.Get(r.target); ok && (r.docs == 0 || sameDocAddress(info.URL, raw)) {
+		return info.Title, info.URL
 	}
-	return ""
+	return "", ""
+}
+
+// sameDocAddress compares two addresses of a page without their fragments. An address that
+// is not known is not told apart.
+func sameDocAddress(a, b string) bool {
+	cut := func(s string) string {
+		if i := strings.IndexByte(s, '#'); i >= 0 {
+			s = s[:i]
+		}
+		return strings.TrimSpace(s)
+	}
+	return a == "" || b == "" || cut(a) == cut(b)
 }
 
 // isNewTabPage reports whether u is a browser's own new-tab page, which
@@ -758,12 +791,18 @@ func isNewTabPage(u string) bool {
 // refreshTitle reads a tab's title from the browser, which does not always
 // report title changes by itself.
 func (t *Tracker) refreshTitle(ctx context.Context, r *tabRec) {
+	docs := lockedGet(t, func() uint64 { return r.docs })
 	res, err := cdproto.Call(ctx, t.conn.Browser(), target.GetTargetInfo, target.GetTargetInfoParams{TargetID: r.target})
 	if err != nil || res.TargetInfo == nil {
 		return
 	}
 	t.locked(func() {
-		if !r.closed && r.title != res.TargetInfo.Title {
+		if r.closed || docs < r.titleDoc {
+			return // told for an older document than the title the tab has
+		}
+		// The answer is of the document the tab had when it was asked for, at the latest.
+		r.titleAt, r.titleDoc = res.TargetInfo.URL, docs
+		if r.title != res.TargetInfo.Title {
 			r.title = res.TargetInfo.Title
 			t.notifyLocked()
 		}
@@ -874,7 +913,7 @@ func (t *Tracker) registerLocked(tg *targets.Target) []Notice {
 	t.tabEpoch++
 	rec := &tabRec{
 		id: fmt.Sprintf("t%d", t.nextTab), target: tg.ID(), tg: tg, kind: KindTab, origin: OriginUser,
-		created: now, url: info.URL, title: info.Title, lastActive: time.Time{}, pred: pred,
+		created: now, url: info.URL, title: info.Title, titleAt: info.URL, lastActive: time.Time{}, pred: pred,
 	}
 	rec.committed(info.URL)
 	t.tabs[rec.id] = rec

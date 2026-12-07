@@ -184,7 +184,8 @@ type Config struct {
 	OnDocument func(DocumentResponse)
 	// OnRequest, if set, is called with everything a target of the session is seen to send (see
 	// RequestSeen), unredacted and unmasked, outside the recorder's lock. It must not block, and
-	// must not keep or pass on what it is given.
+	// must not keep or pass on what it is given. It is told what Guard dropped too
+	// (RequestSeen.Dropped): nothing of that is kept, but it went where it went.
 	OnRequest func(RequestSeen)
 	// Private, if set, reports whether what is captured now is private to a person (a private
 	// pause): such entries are marked and hidden from agents.
@@ -197,7 +198,8 @@ type Config struct {
 	// Guard, if set, is asked about everything captured before it is stored: the raw event of a
 	// target (or a body fetched for one), with the tab its traffic belongs to and the places
 	// its content comes from (see Recorder.AttachFrom): addresses, some of which may be empty
-	// when a place is not known. from is only called when the guard needs it. A true answer
+	// when a place is not known, and CookieSetter for what is shown of a request's cookies.
+	// from is only called when the guard needs it. A true answer
 	// drops the event or the body: nothing of it is stored, shown or published. It is called
 	// outside the recorder's lock and must not block.
 	Guard func(tab string, from func() []string, raw []byte) bool
@@ -240,6 +242,14 @@ type RequestSeen struct {
 	BodyUnknown bool
 	// Document is set for a request that loads a document: a navigation of a page or a frame.
 	Document bool
+	// Frame and Loader name, for a request that loads a document, the frame it loads into and
+	// the document it loads, as the browser names them.
+	Frame, Loader string
+	// Stamp is the count of Config.Known read when the request was seen, before it was judged.
+	Stamp uint64
+	// Dropped is set when Config.Guard dropped the event that told this: the guard judged
+	// what it holds, and nothing of it is stored.
+	Dropped bool
 }
 
 // DocumentResponse is a server's answer to a tab's main-frame document

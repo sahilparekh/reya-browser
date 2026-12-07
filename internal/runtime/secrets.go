@@ -410,6 +410,13 @@ func (rt *Session) transform(tab string) page.TextTransform {
 			return []page.Segment{{Text: text}}, nil
 		}
 		defer WipeSecretSegments(segs)
+		// A page that was there before the secret was known is judged whole before the
+		// secret goes into it (stale.go): what it holds may have been put there in advance.
+		if br := rt.current(); br != nil {
+			if err := br.judgeBefore(ctx, tab, segs); err != nil {
+				return nil, err
+			}
+		}
 		if br := rt.current(); br != nil {
 			for _, sg := range segs {
 				if sg.Secret {
@@ -483,6 +490,10 @@ func (rt *Session) resolvePrompt(ctx context.Context, frames []string, text stri
 	if !still || ctx.Err() != nil || cur.Tab != d.Tab || cur.URL != d.URL || !slices.Equal(cur.Frames, d.Frames) {
 		return "", action.New(vault.CodeTargetChanged, "the prompt changed or closed while the secret was prepared; nothing was typed",
 			vault.Hint(vault.CodeTargetChanged))
+	}
+	// A page from before the secret cannot be judged while its prompt is open (stale.go).
+	if err := rt.promptBefore(d.Tab, segs); err != nil {
+		return "", err
 	}
 	// The answer reaches the page's script directly: the prompt's tab now holds it.
 	br.markPrompt(d.Tab, d.Frames)

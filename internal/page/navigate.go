@@ -55,6 +55,7 @@ func (p *Page) Navigate(ctx context.Context, o NavigateOptions) *action.Result {
 	}
 	timeout := o.timeout(defaultNavTimeout)
 	nl := &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: u}
+	defer p.navigating(ctx)()
 	r := p.job(context.WithValue(ctx, navLimitKey{}, nl), "navigate", o.Common, func(ctx context.Context, r *action.Result) error {
 		return p.navigate(ctx, r, u, nl)
 	})
@@ -139,6 +140,17 @@ func (p *Page) navigate(ctx context.Context, r *action.Result, u string, nl *nav
 	return nil
 }
 
+// navigating tells Options.Navigating that a call is about to load something into the tab.
+func (p *Page) navigating(ctx context.Context) (done func()) {
+	if p.o.Navigating == nil {
+		return func() {}
+	}
+	if done = p.o.Navigating(ctx); done == nil {
+		return func() {}
+	}
+	return done
+}
+
 // Back goes back one entry in the tab's history.
 func (p *Page) Back(ctx context.Context, c Common) *action.Result {
 	return p.history(ctx, "back", -1, c)
@@ -155,6 +167,7 @@ func (p *Page) history(ctx context.Context, tool string, delta int, c Common) *a
 	}
 	timeout := c.timeout(defaultNavTimeout)
 	ctx = context.WithValue(ctx, navLimitKey{}, &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: tool})
+	defer p.navigating(ctx)()
 	return p.job(ctx, tool, c, func(ctx context.Context, r *action.Result) error {
 		h, err := cdproto.Call(ctx, p.s, page.GetNavigationHistory, cdproto.Empty{})
 		if err != nil {
@@ -176,6 +189,7 @@ func (p *Page) Reload(ctx context.Context, c Common) *action.Result {
 	}
 	timeout := c.timeout(defaultNavTimeout)
 	ctx = context.WithValue(ctx, navLimitKey{}, &navLimit{deadline: time.Now().Add(timeout), timeout: timeout, url: "reload"})
+	defer p.navigating(ctx)()
 	return p.job(ctx, "reload", c, func(ctx context.Context, r *action.Result) error {
 		_, err := cdproto.Call(ctx, p.s, page.Reload, page.ReloadParams{})
 		return err

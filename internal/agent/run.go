@@ -50,6 +50,9 @@ func (a *Agent) run(ctx context.Context, c *tools.Call, ref string, acc session.
 			res = er
 		}
 		addTabNotices(res, b.Tabs.TakeNotices())
+		// What the session is listed with that an agent gave is told to the service before
+		// the result is judged: its name stands in every result.
+		b.Session().WrittenNow()
 		tab = b.Tabs.ActiveTab()
 		background = b.Session().Notices()
 		b.Session().TypingDone()

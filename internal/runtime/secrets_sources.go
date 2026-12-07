@@ -113,9 +113,10 @@ type HostSecrets struct {
 	ids       map[string]string          // lower-cased name -> the live session id that has it
 	retired   []vault.MaskEntry
 	table     atomic.Pointer[vault.MaskTable]
-	// masked are the values the table hides, by their hash; clock is told when the table comes
-	// to hide a value it did not (rebuildLocked).
-	masked map[[sha256.Size]byte]struct{}
+	// masked are the values the table hides, by their hash, each with the clock's count from
+	// which it is known; clock is told when the table comes to hide a value it did not
+	// (rebuildLocked).
+	masked map[[sha256.Size]byte]uint64
 	clock  *epoch.Clock
 
 	// audit receives one row per use or refusal (the vault's audit log when the vault is open).
@@ -433,18 +434,34 @@ func (h *HostSecrets) rebuildLocked() {
 	// moved around the moment a new value goes in: before it is stored, and after. A rebuild
 	// that only drops values, or hands the same ones to another session, moves nothing. The
 	// test is on the set of values the table holds, never on anything that was captured.
-	now := make(map[[sha256.Size]byte]struct{}, len(es))
-	grew := false
-	for _, e := range es {
-		k := sha256.Sum256(e.Value)
-		if _, had := h.masked[k]; !had {
-			grew = true
+	//
+	// Each value keeps the count from which it is known, and the table tells it with every
+	// hit: a document, a history entry or a name from before that count is no place where
+	// the value is labelled (stale.go).
+	now := make(map[[sha256.Size]byte]uint64, len(es))
+	var (
+		since uint64
+		end   func()
+	)
+	for i := range es {
+		k := sha256.Sum256(es[i].Value)
+		at, had := h.masked[k]
+		if !had {
+			if first, again := now[k]; again {
+				at = first
+			} else {
+				if end == nil {
+					since, end = h.clock.Learn()
+				}
+				at = since
+			}
 		}
-		now[k] = struct{}{}
+		now[k] = at
+		es[i].Since = at
 	}
 	h.masked = now
-	if grew {
-		defer h.clock.Begin()()
+	if end != nil {
+		defer end()
 	}
 	h.table.Store(vault.NewMaskTable(es))
 }

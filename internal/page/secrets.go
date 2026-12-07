@@ -273,6 +273,28 @@ func (p *Page) MaskFrom(from []string, s string) string {
 	return p.showLocked(at, s)
 }
 
+// maskAt is Mask for the address and the title of a page, read together: at is that address.
+// They are judged by it, not by the page the tab shows when they are masked, which may be the
+// next one already. An address that names no site stands for the page the tab shows.
+func (p *Page) maskAt(at, s string) string {
+	if ownAddress(at) {
+		return p.MaskFrom([]string{at}, s)
+	}
+	return p.Mask(s)
+}
+
+// maskStarted is Mask for text written by a page of the tab while an action ran, when which
+// page is not told (the address a window was opened with): started is the address the tab
+// showed when the action began. The text is judged by that page and by the one the tab shows
+// now, so that neither a page that wrote it and left, nor one that arrived after it was
+// written, decides alone.
+func (p *Page) maskStarted(started, s string) string {
+	if ownAddress(started) {
+		return p.MaskFrom([]string{"", started}, s)
+	}
+	return p.Mask(s)
+}
+
 // maskUnknown is Mask for text read from a document that is not the tab's own page and whose
 // place cannot be told.
 func (p *Page) maskUnknown(s string) string {

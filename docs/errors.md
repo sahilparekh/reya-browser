@@ -208,7 +208,7 @@ The table is generated from the code by `go run ./docs/gen` (the codes are the `
 | `SECRET_LOCKED` | 200 | after acting on the hint | The secret is locked after repeated strikes and is not typed until an operator unlocks it. | vault |
 | `SECRET_NAME_INVALID` | 200 | after acting on the hint | A secret name that cannot be normalized to UPPER_SNAKE. | vault |
 | `SECRET_NOT_ALLOWED` | 200 | after acting on the hint | An API key named a secret it may not use. | httpapi |
-| `SECRET_OUTPUT_WITHHELD` | 200 | after acting on the hint | A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on). The message says nothing about the value, the secret or where it was. | vault |
+| `SECRET_OUTPUT_WITHHELD` | 200 | after acting on the hint | A result was withheld whole, or a tab answers no more calls, because a stored secret's value was found outside the secret's own sites (the sites it is allowed on; for a secret allowed everywhere, the sites it was typed on), or in a page that was open before the value was known. The message says nothing about the value, the secret or where it was. | vault |
 | `SECRET_PLACEHOLDER_INVALID` | 200 | after acting on the hint | A malformed placeholder tag or name. | vault |
 | `SECRET_PLACEHOLDER_NOT_ALLOWED` | 200 | after acting on the hint | A placeholder appeared outside the fields that accept one. | vault |
 | `SECRET_PLAINTEXT_DENIED` | 200 | after acting on the hint | Typed text holds a stored value in clear on a non-allowed origin. | vault |

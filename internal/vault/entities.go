@@ -32,7 +32,7 @@ func (t *MaskTable) entityHits(b []byte) []Hit {
 		if e-s == h.End-h.Start {
 			continue // no reference inside: the plain pass found it
 		}
-		out = append(out, Hit{Name: h.Name, Start: s, End: e, Open: h.Open})
+		out = append(out, Hit{Name: h.Name, Start: s, End: e, Open: h.Open, Since: h.Since})
 	}
 	return out
 }

@@ -229,6 +229,12 @@ func (a *Agent) finish(ctx context.Context, c *tools.Call, r *tools.Result, sn [
 	if r.Cursor == 0 {
 		r.Cursor = a.svc.Bus().Head()
 	}
+	// What the result lists of sessions and profiles that agents gave (names, settings) is
+	// told to the service before the result is judged and masked: a value is never labelled
+	// inside such a text (written.go).
+	if r.Data != nil {
+		a.noteWritten(r.Data, 0)
+	}
 	// A result that was not judged for one session's tab (a list of sessions, a failure before
 	// a session was found) and holds a stored value is judged by every session's tabs: where a
 	// tab holds the value outside the secret's own sites, the result is withheld (gate.go).

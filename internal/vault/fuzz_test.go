@@ -79,7 +79,7 @@ func FuzzMasker(f *testing.F) {
 		{Name: "SIX", Value: []byte("q1w2e3")},
 	}
 	tbl := NewMaskTable(entries)
-	pats, names, short, _ := compileForms(entries)
+	pats, names, short, _, _ := compileForms(entries)
 	f.Add([]byte("x 4821 sk-canary-0123456789abcdefABCD y"), uint8(3))
 	f.Add([]byte(`{"p":"Cn7!&<\"'é-pw-9f3a"}`), uint8(1))
 	f.Add([]byte("abababababababab 14821 q1w2e3Q1W2E3"), uint8(7))

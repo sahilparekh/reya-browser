@@ -140,8 +140,11 @@ type Service struct {
 	typing  sync.Map
 	// strikeGen counts the strikes of every session (see Service.StrikeGen).
 	strikeGen atomic.Uint64
-	secrets   SecretSource
-	host      *HostSecrets // nil unless secrets.source includes host
+	// written are the names and settings agents gave that the service's lists repeat
+	// (written.go).
+	written writtenSet
+	secrets SecretSource
+	host    *HostSecrets // nil unless secrets.source includes host
 
 	// geo is the country database, opened on first use (see geo.go).
 	geo geoState
@@ -378,7 +381,7 @@ func (s *Service) openSecrets() error {
 		s.host.clock = s.known
 	}
 	if s.vault != nil {
-		s.vault.OnValue(s.known.Begin)
+		s.vault.OnValue(s.known.Learn)
 	}
 	switch src {
 	case SourceOff:
@@ -391,7 +394,7 @@ func (s *Service) openSecrets() error {
 		s.secrets = vs
 	}
 	s.codes = newCodeTable()
-	s.masker = outMasker{inner: s.secrets, codes: s.codes}
+	s.masker = outMasker{inner: s.secrets, codes: s.codes, written: s}
 	if s.o.Dirs.Data != "" {
 		s.strikes = secretlog.OpenStrikes(s.o.Dirs.Data)
 	}

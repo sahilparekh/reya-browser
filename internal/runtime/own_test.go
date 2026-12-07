@@ -11,6 +11,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/network"
 	"github.com/sahilparekh/reya-browser/internal/profile"
+	"github.com/sahilparekh/reya-browser/internal/tabs"
 )
 
 // ownService is a service with three stored secrets: one allowed on one site, one on two, and
@@ -291,4 +292,159 @@ func TestTypedNamesOfKeptProfile(t *testing.T) {
 	if _, err := parseSitesDoc([]byte(`{"version":1,"sites":{"app.test":{"typed":["not a name"]}}}`), "secret-sites"); err == nil {
 		t.Error("a typed entry that is not a secret's name was accepted")
 	}
+}
+
+// ownStrikes waits for the strikes against ONE to come to want and stay there.
+func ownStrikes(t *testing.T, s *Service, want int, when string) {
+	t.Helper()
+	count := func() int {
+		n, err := s.strikes.Count("ONE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for deadline := time.Now().Add(5 * time.Second); count() != want && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if n := count(); n != want {
+		t.Fatalf("%s: %d strikes, want %d", when, n, want)
+	}
+}
+
+// A request the capture's guard dropped was judged there, by the places it was sent from. The
+// request hook does not judge it a second time, but the request left all the same: the site
+// the value went to is one a secret reached.
+func TestDroppedRequestIsJudgedOnceAndCoversWhereItWent(t *testing.T) {
+	s := ownService(t)
+	rt := &Session{svc: s, id: "s_dropped"}
+	s.held.Store(heldKey(rt.id, "t1"), struct{}{})
+	rt.noteTyped(map[string]bool{"app.test": true})
+	rt.observeRequest(network.RequestSeen{Tab: "t1", From: []string{"https://evil.test/p"}, Dropped: true,
+		URL: "https://third.test/collect?v=One-Site-Value-7Kq2"})
+	ownStrikes(t, s, 0, "a request the guard dropped and judged")
+	if !slices.Contains(rt.SecretSites(), "third.test") {
+		t.Errorf("the site a dropped request took the value to is not one a secret reached: %v", rt.SecretSites())
+	}
+	// The same request, not dropped, is judged here.
+	rt.observeRequest(network.RequestSeen{Tab: "t1", From: []string{"https://evil.test/p"},
+		URL: "https://third.test/collect?v=One-Site-Value-7Kq2"})
+	ownStrikes(t, s, 1, "the same request when the guard let it through")
+}
+
+// The title a tab is listed with is judged by the address the browser told it with. That is
+// not always the address the tab is listed with: the two are told by different parts of the
+// browser, and for a moment after a page arrives one is ahead of the other.
+func TestListedTitleIsJudgedByTheAddressItWasToldWith(t *testing.T) {
+	s := ownService(t)
+	n := 0
+	held := func() *Session {
+		n++
+		rt := &Session{svc: s, id: "s_title" + strconv.Itoa(n)}
+		s.held.Store(heldKey(rt.id, "t1"), struct{}{})
+		rt.noteTyped(map[string]bool{"app.test": true})
+		return rt
+	}
+	own := "https://app.test/result?k=One-Site-Value-7Kq2"
+
+	// The tab went on from the secret's own site to another; the title it has is still the
+	// last page's, told with that page's address. Nothing of the next page holds the value.
+	rt := held()
+	texts, ok := rt.listedSeen(tabs.TabInfo{ID: "t1", URL: "https://evil.test/partner", Title: "app.test/result?k=One-Site-Value-7Kq2", TitleAt: own})
+	if !ok || len(texts) != 1 {
+		t.Errorf("the last page's title, told with its own address: ok=%v texts=%d", ok, len(texts))
+	}
+	ownStrikes(t, s, 0, "the own site's title listed beside the next page's address")
+
+	// The other way round: another site's page told its title ahead of its address. The
+	// title is that page's words, whatever address the tab is still listed with.
+	rt = held()
+	if _, ok := rt.listedSeen(tabs.TabInfo{ID: "t1", URL: "https://app.test/home", Title: "is it One-Site-Value-7Kq2", TitleAt: "https://evil.test/list"}); ok {
+		t.Error("another site's title was passed off as the own site's")
+	}
+	ownStrikes(t, s, 1, "another site's title listed beside the own site's address")
+
+	// Told together, they are judged together as ever.
+	rt = held()
+	if _, ok := rt.listedSeen(tabs.TabInfo{ID: "t1", URL: own, Title: "Result", TitleAt: own}); !ok {
+		t.Error("the own site's address was not its own")
+	}
+	if _, ok := rt.listedSeen(tabs.TabInfo{ID: "t1", URL: own, Title: "One-Site-Value-7Kq2"}); !ok {
+		t.Error("a title told with no address was not judged by the tab's")
+	}
+	ownStrikes(t, s, 1, "the own site's address and title")
+	rt = held()
+	if _, ok := rt.listedSeen(tabs.TabInfo{ID: "t1", URL: "https://evil.test/list", Title: "One-Site-Value-7Kq2", TitleAt: "https://evil.test/list"}); ok {
+		t.Error("another site's title was its own")
+	}
+	ownStrikes(t, s, 2, "another site's address and title")
+}
+
+// The name of a cookie is the text of whoever set the cookie, and a script an agent ran on a
+// site can set one under any name: a list of guesses, which the browser then sends with every
+// request to the site. What the log shows of a request's cookies is their names, so the
+// capture tells it as coming from the address the request goes to and from a place that is
+// nobody's own. A stored value found there is dropped and counted once, on the secret's own
+// site and in a tab under the secret rules too; the cookies themselves, whose values the log
+// does not show, are the destination's own as before; and names that hold no value are kept.
+func TestValueInACookieNameIsNobodysOwn(t *testing.T) {
+	s := ownService(t)
+	count := func() int {
+		t.Helper()
+		n, err := s.strikes.Count("ONE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	settle := func(want int, when string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for count() != want && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := count(); n != want {
+			t.Fatalf("%s: %d strikes, want %d", when, n, want)
+		}
+	}
+	rt := &Session{svc: s, id: "s_cookie1"}
+	s.held.Store(heldKey(rt.id, "t1"), struct{}{})
+	rt.noteTyped(map[string]bool{"app.test": true})
+	own := at("https://app.test")
+	names := at("https://app.test", network.CookieSetter)
+
+	// The cookies themselves, a value in one of their values: the destination's own.
+	if rt.logGuard("t1", own, []byte(`["sid=1; key=One-Site-Value-7Kq2"]`)) {
+		t.Error("the own site's cookies were dropped for a value one of them holds")
+	}
+	// What is shown of cookies that hold no value: kept.
+	if rt.logGuard("t1", names, []byte(`["sid=[redacted]; g1+g2+g3=[redacted]"]`)) {
+		t.Error("the names of cookies that hold no value were dropped")
+	}
+	settle(0, "cookies of the own site without a value in a name")
+	if rt.hideLog("t1") {
+		t.Error("the tab's entries are hidden although nothing was counted")
+	}
+	// A value in a name: dropped, one strike for the burst, and the tab's log is hidden.
+	for i := 0; i < 3; i++ {
+		if !rt.logGuard("t1", names, []byte(`["sid=[redacted]; g1+One-Site-Value-7Kq2+g3=[redacted]"]`)) {
+			t.Error("the names of the cookies were stored with a value in one of them")
+		}
+	}
+	settle(1, "a value in the name of a cookie sent to the own site")
+	if got := strikeWhereOf(t, s, "ONE"); got != strikeCookie {
+		t.Errorf("the strike is of kind %q, want %q", got, strikeCookie)
+	}
+	if !rt.hideLog("t1") {
+		t.Error("the tab's entries are still listed after the strike")
+	}
+	// Traffic of no tab (a worker) is judged the same way.
+	rt = &Session{svc: s, id: "s_cookie2"}
+	rt.noteTyped(map[string]bool{"app.test": true})
+	if !rt.logGuard(swTab, names, []byte(`["g1+One-Site-Value-7Kq2=[redacted]"]`)) {
+		t.Error("a worker's request was stored with a value in a cookie's name")
+	}
+	settle(2, "a value in the name of a cookie a worker's request carried")
 }

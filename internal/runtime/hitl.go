@@ -52,7 +52,7 @@ func (b *Browser) ShownTabStates() []hitl.Tab {
 	ls := b.Tabs.List()
 	out := make([]hitl.Tab, 0, len(ls.Tabs))
 	for _, t := range ls.Tabs {
-		out = append(out, hitl.Tab{URL: b.ShownAt(t.ID, t.URL, t.URL), Title: b.ShownAt(t.ID, t.URL, t.Title)})
+		out = append(out, hitl.Tab{URL: b.ShownAt(t.ID, t.URL, t.URL), Title: b.ShownAt(t.ID, titleAt(t), t.Title)})
 	}
 	return out
 }

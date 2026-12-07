@@ -42,6 +42,10 @@ type Hit struct {
 	// Open is set for a value that identifies rather than proves (a user name): it is masked
 	// like any other, but finding it somewhere is not counted against the secret.
 	Open bool `json:"open,omitempty"`
+	// Since is the count of the clock of known values from which the value found is known
+	// (MaskEntry.Since; the newest, when several values share the form found). Zero: known
+	// from the start.
+	Since uint64 `json:"-"`
 }
 
 // MaskEntry is one value to mask under a name. Value is never printed.
@@ -50,6 +54,11 @@ type MaskEntry struct {
 	Value []byte
 	// Open marks a value that identifies rather than proves (see Hit.Open).
 	Open bool
+	// Since is the count of the clock of known values (package epoch) from which this value
+	// is known to the service that masks with it; zero for a value it knew from its start.
+	// It is told with each hit, so that a thing made before the value was known can be told
+	// from one made after.
+	Since uint64
 }
 
 // String implements fmt.Stringer without the value.
@@ -74,6 +83,7 @@ type MaskTable struct {
 	names      []string // pattern -> secret name
 	standalone []bool   // pattern -> only as a standalone token
 	open       []bool   // pattern -> every secret with this form is an open one
+	since      []uint64 // pattern -> the newest count at which a value with this form became known
 	patterns   int
 }
 
@@ -83,8 +93,8 @@ var emptyTable = NewMaskTable(nil)
 // valueForms for the forms each value contributes). The caller may wipe the entry
 // values afterwards.
 func NewMaskTable(entries []MaskEntry) *MaskTable {
-	pats, names, standalone, open := compileForms(entries)
-	t := &MaskTable{names: names, standalone: standalone, open: open, patterns: len(pats)}
+	pats, names, standalone, open, since := compileForms(entries)
+	t := &MaskTable{names: names, standalone: standalone, open: open, since: since, patterns: len(pats)}
 	t.m = newACMatcher(pats)
 	for _, p := range pats {
 		wipe(p)
@@ -96,14 +106,16 @@ func NewMaskTable(entries []MaskEntry) *MaskTable {
 // whether it may only match as a standalone token. When two secrets share a form, a
 // substring form beats a standalone one, then a secret that is not open beats an open
 // one, then the smaller name wins, so the result does not depend on entry order. A form
-// is open only when every secret that has it is.
-func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalone, open []bool) {
+// is open only when every secret that has it is, and is known since the newest count
+// among the values that have it: a form two values share is from before a thing if either is.
+func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalone, open []bool, since []uint64) {
 	byForm := map[string]int{}
 	for _, e := range entries {
 		forms, short := valueForms(e.Value)
 		for _, f := range forms {
 			k := string(f)
 			if i, ok := byForm[k]; ok {
+				since[i] = max(since[i], e.Since)
 				switch {
 				case standalone[i] != short:
 					if !short {
@@ -124,10 +136,11 @@ func compileForms(entries []MaskEntry) (pats [][]byte, names []string, standalon
 			names = append(names, e.Name)
 			standalone = append(standalone, short)
 			open = append(open, e.Open)
+			since = append(since, e.Since)
 		}
 	}
 	clear(byForm)
-	return pats, names, standalone, open
+	return pats, names, standalone, open, since
 }
 
 // The table's describing methods have value receivers so that formatting a
@@ -210,12 +223,22 @@ func (t *MaskTable) run(text []byte, from int, final bool, sw *sweep, wantHits b
 		}
 		name := t.names[c.pat]
 		if c.start < sw.regEnd { // overlaps the current region
+			// A form of the same secret inside the region tells no new hit, but it may be a
+			// newer value's: the hit it falls under is known since the newest of them.
+			if wantHits {
+				for i := len(res.hits) - 1; i >= 0 && res.hits[i].End > c.start; i-- {
+					if res.hits[i].Name == name {
+						res.hits[i].Since = max(res.hits[i].Since, t.since[c.pat])
+						break
+					}
+				}
+			}
 			if c.end > sw.regEnd {
 				if name != sw.last {
 					out = append(out, Marker(name)...)
 					sw.last = name
 					if wantHits {
-						res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat]})
+						res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat], Since: t.since[c.pat]})
 					}
 				}
 				sw.regEnd, cur = c.end, c.end
@@ -226,7 +249,7 @@ func (t *MaskTable) run(text []byte, from int, final bool, sw *sweep, wantHits b
 		out = append(out, Marker(name)...)
 		sw.last, sw.regEnd, cur = name, c.end, c.end
 		if wantHits {
-			res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat]})
+			res.hits = append(res.hits, Hit{Name: name, Start: c.start, End: c.end, Open: t.open[c.pat], Since: t.since[c.pat]})
 		}
 	}
 	if cur < res.safe {
@@ -486,6 +509,14 @@ func maskEntries(name string, kind Kind, pt []byte) []MaskEntry {
 	return []MaskEntry{{Name: name, Value: bytes.Clone(pt)}}
 }
 
+// sinceEntries marks entries as known since the count since (MaskEntry.Since).
+func sinceEntries(es []MaskEntry, since uint64) []MaskEntry {
+	for i := range es {
+		es[i].Since = since
+	}
+	return es
+}
+
 // totpSeedParams extracts the secret= query parameters of an otpauth URL. The parameter's name
 // is matched without regard to case, as the code generator reads it: a seed stored as
 // "Secret=..." makes codes, so its bare seed is masked too. A URL that gives the parameter more
@@ -529,7 +560,7 @@ func (v *Vault) tableLocked() *MaskTable {
 		if err != nil {
 			continue
 		}
-		entries = append(entries, maskEntries(name, r.kind, pt)...)
+		entries = append(entries, sinceEntries(maskEntries(name, r.kind, pt), r.since)...)
 		wipe(pt)
 	}
 	cutoff := now.Add(-RetiredTTL)
@@ -541,7 +572,7 @@ func (v *Vault) tableLocked() *MaskTable {
 		if err != nil {
 			continue
 		}
-		entries = append(entries, maskEntries(rr.name, rr.kind, pt)...)
+		entries = append(entries, sinceEntries(maskEntries(rr.name, rr.kind, pt), rr.since)...)
 		wipe(pt)
 		if exp := rr.retiredAt.Add(RetiredTTL); expiry.IsZero() || exp.Before(expiry) {
 			expiry = exp

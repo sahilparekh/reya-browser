@@ -117,6 +117,9 @@ type record struct {
 	// is masked but never released, and its metadata is not carried forward.
 	stale bool
 	raw   fileRecord // as read from disk; written back unchanged while unreadable
+	// since is the count OnValue's begin answered when this value was stored by this process
+	// (zero for a value read from the file at start). It is kept in memory only.
+	since uint64
 }
 
 type retiredRec struct {
@@ -125,6 +128,7 @@ type retiredRec struct {
 	version   uint64
 	retiredAt time.Time
 	nonce, ct []byte
+	since     uint64 // as record.since, for the value while it was current
 }
 
 type fileStamp struct {
@@ -168,7 +172,7 @@ type Vault struct {
 	totp TOTPFunc // GenerateTOTP unless SetTOTP replaced it; guarded by mu
 
 	// onValue, when set (OnValue), is called by Put before a value is stored; guarded by mu.
-	onValue func() (stored func())
+	onValue func() (since uint64, stored func())
 
 	maskMu     sync.Mutex
 	mask       *MaskTable
@@ -648,9 +652,12 @@ func (v *Vault) Generation() uint64 { return v.gen.Load() }
 // OnValue sets what Put calls when a value is about to be stored (added, or put in place of
 // an older one): begin runs before the value is where the mask can find it, and the function
 // it returns once it is there, or once the write failed. Both run with the vault's lock held
-// and must not call the vault. It is called for every value, whatever the value is. One
-// function is kept; nil removes it.
-func (v *Vault) OnValue(begin func() (stored func())) {
+// and must not call the vault. It is called for every value, whatever the value is. begin
+// also answers since, a count the caller keeps for the value (the clock of known values,
+// package epoch): the mask tells it with every hit of that value (Hit.Since), for as long as
+// this process masks it, so that what was made before the value was known can be told from
+// what was made after. One function is kept; nil removes it.
+func (v *Vault) OnValue(begin func() (since uint64, stored func())) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.onValue = begin
@@ -747,8 +754,11 @@ func (v *Vault) Put(req PutRequest) (PutResult, error) {
 
 	// From here on the mask may come to know a value it did not know: whoever keeps what was
 	// captured without it is told before the value is stored, and again once it is.
+	var since uint64
 	if v.onValue != nil {
-		defer v.onValue()()
+		s, stored := v.onValue()
+		since = s
+		defer stored()
 	}
 	prevRetired := v.retired
 	if old != nil && old.readable {
@@ -756,7 +766,7 @@ func (v *Vault) Put(req PutRequest) (PutResult, error) {
 			return PutResult{}, err
 		}
 	}
-	nr := &record{meta: m, readable: true}
+	nr := &record{meta: m, readable: true, since: since}
 	nr.nonce, nr.ct = v.keys.seal(req.Value, recordAAD(v.vaultID, &nr.meta))
 	v.records[name] = nr
 	if err := v.persistLocked(); err != nil {
@@ -810,7 +820,7 @@ func (v *Vault) retireLocked(r *record, now time.Time) error {
 		return newErr(CodeCorrupt, "secret "+r.name+" cannot be decrypted")
 	}
 	defer wipe(pt)
-	rr := &retiredRec{name: r.name, kind: r.kind, version: r.version, retiredAt: now}
+	rr := &retiredRec{name: r.name, kind: r.kind, version: r.version, retiredAt: now, since: r.since}
 	rr.nonce, rr.ct = v.keys.seal(pt, retiredAAD(v.vaultID, rr))
 	cutoff := now.Add(-RetiredTTL)
 	kept := make([]*retiredRec, 0, len(v.retired)+1)
@@ -863,7 +873,7 @@ func (v *Vault) UpdateScope(name string, s ScopeUpdate, actor Actor) (Meta, erro
 	// A new version on every change: an older copy of the record, with its older
 	// scope, can then be told apart and refused.
 	m.version = v.nextVersion(name, m.version)
-	nr := &record{meta: m, readable: true}
+	nr := &record{meta: m, readable: true, since: old.since}
 	nr.nonce, nr.ct = v.keys.seal(pt, recordAAD(v.vaultID, &nr.meta))
 	v.records[name] = nr
 	if err := v.persistLocked(); err != nil {

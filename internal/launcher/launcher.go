@@ -118,6 +118,9 @@ type Options struct {
 	MaxMessage int
 	// CDP configures the connection (policy, audit log, notices).
 	CDP cdp.Options
+	// Transport, if set, is given the connection's transport and returns the one to use in its
+	// place (tests: the order in which the browser's messages arrive).
+	Transport func(cdp.Transport) cdp.Transport
 
 	// ManagedRoots are the directories whose profiles Reya Browser manages.
 	// Close sweeps leftover processes by user-data-dir, and removes a
@@ -277,7 +280,10 @@ func Launch(ctx context.Context, o Options) (_ *Browser, err error) {
 		<-p.done
 		release()
 	}()
-	transport := cdp.NewPipeTransport(p.fromBrowser, p.toBrowser, cdp.PipeOptions{MaxMessage: o.MaxMessage})
+	var transport cdp.Transport = cdp.NewPipeTransport(p.fromBrowser, p.toBrowser, cdp.PipeOptions{MaxMessage: o.MaxMessage})
+	if o.Transport != nil {
+		transport = o.Transport(transport)
+	}
 	b := &Browser{
 		opts: o, log: log, p: p, conn: cdp.NewConn(transport, o.CDP),
 		udd: udd, removeUDD: removeUDD, ephemeral: ephemeral,
