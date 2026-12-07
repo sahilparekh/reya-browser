@@ -3,6 +3,11 @@
 TypeScript client for the [Reya Browser](https://github.com/sahilparekh/reya-browser) agent API:
 ESM with type declarations, the global `fetch` of Node.js 18 or later, no runtime dependencies.
 
+> **This package is only a client library.** It does not contain the `reya-browser` program, the
+> browser engine or the MCP server. Install the program first
+> ([instructions](https://github.com/sahilparekh/reya-browser#install)); MCP clients run
+> `reya-browser mcp` from that program, not from this package.
+
 Every tool the service serves (`open`, `snapshot`, `click`, `fill`, `act`, `batch`, `wait`,
 `screenshot`, `read`, `eval`, `tabs`, `dialog`, `downloads`, `network`, `console`, `events`,
 `session`, `profile`, `secret`, `human`, `record`) is a method with typed parameters. The methods

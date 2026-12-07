@@ -13,6 +13,10 @@ service. Each SDK's own README is the full reference.
 
 ## Install
 
+The SDKs are client libraries only: they do not contain the `reya-browser` program or the MCP
+server. Install the program first ([getting-started.md](getting-started.md)); `pip install
+reya-browser` alone gives an MCP client nothing to start.
+
 Both SDKs are published under the name `reya-browser`, at the same version as the service they
 were built from.
 

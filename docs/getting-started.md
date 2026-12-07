@@ -85,6 +85,10 @@ instead, which is not MCP (see [http-api.md](http-api.md)).
 
 ### If the client cannot find the command
 
+First check that the program is installed: `reya-browser version` in a terminal must print a
+version. The `reya-browser` packages on PyPI and npm are client libraries and do not install it;
+use the installer or a release archive (see the top of this page).
+
 Desktop applications often do not see your shell's `PATH`. Give the full path of the program in
 place of `reya-browser`:
 
