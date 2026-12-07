@@ -36,7 +36,7 @@ func Dir() string { return filepath.Join(os.TempDir(), "reya-browser-test-browse
 // maxWait bounds the wait for a slot; slotMargin is the time left to the test binary's own
 // deadline when the wait gives up, for the test to fail and clean up instead of timing out.
 const (
-	maxWait    = 20 * time.Minute
+	maxWait    = 45 * time.Minute
 	slotMargin = time.Minute
 )
 

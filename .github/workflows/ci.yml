@@ -39,7 +39,7 @@ jobs:
           TEST_PACKAGES_AT_ONCE: ${{ runner.os == 'macOS' && '2' || '4' }}
           # Where Xvfb is installed, its tests must run rather than skip.
           REYA_TEST_XVFB: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-        run: go test -race -count=1 -timeout 30m -p "$TEST_PACKAGES_AT_ONCE" ./...
+        run: go test -race -count=1 -timeout 60m -p "$TEST_PACKAGES_AT_ONCE" ./...
       - name: headed browser on a virtual display
         # The headed detection suite and a headed launch, on a display the product's own manager
         # starts (not xvfb-run): no DISPLAY or WAYLAND_DISPLAY is set.

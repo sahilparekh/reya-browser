@@ -3,6 +3,7 @@ package secretlog
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -35,7 +36,8 @@ func TestStrikesSurviveReopen(t *testing.T) {
 	if err != nil || len(ls) != 1 || ls[0].Name != "PIN" || ls[0].Count != 3 || ls[0].Where != "input" {
 		t.Fatalf("List = %+v, %v", ls, err)
 	}
-	if fi, err := os.Stat(filepath.Join(dir, StrikesFile)); err != nil || fi.Mode().Perm() != 0o600 {
+	// Windows has no owner-only mode bits; the data directory's access list guards the file there.
+	if fi, err := os.Stat(filepath.Join(dir, StrikesFile)); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("file mode: %v %v", fi, err)
 	}
 	got, err := b.Clear("PIN")
