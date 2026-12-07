@@ -477,9 +477,8 @@ func TestRetryAfterAndGiveUp(t *testing.T) {
 	if w := clk.all(); len(w) != 2 || w[0] != 5*time.Second || w[1] != 2*time.Second {
 		t.Errorf("waits %v", w)
 	}
-	if !strings.Contains(h.logText(), "given up") {
-		t.Errorf("no log line: %s", h.logText())
-	}
+	// The count is raised before the line is written, so the line gets a moment to arrive.
+	waitFor(t, "the log line", func() bool { return strings.Contains(h.logText(), "given up") })
 }
 
 func TestPermanentRefusalNotRetried(t *testing.T) {
