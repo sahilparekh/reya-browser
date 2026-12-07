@@ -88,7 +88,7 @@ A configuration key that is no longer used may be kept as an accepted key that d
 
 ## SDK versions
 
-The Python and TypeScript SDKs in `sdk/` are generated from the same tool registry as the service, and are versioned with it: SDK version X.Y.Z is built from the service at X.Y.Z and covers exactly its tools. An SDK works with a service of the same minor version; with a newer service it keeps working for everything it knows (new tools and fields are ignored), and with an older service a call to a tool the service lacks fails with `UNKNOWN_TOOL`. Both SDKs check the HTTP API version the service reports (the `X-RB-API` header) and refuse a service with another one with `SERVICE_VERSION_MISMATCH`. They are published to PyPI and npm as `reya-browser`. See [sdks.md](sdks.md).
+The Python and TypeScript SDKs in `sdk/` are generated from the same tool registry as the service, and are versioned with it: SDK version X.Y.Z is built from the service at X.Y.Z and covers exactly its tools. An SDK works with a service of the same minor version; with a newer service it keeps working for everything it knows (new tools and fields are ignored), and with an older service a call to a tool the service lacks fails with `UNKNOWN_TOOL`. Both SDKs check the HTTP API version the service reports (the `X-RB-API` header) and refuse a service with another one with `SERVICE_VERSION_MISMATCH`. The Python SDK is published to PyPI as `reya-browser`; the TypeScript SDK will be published to npm under the same name. See [sdks.md](sdks.md).
 
 ## How the promise is enforced
 

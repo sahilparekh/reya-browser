@@ -21,7 +21,7 @@ The first release. Everything below is new.
 - **Operations:** `reya-browser service install` for launchd and systemd, `reya-browser update` with checksum verification and a daily update check that can be turned off, Prometheus metrics, signed webhooks, a warm pool of started browsers, a container image and compose files, `reya-browser doctor`.
 - **Remote access:** TLS, API keys with expiry, address, tool, profile, secret and rate limits, trusted reverse proxies, and lockouts after refused credentials. See [docs/remote-access.md](docs/remote-access.md).
 - **Several machines:** a front service that places sessions on other services (nodes) and routes calls to them (experimental). See [docs/multi-node.md](docs/multi-node.md).
-- **SDKs:** Python and TypeScript clients generated from the tool registry, published to PyPI and npm as `reya-browser`. See [docs/sdks.md](docs/sdks.md).
+- **SDKs:** Python and TypeScript clients generated from the tool registry, the Python one published to PyPI as `reya-browser` (the npm package follows). See [docs/sdks.md](docs/sdks.md).
 - **Documentation and a public-surface snapshot** (`docs/api/surface.json`) checked in CI, with a check that flags breaking changes. See [docs/versioning.md](docs/versioning.md).
 
 ### Known limitations

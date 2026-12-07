@@ -15,6 +15,8 @@ built from the same commit.
 npm install reya-browser
 ```
 
+The package is not on npm yet. Until it is, build it from a checkout as described below.
+
 Or from a checkout of this repository: `cd sdk/typescript && npm ci && npm pack`, then install the
 `.tgz` it writes.
 

@@ -28,6 +28,9 @@ TypeScript:
 npm install reya-browser
 ```
 
+The npm package is not published yet (the Python one is). Until it is, install the TypeScript
+SDK from a checkout as described below.
+
 Either can also be installed from a checkout of this repository (`pip install ./sdk/python`, or
 `npm ci && npm pack` in `sdk/typescript`).
 
