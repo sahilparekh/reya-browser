@@ -185,3 +185,63 @@ func TestTableTooLarge(t *testing.T) {
 		t.Errorf("an oversized table was laid out:\n%s", got[:min(len(got), 400)])
 	}
 }
+
+// Full mode prints all text: a row whose line had to shorten a cell keeps
+// the cell's own text under it, and a row that fits prints only its controls.
+func TestTableRowKeepsLongText(t *testing.T) {
+	b := newFake()
+	long := strings.TrimSpace(strings.Repeat("Covers water damage from burst pipes. ", 4))
+	tbl := b.n("table", "",
+		headerRow(b, "Description", "Action"),
+		b.n("row", long+" Edit", b.n("cell", long, b.n("StaticText", long)), b.n("cell", "Edit", b.n("button", "Edit"))),
+		b.n("row", "Short Edit", b.n("cell", "Short", b.n("StaticText", "Short")), b.n("cell", "Edit", b.n("button", "Edit"))),
+		b.n("row", "Notes "+long, b.n("cell", "Notes", b.n("StaticText", "Notes")), b.n("cell", "", b.n("StaticText", "Note: "+long))),
+	)
+	got := renderMode(b.build(tbl), Full)
+	if !strings.Contains(got, "\n  text: "+long) || !strings.Contains(got, "Note: "+long) {
+		t.Errorf("full mode lost a long cell's text:\n%s", got)
+	}
+	if !strings.Contains(got, "row: Short | Edit:\n  button \"Edit\" @e2 col:\"Action\"\n") {
+		t.Errorf("a row that fits should print only its controls under it:\n%s", got)
+	}
+}
+
+// An ARIA grid with wrappers between a row and its cells prints each cell in
+// its place, as its columns are found.
+func TestTableRowThroughWrappers(t *testing.T) {
+	b := newFake()
+	cell := func(kids ...*Node) *Node { return b.n("gridcell", "", kids...) }
+	row := func(name string, cs ...*Node) *Node { return b.n("row", name, b.n("generic", "", cs...)) }
+	grid := b.n("grid", "Claims",
+		row("Claim Photo Report", b.n("columnheader", "Claim", b.n("StaticText", "Claim")),
+			b.n("columnheader", "Photo", b.n("StaticText", "Photo")), b.n("columnheader", "Report", b.n("StaticText", "Report"))),
+		row("C-2 View", cell(b.n("StaticText", "C-2")), cell(), cell(b.n("button", "View", b.n("StaticText", "View")))),
+	)
+	got := renderMode(b.build(grid), Full)
+	if !strings.Contains(got, "row: C-2 | | View:\n  button \"View\" @e1 col:\"Report\"") {
+		t.Errorf("the row is not printed cell by cell:\n%s", got)
+	}
+}
+
+// The registry keeps each ref's column, so a rebind can insist on it.
+func TestTableColumnRecorded(t *testing.T) {
+	b := newFake()
+	tr := b.build(reportTable(b, headerRow(b, "Policy No", "Insured", "Insured Copy", "Agent Copy"), reportRows[2]))
+	for _, mode := range []Mode{Interactive, Full} {
+		reg := NewRegistry()
+		reg.Observe(tr.Docs)
+		Render(tr, reg, RenderOptions{Seq: 1, Mode: mode})
+		for ref, want := range map[int]string{1: "Policy No", 2: "Insured Copy", 3: "Agent Copy"} {
+			e, _ := reg.Lookup(ref)
+			if e.Column != want || (ref > 1 && !e.Unique) {
+				t.Errorf("mode %v @e%d: column %q unique %v, want %q and unique", mode, ref, e.Column, e.Unique, want)
+			}
+		}
+	}
+	col := ColumnFinder()
+	tr.Walk(func(n *Node) {
+		if n.Role == "link" && n.Name == "PDF" && col(n) == "" {
+			t.Errorf("ColumnFinder found no column for a PDF link")
+		}
+	})
+}

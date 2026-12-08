@@ -10,7 +10,8 @@ All notable changes to Reya Browser are recorded here. The format follows
 ### Changed
 
 - `snapshot` labels an element in a table cell with the header of its column, `col:"<header>"`: in `full` mode always, in `interactive` mode when it shares its name with another element. Spanned headers and cells (`colspan`, `rowspan` and their ARIA forms) are laid out the way a browser lays them out; when the column cannot be told for certain, no label is given ([docs/concepts.md](docs/concepts.md#snapshots-and-refs)).
-- In `full` mode a table row that holds elements prints as `row: <cells>:`, its cells in order with empty ones included, and lists the elements under it.
+- In `full` mode a table row that holds elements prints as `row: <cells>:`, its cells in order with empty ones included, and lists the elements under it. When a row line has to shorten a long cell (in any row, with elements or not), the cells' full text is printed under it, so `full` mode drops no text.
+- A ref to an element in a table cell is moved to a re-rendered element only if that element is in the same column. A row's "PDF" links under "Insured Copy" and "Agent Copy" each follow a re-render to the right link, and a ref is never moved to the other column's link.
 - An `in:` hint that would only repeat the element's own name is no longer given.
 
 ## [0.1.1] - 2026-12-07

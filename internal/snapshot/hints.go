@@ -78,7 +78,7 @@ func (r *renderer) hints() {
 		final[o.role+"\x00"+o.name+"\x00"+o.hints()]++
 	}
 	for _, o := range r.refs {
-		r.reg.SetHint(o.ref, o.hints(), final[o.role+"\x00"+o.name+"\x00"+o.hints()] == 1)
+		r.reg.SetHint(o.ref, o.hints(), r.controlColumn(o.n), final[o.role+"\x00"+o.name+"\x00"+o.hints()] == 1)
 	}
 }
 
