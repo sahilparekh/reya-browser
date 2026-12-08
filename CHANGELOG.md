@@ -5,6 +5,14 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [Unreleased]
+
+### Changed
+
+- `snapshot` labels an element in a table cell with the header of its column, `col:"<header>"`: in `full` mode always, in `interactive` mode when it shares its name with another element. Spanned headers and cells (`colspan`, `rowspan` and their ARIA forms) are laid out the way a browser lays them out; when the column cannot be told for certain, no label is given ([docs/concepts.md](docs/concepts.md#snapshots-and-refs)).
+- In `full` mode a table row that holds elements prints as `row: <cells>:`, its cells in order with empty ones included, and lists the elements under it.
+- An `in:` hint that would only repeat the element's own name is no longer given.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added

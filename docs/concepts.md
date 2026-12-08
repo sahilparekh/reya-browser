@@ -87,6 +87,17 @@ link "Learn more" @e1
   to `click`, as a key of `fill`'s `fields`, and so on. CSS selectors and `text=Label` work too.
 - `snapshot` has two modes: `interactive` (the default: what can be acted on) and `full` (all
   text). `scope` and `query` narrow it; `max_tokens` caps its size.
+- When several elements share a name, each gets a hint that tells them apart: the label of its
+  section (`in:"Billing"`), its `id:` or `testid:`, or, for an element in a table cell, the
+  header of its column (`col:"Agent Copy"`). In `full` mode every element in a table cell
+  carries its column, and a row that holds elements prints its cells in order, empty ones
+  included, with the elements under it:
+
+  ```text
+  row: 34567 | Acme LLC | | PDF:
+    link "34567" @e3 col:"Policy No"
+    link "PDF" @e4 col:"Agent Copy"
+  ```
 - Actions return what changed: by default a diff against the previous snapshot (`observe:
   "diff"`), or a whole snapshot (`"snapshot"`), or nothing (`"none"`). A new `snapshot` call is
   rarely needed.

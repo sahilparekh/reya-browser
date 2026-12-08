@@ -10,7 +10,10 @@ import (
 // cart" on every product card), or a control has no name, its line gets a
 // short hint: the label of the nearest container that holds only that one
 // control (in:"Blue mug"), else an identifying attribute (id:, name:,
-// testid:), else an icon class.
+// testid:), else an icon class. A control in a table cell also gets its
+// column (col:"Agent Copy"): when alike controls share a name, and in full
+// mode always, since that mode prints each row's text on a line of its own
+// and the column is what links a control to it (see table.go).
 
 // hints computes hints for the refs of one render and records uniqueness in
 // the registry.
@@ -36,7 +39,12 @@ func (r *renderer) hints() {
 			}
 		}
 		for _, o := range g {
-			o.hint = inHint(o.n, count, len(g) > 1)
+			var from *Node
+			o.hint, from = inHint(o.n, count, len(g) > 1)
+			if from != nil && from.Role == "row" && r.o.Mode == Full {
+				// Full mode prints the row's text on the line just above.
+				o.hint = ""
+			}
 			if o.hint == "" {
 				o.hint = attrHint(o.n)
 			}
@@ -53,15 +61,47 @@ func (r *renderer) hints() {
 					}
 				}
 			}
+			for _, o := range g {
+				o.col = r.colHint(o)
+			}
+		}
+	}
+	if r.o.Mode == Full {
+		for _, o := range r.refs {
+			if o.col == "" {
+				o.col = r.colHint(o)
+			}
 		}
 	}
 	final := map[string]int{}
 	for _, o := range r.refs {
-		final[o.role+"\x00"+o.name+"\x00"+o.hint]++
+		final[o.role+"\x00"+o.name+"\x00"+o.hints()]++
 	}
 	for _, o := range r.refs {
-		r.reg.SetHint(o.ref, o.hint, final[o.role+"\x00"+o.name+"\x00"+o.hint] == 1)
+		r.reg.SetHint(o.ref, o.hints(), final[o.role+"\x00"+o.name+"\x00"+o.hints()] == 1)
 	}
+}
+
+// colHint returns col:"<header>" for a control in a table cell, "" when its
+// column is unknown or says no more than its own name.
+func (r *renderer) colHint(o *out) string {
+	col := r.controlColumn(o.n)
+	if col == "" || strings.EqualFold(col, o.name) {
+		return ""
+	}
+	return "col:" + strconv.Quote(col)
+}
+
+// hints returns a line's hints as printed: the container or attribute hint,
+// then the column.
+func (o *out) hints() string {
+	switch {
+	case o.hint == "":
+		return o.col
+	case o.col == "":
+		return o.hint
+	}
+	return o.hint + " " + o.col
 }
 
 // labelRoles are containers whose own accessible name is a good label.
@@ -72,25 +112,29 @@ var labelRoles = map[string]bool{
 }
 
 // inHint returns in:"<label>" from the nearest ancestor that holds no other
-// member of the group (when shared is true) and has a label.
-func inHint(n *Node, count map[*Node]int, shared bool) string {
+// member of the group (when shared is true) and has a label, and that
+// ancestor. A label that only repeats the control's own name (the cell around
+// a "PDF" link, named "PDF" from its content) tells nothing apart and is passed
+// over for the next container up.
+func inHint(n *Node, count map[*Node]int, shared bool) (string, *Node) {
+	own := nameText(n.Name, maxHint)
 	depth := 0
 	for a := n.Parent; a != nil && depth < 10; a = a.Parent {
 		depth++
 		if a.Role == "Iframe" || a.Role == "RootWebArea" {
-			return ""
+			return "", nil
 		}
 		if shared && count[a] > 1 {
-			return ""
+			return "", nil
 		}
-		if l := ancestorLabel(a, n); l != "" {
-			return "in:" + strconv.Quote(l)
+		if l := ancestorLabel(a, n); l != "" && !strings.EqualFold(l, own) {
+			return "in:" + strconv.Quote(l), a
 		}
 		if !shared && depth >= 4 {
-			return ""
+			return "", nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // ancestorLabel returns a's name when it is a labelled container, else the
