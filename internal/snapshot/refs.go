@@ -53,7 +53,12 @@ type Entry struct {
 	// Scope is the node's nearest named ancestor, landmark or dialog
 	// ("dialog \"Delete file\""), recorded when the ref was printed. A
 	// rebind must find the replacement in the same scope.
-	Scope    string
+	Scope string
+	// Column is the header of the table column the node sat in when the
+	// ref was last printed, "" outside a table. Alike controls in a row
+	// ("PDF" under "Insured Copy" and under "Agent Copy") are told apart by
+	// it alone, so a rebind must find the replacement in the same column.
+	Column   string
 	LastSnap int
 	State    State
 	// NextURL is the URL of the document that replaced this ref's
@@ -269,11 +274,13 @@ func (r *Registry) AssignKey(k NodeKey, sessionID, role, name string) int {
 
 // SetHint records a ref's disambiguation hint and whether it was unique in
 // its snapshot.
-func (r *Registry) SetHint(ref int, hint string, unique bool) {
+// SetHint records the hint a ref was printed with, the table column it sat
+// in, and whether that made it unique.
+func (r *Registry) SetHint(ref int, hint, column string, unique bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e := r.byRef[ref]; e != nil {
-		e.Hint, e.Unique = hint, unique
+		e.Hint, e.Column, e.Unique = hint, column, unique
 	}
 }
 

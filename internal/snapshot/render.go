@@ -278,10 +278,16 @@ func (r *renderer) emit(n *Node) []*out {
 			// Every row prints its cells in order, empty ones included, so
 			// which column a control or a blank sits in stays readable. A
 			// row's controls are listed under it, each with its column; its
-			// text lines would only repeat the row's.
+			// text lines would only repeat the row's, unless the row line had
+			// to shorten a cell: then they stay, so full mode loses no text.
+			text, cut := rowText(n)
 			o := r.line(n)
-			o.text = "row: " + rowText(n)
-			o.kids = keepRefs(kids)
+			o.text = "row: " + text
+			if cut {
+				o.kids = kids
+			} else {
+				o.kids = keepRefs(kids)
+			}
 			return []*out{o}
 		case "table", "list", "article", "figure", "group", "tabpanel":
 			if n.Name != "" && len(kids) > 0 {
@@ -314,12 +320,28 @@ func hasRefs(list []*out) bool {
 	return false
 }
 
-func rowText(n *Node) string {
-	var cells []string
-	for _, c := range n.Children {
-		cells = append(cells, subtreeOrName(c, 40))
+// maxCell is how much of a cell a row line prints.
+const maxCell = 40
+
+// rowText returns a row's cells joined in order, and whether any text was
+// shortened to fit. Cells are found through wrappers, as columns are (see
+// cells in table.go); a row with no cells joins its children.
+func rowText(n *Node) (string, bool) {
+	cs := cells(n)
+	if len(cs) == 0 {
+		cs = n.Children
 	}
-	return cleanText(strings.Join(cells, " | "), maxText)
+	var parts []string
+	cut := false
+	for _, c := range cs {
+		whole := subtreeOrName(c, maxText+1)
+		part := cleanText(whole, maxCell)
+		cut = cut || part != whole
+		parts = append(parts, part)
+	}
+	joined := cleanText(strings.Join(parts, " | "), 0)
+	text := cleanText(joined, maxText)
+	return text, cut || text != joined
 }
 
 func subtreeOrName(n *Node, max int) string {

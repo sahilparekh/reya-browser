@@ -207,6 +207,14 @@ func (r *renderer) column(c *Node) string {
 	return label
 }
 
+// ColumnFinder returns a function that gives the header of the table column
+// a control sits in, "" when it is not in one or the column is not certain.
+// Table layouts are cached across its calls, so use one per tree.
+func ColumnFinder() func(*Node) string {
+	r := &renderer{}
+	return r.controlColumn
+}
+
 // controlColumn returns the column of the table cell that holds control n
 // (or that n is), "" when n is not in one.
 func (r *renderer) controlColumn(n *Node) string {

@@ -250,8 +250,8 @@ func (p *Page) resolveNode(ctx context.Context, sess *cdp.Session, k snapshot.No
 
 // rebind looks for the replacement of a removed node: when the old ref was
 // unique in its snapshot and exactly one visible node in the same document
-// has the same role, name and scope (nearest named ancestor, landmark or
-// dialog), the ref moves to it (a re-render replaced the node). A control
+// has the same role, name, scope (nearest named ancestor, landmark or
+// dialog) and table column, the ref moves to it (a re-render replaced the node). A control
 // whose name reads like an irreversible action is never rebound without a
 // scope to match. Otherwise the ref is stale.
 func (p *Page) rebind(ctx context.Context, e snapshot.Entry, sess *cdp.Session) (*handle, error) {
@@ -267,9 +267,11 @@ func (p *Page) rebind(ctx context.Context, e snapshot.Entry, sess *cdp.Session) 
 		return nil, err
 	}
 	var match []*snapshot.Node
+	column := snapshot.ColumnFinder()
 	t.Walk(func(n *snapshot.Node) {
 		if n.Key.FrameID == e.Key.FrameID && n.Key.LoaderID == e.Key.LoaderID && n.Interactive && n.Visible &&
-			snapshot.DisplayRole(n) == e.Role && snapshot.CleanName(n.Name) == e.Name && snapshot.ScopeOf(n) == e.Scope {
+			snapshot.DisplayRole(n) == e.Role && snapshot.CleanName(n.Name) == e.Name && snapshot.ScopeOf(n) == e.Scope &&
+			column(n) == e.Column {
 			match = append(match, n)
 		}
 	})

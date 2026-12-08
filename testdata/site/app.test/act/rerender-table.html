@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Rerender table</title></head>
+<body>
+<h1>Documents</h1>
+<!-- Both document buttons in the row read "PDF": only the column tells them
+     apart. Every click redraws the table, replacing every node. -->
+<div id="app"></div>
+<output id="log" hidden>[]</output>
+<script>
+var state = {insured: true};
+var events = [];
+function log(type, target){ events.push({type:type, target:target}); document.getElementById('log').textContent = JSON.stringify(events); }
+function doc(kind, live){
+  // A copy on hold keeps its text but is no longer a button.
+  return '<td>' + (live ? '<button class="doc" data-kind="' + kind + '">PDF</button>' : '<span>PDF</span>') + '</td>';
+}
+function render(){
+  document.getElementById('app').innerHTML =
+    '<table><thead><tr><th>Policy No</th><th>Insured</th><th>Insured Copy</th><th>Agent Copy</th></tr></thead>' +
+    '<tbody><tr><td>12345</td><td>John Doe</td>' + doc('insured', state.insured) + doc('agent', true) + '</tr></tbody></table>' +
+    '<button id="tick">Tick</button> <button id="hold">Hold insured copy</button>';
+}
+document.getElementById('app').addEventListener('click', function(e){
+  var t = e.target;
+  if (t.classList.contains('doc')) { log('click', t.dataset.kind); render(); }
+  else if (t.id === 'tick') { log('click', 'tick'); render(); }
+  else if (t.id === 'hold') { state.insured = false; log('click', 'hold'); render(); }
+});
+render();
+</script>
+</body>
+</html>

@@ -40,6 +40,7 @@ func TestBrowserSnapshot(t *testing.T) {
 		{"ShadowDOM", testShadowDOM},
 		{"Frames", testFrames},
 		{"Rerender", testRerender},
+		{"RerenderTableColumn", testRerenderTableColumn},
 	})
 }
 
@@ -415,6 +416,49 @@ func testFrames(t *testing.T, e *env) {
 	var card string
 	if err := p.o.Worlds.CallValue(ctx, p.childFrames(p.s)[0], "", `function(){return document.getElementById('card').value}`, nil, &card); err != nil || card != "4111 1111" {
 		t.Errorf("card = %q %v", card, err)
+	}
+}
+
+// Alike controls in a table row are told apart by their column alone, so a
+// ref follows a redraw to the control in its own column, and never to the one
+// left in another column.
+func testRerenderTableColumn(t *testing.T, e *env) {
+	p := e.open(t, site+"/act/rerender-table.html")
+	ctx := tctx(t)
+	txt := snap(t, p, SnapshotOptions{})
+	insured := refFor(t, txt, `col:"Insured Copy"`)
+	agent := refFor(t, txt, `col:"Agent Copy"`)
+	if insured == agent {
+		t.Fatalf("one ref for both copies:\n%s", txt)
+	}
+	clicks := func() []string {
+		var out []string
+		for _, x := range pageLog(t, p, p.s, "") {
+			out = append(out, fmt.Sprint(x["target"]))
+		}
+		return out
+	}
+
+	// Both copies were redrawn: the ref finds the copy in its own column.
+	mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: "#tick"}}))
+	r := mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: insured}}))
+	if !hasNotice(r, "ref_rebound") {
+		t.Errorf("no rebind: %+v", r.Notices)
+	}
+	if got := clicks(); len(got) != 2 || got[1] != "insured" {
+		t.Errorf("clicks = %v, want [tick insured]", got)
+	}
+
+	// The insured copy is gone, its text left in place, so the row reads as
+	// before: the ref must not move to the agent copy, the one "PDF" button
+	// left in the row.
+	txt = snap(t, p, SnapshotOptions{})
+	insured = refFor(t, txt, `col:"Insured Copy"`)
+	mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: "#hold"}}))
+	r = p.Click(ctx, ClickOptions{Locator: Locator{Target: insured}})
+	mustFail(t, r, action.CodeStaleRef)
+	if got := clicks(); len(got) != 3 || got[2] != "hold" {
+		t.Errorf("clicks = %v, want [tick insured hold]", got)
 	}
 }
 
