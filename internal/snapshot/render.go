@@ -102,6 +102,7 @@ type out struct {
 	value  string
 	url    string
 	hint   string
+	col    string // col:"<header>" for a control in a table cell
 	suffix string // "(host)" for frames
 	text   string // preformatted text (full-mode text runs, rows)
 	kind   LineKind
@@ -113,6 +114,8 @@ type renderer struct {
 	reg  *Registry
 	refs []*out
 	base string // origin of the top document, for relative URLs
+	// grids caches each table's layout (see table.go); nil when too large.
+	grids map[*Node]*grid
 }
 
 // Render turns a tree into lines, minting refs through reg. It applies no
@@ -272,11 +275,14 @@ func (r *renderer) emit(n *Node) []*out {
 			o.kids = kids
 			return []*out{o}
 		case "row":
-			if !hasRefs(kids) {
-				o := r.line(n)
-				o.text = "row: " + rowText(n)
-				return []*out{o}
-			}
+			// Every row prints its cells in order, empty ones included, so
+			// which column a control or a blank sits in stays readable. A
+			// row's controls are listed under it, each with its column; its
+			// text lines would only repeat the row's.
+			o := r.line(n)
+			o.text = "row: " + rowText(n)
+			o.kids = keepRefs(kids)
+			return []*out{o}
 		case "table", "list", "article", "figure", "group", "tabpanel":
 			if n.Name != "" && len(kids) > 0 {
 				o := r.line(n)
@@ -420,9 +426,9 @@ func (o *out) format() string {
 		b.WriteString(" → ")
 		b.WriteString(o.url)
 	}
-	if o.hint != "" {
+	if h := o.hints(); h != "" {
 		b.WriteString(" ")
-		b.WriteString(o.hint)
+		b.WriteString(h)
 	}
 	if o.suffix != "" {
 		b.WriteString(" ")

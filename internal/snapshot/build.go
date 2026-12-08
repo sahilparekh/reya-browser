@@ -112,7 +112,8 @@ func (dd *domDoc) attrs(ni int) map[string]string {
 		k := strings.ToLower(dd.str(a[ni][i]))
 		switch k {
 		case "id", "name", "data-testid", "data-test", "data-qa", "data-test-id", "type", "maxlength",
-			"autocomplete", "class", "aria-label", "placeholder", "title", "src":
+			"autocomplete", "class", "aria-label", "placeholder", "title", "src",
+			"colspan", "aria-colspan", "rowspan", "aria-rowspan": // a table cell's spans, to find its column
 			if out == nil {
 				out = map[string]string{}
 			}

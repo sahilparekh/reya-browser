@@ -3,6 +3,7 @@ package snapshot
 import (
 	"context"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,36 @@ main:
 		full, _ := load(t, "dup.html", Full, "Open details")
 		if !strings.Contains(full, "Ana") || !strings.Contains(full, "row:") && !strings.Contains(full, "text:") {
 			t.Errorf("full mode lacks text:\n%s", full)
+		}
+	})
+	t.Run("Table", func(t *testing.T) {
+		full, _ := load(t, "table.html", Full, "Agent Copy", "C-2")
+		t.Log("\n" + full)
+		for _, w := range []string{
+			// An empty cell keeps its place, and each "PDF" names its column.
+			`row: 23456 \| Jane Roe \| PDF \|:\n  link "23456" @e\d+ col:"Policy No"\n  link "PDF" @e\d+ col:"Insured Copy"\n`,
+			`row: 34567 \| Acme LLC \| \| PDF:\n  link "34567" @e\d+ col:"Policy No"\n  link "PDF" @e\d+ col:"Agent Copy"\n`,
+			// Grouped headers give the lower, specific label; a header over
+			// both header rows still labels its own column.
+			`row: 56789 \| \| Open:\n  link "56789" @e\d+ col:"Policy"\n  link "Open" @e\d+ col:"Agent Copy"\n`,
+			`row: 67890 \| Open \|:\n  link "67890" @e\d+ col:"Policy"\n  link "Open" @e\d+ col:"Insured Copy"\n`,
+			// An ARIA grid lines up the same way.
+			`row: C-1 \| View \|:\n  button "View" @e\d+ col:"Photo"\n`,
+			`row: C-2 \| \| View:\n  button "View" @e\d+ col:"Report"\n`,
+		} {
+			if !regexp.MustCompile(w).MatchString(full) {
+				t.Errorf("full mode lacks %q", w)
+			}
+		}
+		inter, _ := load(t, "table.html", Interactive, "Agent Copy", "View")
+		t.Log("\n" + inter)
+		for _, w := range []string{`col:"Insured Copy"`, `col:"Agent Copy"`, `col:"Photo"`, `col:"Report"`} {
+			if !strings.Contains(inter, w) {
+				t.Errorf("interactive mode lacks %q", w)
+			}
+		}
+		if strings.Contains(inter, "row:") || strings.Contains(inter, `in:"PDF"`) {
+			t.Errorf("interactive mode printed rows or a hint that repeats the name:\n%s", inter)
 		}
 	})
 	t.Run("Large", func(t *testing.T) {

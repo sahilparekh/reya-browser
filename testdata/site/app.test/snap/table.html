@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Activity</title></head>
+<body>
+<h1>Activity report</h1>
+<!-- Every document link reads "PDF": only the column says which copy it is,
+     and an empty cell says that copy is missing. -->
+<table>
+  <thead><tr><th>Policy No</th><th>Insured</th><th>Insured Copy</th><th>Agent Copy</th></tr></thead>
+  <tbody>
+    <tr><td><a href="#p23456">23456</a></td><td>Jane Roe</td><td><a href="#i23456">PDF</a></td><td></td></tr>
+    <tr><td><a href="#p34567">34567</a></td><td>Acme LLC</td><td></td><td><a href="#a34567">PDF</a></td></tr>
+    <tr><td><a href="#p12345">12345</a></td><td>John Doe</td><td><a href="#i12345">PDF</a></td><td><a href="#a12345">PDF</a></td></tr>
+  </tbody>
+</table>
+
+<h2>Grouped</h2>
+<table>
+  <thead>
+    <tr><th rowspan="2">Policy</th><th colspan="2">Documents</th></tr>
+    <tr><th>Insured Copy</th><th>Agent Copy</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="#p56789">56789</a></td><td></td><td><a href="#a56789">Open</a></td></tr>
+    <tr><td><a href="#p67890">67890</a></td><td><a href="#i67890">Open</a></td><td></td></tr>
+  </tbody>
+</table>
+
+<h2>Grid</h2>
+<div role="grid" aria-label="Claims">
+  <div role="row"><div role="columnheader">Claim</div><div role="columnheader">Photo</div><div role="columnheader">Report</div></div>
+  <div role="row"><div role="gridcell">C-1</div><div role="gridcell"><button>View</button></div><div role="gridcell"></div></div>
+  <div role="row"><div role="gridcell">C-2</div><div role="gridcell"></div><div role="gridcell"><button>View</button></div></div>
+</div>
+</body>
+</html>
