@@ -223,13 +223,19 @@ var (
 )
 
 // sec14Same reports whether two outputs are the same but for what counts on by itself (the
-// place in the event log, the number of a snapshot) and the one notice that says a secret was
-// added, which every session gets once whatever its pages hold.
+// place in the event log, the number of a snapshot), the one notice that says a secret was
+// added, which every session gets once whatever its pages hold, and the notices about the
+// page's own loading (the browser's request for /favicon.ico, which the test site answers 404):
+// each is given once, with whichever result comes first after it happens, so a slow machine
+// gives them with the first read and a fast one with the open before it.
 func sec14Same(a, b string) bool {
 	norm := func(s string) string {
 		var keep []string
 		for _, l := range strings.Split(s, "\n") {
-			if !strings.HasPrefix(l, "! secrets.changed:") {
+			switch {
+			case strings.HasPrefix(l, "! secrets.changed:"):
+			case strings.HasPrefix(l, "! network.failed:"), strings.HasPrefix(l, "! console.errors:"):
+			default:
 				keep = append(keep, l)
 			}
 		}
