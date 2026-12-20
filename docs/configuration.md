@@ -222,6 +222,7 @@ The tables are generated from the configuration code by `go run ./docs/gen` (key
 |---|---|---|---|---|
 | `dashboard.enabled` | boolean | `true` | `REYA_BROWSER_DASHBOARD_ENABLED` | `enabled` serves the dashboard. |
 | `dashboard.allow_remote` | boolean | `false` | `REYA_BROWSER_DASHBOARD_ALLOW_REMOTE` | `allow_remote` serves it on a listener that is not loopback (server.allow_remote). It is plain HTTP: use it only behind a network you trust, or reach it through an SSH tunnel. |
+| `dashboard.login_same_site` | boolean | `false` | `REYA_BROWSER_DASHBOARD_LOGIN_SAME_SITE` | `login_same_site` lets the one-time sign-in link be followed from a page on the same site as the dashboard (the same registrable domain and scheme, such as another port of this host), not only opened directly. Links on other sites are still refused. Turn it on only when every page on that site is yours. |
 
 ## live
 

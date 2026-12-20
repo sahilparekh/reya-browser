@@ -614,3 +614,79 @@ func TestAssetsAreSelfContained(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A sign-in link followed from a page on the dashboard's own site (another port of the host) is
+// refused unless dashboard.login_same_site is on; other sites are refused either way, and the
+// code stays one-time and short-lived.
+func TestSignInFromSameSite(t *testing.T) {
+	follow := func(e *env, path, site string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+path, nil)
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		res, err := noRedirect().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	withOption := func(on bool) *env {
+		be := &fakeBackend{}
+		h := New(Options{Backend: be, Version: "test", LoginSameSite: on})
+		srv := httptest.NewServer(h)
+		t.Cleanup(func() {
+			srv.Close()
+			h.Close()
+		})
+		return &env{t: t, h: h, be: be, srv: srv, origin: srv.URL}
+	}
+
+	// Off (the default): refused, and the code is not spent.
+	e := withOption(false)
+	path, _ := e.h.NewLogin("s_1")
+	if res := follow(e, path, "same-site"); res.StatusCode != http.StatusForbidden || len(res.Cookies()) != 0 {
+		t.Fatalf("same-site sign-in by default: %d %v", res.StatusCode, res.Cookies())
+	}
+	if res := follow(e, path, ""); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("the refused click spent the code: %d", res.StatusCode)
+	}
+
+	// On: other sites are still refused, and do not spend the code.
+	e = withOption(true)
+	path, _ = e.h.NewLogin("s_1")
+	if res := follow(e, path, "cross-site"); res.StatusCode != http.StatusForbidden || len(res.Cookies()) != 0 {
+		t.Fatalf("cross-site sign-in with the option: %d %v", res.StatusCode, res.Cookies())
+	}
+	// The same site signs in, with the same cookie as a direct visit.
+	res := follow(e, path, "same-site")
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/ui/#/s/s_1" {
+		t.Fatalf("same-site sign-in with the option: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	var c *http.Cookie
+	for _, k := range res.Cookies() {
+		if k.Name == CookieName {
+			c = k
+		}
+	}
+	if c == nil || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/ui" {
+		t.Fatalf("cookie %+v", c)
+	}
+	// The option changes the sign-in link only: other routes still want the same origin.
+	if a := e.do("POST", "/ui/api/sessions/s_1/pause", "", c, true, map[string]string{"Sec-Fetch-Site": "same-site"}); a.status != 403 || a.code != "FORBIDDEN_ORIGIN" {
+		t.Fatalf("same-site action with the option: %d %s", a.status, a.body)
+	}
+	// A used code is refused.
+	if res := follow(e, path, "same-site"); res.StatusCode != http.StatusUnauthorized || len(res.Cookies()) != 0 {
+		t.Fatalf("second use: %d", res.StatusCode)
+	}
+	// So is an expired one.
+	path, _ = e.h.NewLogin("")
+	e.h.auth.mu.Lock()
+	e.h.auth.now = func() time.Time { return time.Now().Add(CodeTTL + time.Second) }
+	e.h.auth.mu.Unlock()
+	if res := follow(e, path, "same-site"); res.StatusCode != http.StatusUnauthorized || len(res.Cookies()) != 0 {
+		t.Fatalf("expired code: %d", res.StatusCode)
+	}
+}

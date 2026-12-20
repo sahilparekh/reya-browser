@@ -549,6 +549,11 @@ type Dashboard struct {
 	// AllowRemote serves it on a listener that is not loopback (server.allow_remote). It is
 	// plain HTTP: use it only behind a network you trust, or reach it through an SSH tunnel.
 	AllowRemote bool `toml:"allow_remote"`
+	// LoginSameSite lets the one-time sign-in link be followed from a page on the same site as
+	// the dashboard (the same registrable domain and scheme, such as another port of this
+	// host), not only opened directly. Links on other sites are still refused. Turn it on only
+	// when every page on that site is yours.
+	LoginSameSite bool `toml:"login_same_site"`
 }
 
 // Live configures the dashboard's live view of a session's tab.

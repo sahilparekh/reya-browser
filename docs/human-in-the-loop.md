@@ -143,6 +143,7 @@ are not events, are not stored, and no tool or agent route returns them. Setting
 [dashboard]
 enabled = true          # serve /ui on the service's TCP listener
 allow_remote = false    # serve it on listeners that are not loopback too
+login_same_site = false # accept the sign-in link clicked on a page of the dashboard's own site
 
 [live]
 fps = 10                # frames per second at most (1-30)
@@ -157,6 +158,8 @@ private_takeover = true # hide the page from agents while you have a session
 
 - **Sign-in:** a browser signs in with a link that works once, within two minutes. Only the operator token makes
   that link, and agents never hold it. The link is printed only to a terminal, or opened with `--open`.
+  It must be opened directly: followed from a web page it is refused, except from a page of the dashboard's own
+  site when `dashboard.login_same_site = true` (see [Remote access](remote-access.md#the-dashboard)).
 - **Cookie:** the sign-in sets an HttpOnly, SameSite=Strict cookie for `/ui`. The service keeps its digest in memory
   only, so restarting the service signs every browser out.
 - **No tokens:** dashboard routes refuse bearer tokens, the agent token and the operator token alike.

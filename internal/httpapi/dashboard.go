@@ -55,9 +55,10 @@ func newDashboard(svc *runtime.Service, o Options) Dashboard {
 		Backend: dashboard.ServiceBackend(svc, cfg.Live.PrivateTakeover),
 		Live: live.Options{FPS: cfg.Live.FPS, Quality: cfg.Live.Quality, MaxWidth: cfg.Live.MaxWidth,
 			MaxHeight: cfg.Live.MaxHeight, MaxViewers: cfg.Live.MaxViewers},
-		AllowRemote: cfg.Dashboard.AllowRemote,
-		Version:     o.Version,
-		Logger:      o.Logger,
+		AllowRemote:   cfg.Dashboard.AllowRemote,
+		LoginSameSite: cfg.Dashboard.LoginSameSite,
+		Version:       o.Version,
+		Logger:        o.Logger,
 	})
 }
 

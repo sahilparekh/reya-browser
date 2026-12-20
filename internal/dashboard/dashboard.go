@@ -72,6 +72,9 @@ type Options struct {
 	Live live.Options
 	// AllowRemote serves requests that came in on a listener that is not loopback.
 	AllowRemote bool
+	// LoginSameSite lets the sign-in link be followed from a page on the dashboard's own site
+	// (Sec-Fetch-Site: same-site), not only opened directly.
+	LoginSameSite bool
 	// Version is shown in the page.
 	Version string
 	// Logger receives diagnostics. Request bodies are never logged.
@@ -277,8 +280,11 @@ func (h *Handler) guardAPI(fn http.HandlerFunc) http.HandlerFunc {
 // login trades a one-time code for the dashboard cookie, then sends the browser on to a URL
 // without the code.
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
-	switch fetchSite(r) {
-	case "", "none", "same-origin":
+	switch site := fetchSite(r); {
+	case site == "", site == "none", site == "same-origin":
+	case site == "same-site" && h.o.LoginSameSite:
+		// A page on this host's own site (dashboard.login_same_site), such as the operator's
+		// program on another port, which shows the person the link.
 	default:
 		// A link on another site must not sign this browser in to someone else's dashboard.
 		h.signedOutPage(w, http.StatusForbidden, "Open the sign-in link directly, not from another web page.")
