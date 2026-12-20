@@ -227,7 +227,9 @@ class Client(_Tools[Session]):
     by default) expires; :meth:`ping` keeps it alive.
 
     Args:
-        base_url: The service's URL, e.g. ``http://127.0.0.1:9333`` or ``https://browser.example.com:9333``.
+        base_url: The service's URL, e.g. ``http://127.0.0.1:9333``, ``https://browser.example.com:9333``
+            or ``unix:///path/to/rb.sock`` (its Unix socket, on the service's machine). With none,
+            and no ``REYA_BROWSER_URL``, the running service's socket is used, else its TCP address.
         token: The agent token. Never printed or logged by this client.
         token_file: A file holding the agent token, read with the same checks as the service.
         api_key: An API key (``rbk_...``) instead of the token, for use from other machines.

@@ -81,7 +81,9 @@ try {
   `session`, `profile`, `secret`, `human` and `record`, with typed arguments and result types.
 - **Connection and credentials.** They find the running service and its agent token the way the
   CLI does, introduce themselves as an API client (the `X-Reya-Client` handshake), and end the
-  client when closed, which closes the sessions it still holds. See "Connecting" in each README
+  client when closed, which closes the sessions it still holds. The Python client also takes
+  the service's Unix socket (`unix:///path/to/rb.sock`, or by default when the service runs on
+  this machine), which stays local behind a proxy on the same machine. See "Connecting" in each README
   ([Python](../sdk/python/README.md#connecting), [TypeScript](../sdk/typescript/README.md#connecting)).
 - **Remote use.** From another machine they take an API key and the service's `https://` address,
   verify TLS (with an extra CA file if needed), and refuse to send a credential over plain HTTP to

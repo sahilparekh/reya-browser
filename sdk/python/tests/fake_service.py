@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import socket
+import socketserver
 import ssl
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +29,22 @@ class Recorded:
 
     def json(self) -> Any:
         return json.loads(self.body) if self.body else None
+
+
+# "unix" makes every FakeService without TLS listen on a Unix socket (see test_unix.py).
+TRANSPORT = "tcp"
+
+
+class _UnixHTTPServer(ThreadingHTTPServer):
+    address_family = getattr(socket, "AF_UNIX", socket.AF_INET)
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", 0
+
+    def get_request(self) -> Any:
+        conn, _ = super().get_request()
+        return conn, ("unix", 0)  # the handler wants an address pair
 
 
 Handler = Callable[["Exchange"], None]
@@ -148,14 +169,23 @@ class FakeService:
 
             do_GET = do_POST = do_DELETE = do_PUT = _serve
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self._dir = ""
+        if TRANSPORT == "unix" and tls is None:
+            # A short directory: a socket path must stay under ~100 bytes.
+            self._dir = tempfile.mkdtemp(prefix="rbs-")
+            self.server = _UnixHTTPServer(os.path.join(self._dir, "rb.sock"), H)  # type: ignore[arg-type]
+        else:
+            self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
         self.server.block_on_close = False
         self.server.handle_error = lambda *a: None  # type: ignore[method-assign] # quiet: tests check the client's side
         if tls is not None:
             # The handshake runs in the handler's thread, on its first read.
             self.server.socket = tls.wrap_socket(self.server.socket, server_side=True, do_handshake_on_connect=False)
-        self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.server.server_address[1])
+        if self._dir:
+            self.url = "unix://" + os.path.join(self._dir, "rb.sock")
+        else:
+            self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.server.server_address[1])
         self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self._thread.start()
 
@@ -192,3 +222,5 @@ class FakeService:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        if self._dir:
+            shutil.rmtree(self._dir, ignore_errors=True)

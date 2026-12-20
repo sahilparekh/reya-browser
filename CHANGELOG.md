@@ -5,6 +5,18 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [Unreleased]
+
+### Added
+
+- **Python SDK over the Unix socket:** `Client` and `AsyncClient` take `unix:///absolute/path/rb.sock` as `base_url` or `REYA_BROWSER_URL`. A request over the socket is always local, so a program on the service's machine keeps working when `server.trusted_proxies` lists a proxy on that machine (Tailscale Serve, nginx) and loopback TCP counts as remote ([sdk/python/README.md](sdk/python/README.md#connecting)).
+- `dashboard.login_same_site` (off by default): the dashboard's one-time sign-in link may be followed from a page on the dashboard's own site, such as the operator's program on another port of the same host. Links on other sites are still refused, and the link still works once, within two minutes ([docs/remote-access.md](docs/remote-access.md#the-dashboard)).
+- A worked example of the dashboard and live view behind Tailscale Serve ([docs/remote-access.md](docs/remote-access.md#a-proxy-on-this-machine-tailscale-serve)).
+
+### Changed
+
+- **Python SDK:** with no `base_url` and no `REYA_BROWSER_URL`, the client uses the Unix socket the running service recorded, when this user can connect to it, and its recorded TCP address otherwise. Pass `base_url="http://127.0.0.1:9333"` to keep TCP.
+
 ## [0.1.2] - 2026-12-10
 
 ### Changed

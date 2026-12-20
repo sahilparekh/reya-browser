@@ -151,6 +151,17 @@ class IntegrationTest(unittest.TestCase):
                 self.skipTest("no browser installed")
             raise
 
+    def test_found_over_the_socket_and_reachable_over_tcp(self) -> None:
+        # With nothing named, the client takes the socket the running service recorded; every
+        # other test here therefore drives the service over it.
+        with open(os.path.join(self.home, "run", "daemon.json")) as f:
+            state = json.load(f)
+        with Client() as rb:
+            self.assertEqual(rb.base_url, "unix://" + os.path.normpath(state["socket"]))
+            self.assertEqual(rb.version()["api"], 1)
+        with Client("http://" + state["http"]) as rb:
+            self.assertEqual(rb.version()["api"], 1)
+
     def test_tool_list_matches_catalog(self) -> None:
         with open(CATALOG) as f:
             want = json.load(f)["tools"]

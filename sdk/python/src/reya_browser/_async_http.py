@@ -12,8 +12,8 @@ import ssl
 import time
 from typing import AsyncIterator, Dict, Optional, Tuple
 
-from ._config import split_url
-from ._http import tls_failure
+from ._config import socket_path, split_url
+from ._http import tls_failure, unreachable
 from .errors import BAD_RESPONSE, ReyaConnectionError, ReyaError, ReyaTimeoutError
 
 log = logging.getLogger("reya_browser")
@@ -63,23 +63,21 @@ class AsyncTransport:
         self._scheme, self._host, self._port, self._prefix = split_url(url)
         self._connect_timeout = connect_timeout
         self._tls = tls
+        self._unix = socket_path(url)
 
     async def _connect(self) -> _Conn:
         ctx = (self._tls or ssl.create_default_context()) if self._scheme == "https" else None
         try:
-            r, w = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port, ssl=ctx, limit=1 << 20), self._connect_timeout
-            )
+            if self._unix is not None:
+                opening = asyncio.open_unix_connection(self._unix, limit=1 << 20)
+            else:
+                opening = asyncio.open_connection(self._host, self._port, ssl=ctx, limit=1 << 20)
+            r, w = await asyncio.wait_for(opening, self._connect_timeout)
         except (OSError, asyncio.TimeoutError) as e:
             tls_err = tls_failure(e, self.url)
             if tls_err is not None:
                 raise tls_err from None
-            reason = getattr(e, "strerror", None) or type(e).__name__
-            raise ReyaConnectionError(
-                "SERVICE_UNAVAILABLE",
-                f"cannot reach the service at {self.url} ({reason})",
-                "Is it running? Start it with `reya-browser start`, or pass base_url=.",
-            ) from None
+            raise unreachable(self.url, getattr(e, "strerror", None) or type(e).__name__) from None
         return _Conn(r, w)
 
     def _head(self, method: str, path: str, body: Optional[bytes], hdrs: Dict[str, str]) -> bytes:
@@ -92,7 +90,8 @@ class AsyncTransport:
                 raise ReyaError("INVALID_PARAMS", "a request header holds a line break or a control character")
         host = self._host if ":" not in self._host else f"[{self._host}]"
         default = 443 if self._scheme == "https" else 80
-        lines = [f"{method} {self._prefix}{path} HTTP/1.1", f"Host: {host}" + ("" if self._port == default else f":{self._port}")]
+        port = "" if self._unix is not None or self._port == default else f":{self._port}"
+        lines = [f"{method} {self._prefix}{path} HTTP/1.1", f"Host: {host}{port}"]
         for k, v in hdrs.items():
             lines.append(f"{k}: {v}")
         lines.append("Connection: close")

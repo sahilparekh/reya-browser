@@ -11,7 +11,7 @@ import time
 from typing import Callable, Dict, Iterator, Optional, Tuple
 
 from ._cancel import CancelToken
-from ._config import split_url
+from ._config import socket_path, split_url
 from .errors import BAD_RESPONSE, TLS_UNTRUSTED, ReyaCancelledError, ReyaConnectionError, ReyaError, ReyaTimeoutError
 
 log = logging.getLogger("reya_browser")
@@ -40,6 +40,33 @@ class _Abort:
                 pass
 
 
+class UnixConnection(http.client.HTTPConnection):
+    """HTTP over a Unix socket. The Host header is "localhost": the service ignores it there."""
+
+    def __init__(self, path: str, timeout: Optional[float]) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(self.timeout)
+            s.connect(self._path)
+        except BaseException:
+            s.close()
+            raise
+        self.sock = s
+
+
+def unreachable(url: str, reason: str) -> ReyaConnectionError:
+    """The error for a service that cannot be connected to."""
+    if socket_path(url) is not None:
+        hint = "Is it running, as this user? Start it with `reya-browser start`, or pass base_url= (the socket is server.socket)."
+    else:
+        hint = "Is it running? Start it with `reya-browser start`, or pass base_url=."
+    return ReyaConnectionError("SERVICE_UNAVAILABLE", f"cannot reach the service at {url} ({reason})", hint)
+
+
 def tls_failure(e: BaseException, url: str) -> Optional[ReyaConnectionError]:
     """The error for a failed TLS handshake, or None when e is not one."""
     if isinstance(e, ssl.SSLCertVerificationError):
@@ -64,9 +91,12 @@ class SyncTransport:
         self._scheme, self._host, self._port, self._prefix = split_url(url)
         self._connect_timeout = connect_timeout
         self._tls = tls
+        self._unix = socket_path(url)
 
     def _connection(self, timeout: Optional[float]) -> http.client.HTTPConnection:
         t = self._connect_timeout if timeout is None else min(timeout, self._connect_timeout)
+        if self._unix is not None:
+            return UnixConnection(self._unix, t)
         if self._scheme == "https":
             return http.client.HTTPSConnection(self._host, self._port, timeout=t, context=self._tls or ssl.create_default_context())
         return http.client.HTTPConnection(self._host, self._port, timeout=t)
@@ -113,11 +143,7 @@ class SyncTransport:
                 tls_err = tls_failure(e, self.url)
                 if tls_err is not None:
                     raise tls_err from None
-                raise ReyaConnectionError(
-                    "SERVICE_UNAVAILABLE",
-                    f"cannot reach the service at {self.url} ({e.strerror or type(e).__name__})",
-                    "Is it running? Start it with `reya-browser start`, or pass base_url=.",
-                ) from None
+                raise unreachable(self.url, e.strerror or type(e).__name__) from None
             if abort.reason:
                 raise OSError("abandoned while connecting")
             if conn.sock is not None:

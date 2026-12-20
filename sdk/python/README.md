@@ -62,8 +62,14 @@ asyncio.run(main())
 `Client(base_url=None, *, token=None, token_file=None, api_key=None, api_key_file=None, ca_file=None, name="python", timeout=None, ...)`
 (`AsyncClient` takes the same)
 
-- **Where:** `base_url`, else `REYA_BROWSER_URL`, else the address the running service recorded in
-  its run directory (taken only when it is a loopback address), else `http://127.0.0.1:9333`.
+- **Where:** `base_url`, else `REYA_BROWSER_URL`, else what the running service recorded in its
+  run directory (its Unix socket when this user can connect to it, else its TCP address when that
+  is a loopback address), else `http://127.0.0.1:9333`.
+  `unix:///absolute/path/rb.sock` names the service's Unix socket (`server.socket`, by default
+  `rb.sock` in the run directory); the path is taken as written, spaces included. A request over
+  the socket is always local, also when `server.trusted_proxies` lists a proxy on this machine
+  and loopback TCP therefore counts as remote
+  ([remote-access.md](../../docs/remote-access.md#a-proxy-on-this-machine-tailscale-serve)).
   Plain `http://` is accepted only for this machine (`127.0.0.0/8`, `::1`, `localhost`): to
   anywhere else the credential would travel unencrypted, so use `https://` (see
   [Remote use](#remote-use-with-an-api-key)).

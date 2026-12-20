@@ -10,10 +10,11 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import stat
 import sys
-from typing import Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .errors import ReyaAuthError, ReyaError
@@ -25,6 +26,7 @@ KEY_ENV = "REYA_BROWSER_KEY"
 KEY_FILE_ENV = "REYA_BROWSER_KEY_FILE"
 CA_FILE_ENV = "REYA_BROWSER_CA_FILE"
 HOME_ENV = "REYA_BROWSER_HOME"
+UNIX_PREFIX = "unix://"
 TOKEN_FILE = "api-token"
 MAX_TOKEN_FILE = 4 << 10
 
@@ -262,10 +264,28 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def _recorded_url(env: Mapping[str, str], insecure: bool = False) -> Optional[str]:
-    """The TCP address the running service recorded in its run directory, as a URL. Only a
-    loopback address is taken, unless plain HTTP to other hosts is allowed. (The record does not
-    say whether the listener uses TLS: with TLS, pass the https:// URL.)"""
+def socket_path(url: str) -> Optional[str]:
+    """The Unix socket a resolved base URL names (unix:///abs/path), or None for a TCP URL."""
+    return url[len(UNIX_PREFIX):] if url.startswith(UNIX_PREFIX) else None
+
+
+def _unix_url(url: str) -> str:
+    """A unix:// URL checked and normalised. The path is taken as written (no percent-decoding),
+    so it may hold spaces."""
+    path = url[len(UNIX_PREFIX):] if url.startswith(UNIX_PREFIX) else ""
+    if not path.startswith("/"):
+        raise ReyaError(
+            "INVALID_PARAMS",
+            "a unix: base URL must be unix:// followed by the socket's absolute path",
+            "For example unix:///run/user/1000/reya-browser/rb.sock.",
+        )
+    if not hasattr(socket, "AF_UNIX"):
+        raise ReyaError("INVALID_PARAMS", "this system has no Unix sockets", "Use the service's http:// or https:// address.")
+    return UNIX_PREFIX + os.path.normpath(path)
+
+
+def _recorded_state(env: Mapping[str, str]) -> Optional[Dict[str, Any]]:
+    """What the running service recorded in its run directory, or None."""
     d = run_dir(env)
     if not d:
         return None
@@ -274,7 +294,32 @@ def _recorded_url(env: Mapping[str, str], insecure: bool = False) -> Optional[st
             state = json.loads(f.read(64 << 10))
     except (OSError, ValueError):
         return None
-    addr = state.get("http") if isinstance(state, dict) else None
+    return state if isinstance(state, dict) else None
+
+
+def _recorded_socket(env: Mapping[str, str]) -> Optional[str]:
+    """The Unix socket the running service recorded, as a unix:// URL, when it is there and this
+    user may connect to it. A request over it is local whatever server.trusted_proxies lists."""
+    state = _recorded_state(env)
+    path = state.get("socket") if state else None
+    if not isinstance(path, str) or not os.path.isabs(path) or not hasattr(socket, "AF_UNIX"):
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        return None
+    try:
+        if not stat.S_ISSOCK(os.stat(path).st_mode) or not os.access(path, os.R_OK | os.W_OK):
+            return None
+    except OSError:
+        return None
+    return UNIX_PREFIX + os.path.normpath(path)
+
+
+def _recorded_url(env: Mapping[str, str], insecure: bool = False) -> Optional[str]:
+    """The TCP address the running service recorded in its run directory, as a URL. Only a
+    loopback address is taken, unless plain HTTP to other hosts is allowed. (The record does not
+    say whether the listener uses TLS: with TLS, pass the https:// URL.)"""
+    state = _recorded_state(env)
+    addr = state.get("http") if state else None
     if not isinstance(addr, str) or not addr:
         return None
     host, _, port = addr.rpartition(":")
@@ -295,15 +340,21 @@ def _recorded_url(env: Mapping[str, str], insecure: bool = False) -> Optional[st
 def resolve_url(
     base_url: Optional[str], env: Optional[Mapping[str, str]] = None, *, dangerously_allow_insecure_http: bool = False
 ) -> str:
-    """The base URL from the argument, else REYA_BROWSER_URL, else the address the running
-    service recorded, else http://127.0.0.1:9333.
+    """The base URL from the argument, else REYA_BROWSER_URL, else what the running service
+    recorded (its Unix socket, else its TCP address), else http://127.0.0.1:9333.
 
-    Plain http:// is accepted for a loopback host only (the token or key would cross the network
+    ``unix:///abs/path/rb.sock`` names the service's Unix socket: a request over it is local, and
+    the socket file's permissions guard it. Plain http:// is accepted for a loopback host only (the token or key would cross the network
     in clear text otherwise; the service answers TLS_REQUIRED to that too), unless
     ``dangerously_allow_insecure_http`` is set. Errors never echo the URL."""
     env = os.environ if env is None else env
     insecure = dangerously_allow_insecure_http
-    url = base_url or env.get(URL_ENV) or _recorded_url(env, insecure) or DEFAULT_URL
+    url = base_url or env.get(URL_ENV) or _recorded_socket(env) or _recorded_url(env, insecure) or DEFAULT_URL
+    if isinstance(url, str) and url.startswith("unix:"):
+        # A socket path may hold spaces (macOS: ~/Library/Application Support/...).
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+            raise ReyaError("INVALID_PARAMS", "the base URL holds a control character")
+        return _unix_url(url)
     if not isinstance(url, str) or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url):
         raise ReyaError("INVALID_PARAMS", "the base URL holds a space or a control character")
     url = url.rstrip("/")
@@ -330,7 +381,10 @@ def resolve_url(
 
 
 def split_url(url: str) -> Tuple[str, str, int, str]:
-    """(scheme, host, port, path prefix) of a resolved base URL."""
+    """(scheme, host, port, path prefix) of a resolved base URL. A unix:// URL gives the scheme
+    "unix" and the host "localhost" (the Host header to send: the service ignores it there)."""
+    if socket_path(url) is not None:
+        return "unix", "localhost", 0, ""
     p = urlsplit(url)
     port = p.port or (443 if p.scheme == "https" else 80)
     return p.scheme, p.hostname or "127.0.0.1", port, p.path.rstrip("/")
