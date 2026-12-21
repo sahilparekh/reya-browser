@@ -51,6 +51,8 @@ type domDoc struct {
 	contentDoc map[int]int
 	inputValue map[int]string
 
+	labelsFor map[string][]int // <label for=…> value → label nodes; built on first use
+
 	ox, oy  float64 // viewport position of the document origin
 	hidden  bool    // the frame's owner is not visible
 	visMemo []int8  // 0 unknown, 1 visible, 2 hidden
@@ -121,6 +123,74 @@ func (dd *domDoc) attrs(ni int) map[string]string {
 		}
 	}
 	return out
+}
+
+// rawAttr returns one attribute of a node, whatever its name.
+func (dd *domDoc) rawAttr(ni int, name string) (string, bool) {
+	a := dd.d.Nodes.Attributes
+	if ni < 0 || ni >= len(a) {
+		return "", false
+	}
+	for i := 0; i+1 < len(a[ni]); i += 2 {
+		if strings.EqualFold(dd.str(a[ni][i]), name) {
+			return dd.str(a[ni][i+1]), true
+		}
+	}
+	return "", false
+}
+
+// treeRoot returns the document or shadow root that holds a node.
+func (dd *domDoc) treeRoot(ni int) int {
+	for i := 0; ni >= 0 && i < 4096; i++ {
+		if t := dd.nodeType(ni); t == 9 || t == 11 {
+			return ni
+		}
+		p := dd.parent(ni)
+		if p < 0 {
+			return ni
+		}
+		ni = p
+	}
+	return ni
+}
+
+// labelOf returns the <label> that operates the form control ni: the one
+// whose for= names its id in the same document or shadow root, else the one
+// around it (unless that one names another control). -1 when there is none.
+func (dd *domDoc) labelOf(ni int) int {
+	if id, ok := dd.rawAttr(ni, "id"); ok && id != "" {
+		if dd.labelsFor == nil {
+			dd.labelsFor = map[string][]int{}
+			for li := range dd.d.Nodes.ParentIndex {
+				if dd.nodeName(li) != "LABEL" {
+					continue
+				}
+				if f, ok := dd.rawAttr(li, "for"); ok && f != "" {
+					dd.labelsFor[f] = append(dd.labelsFor[f], li)
+				}
+			}
+		}
+		root := dd.treeRoot(ni)
+		for _, li := range dd.labelsFor[id] {
+			if dd.treeRoot(li) == root {
+				return li
+			}
+		}
+	}
+	for a, i := dd.parent(ni), 0; a >= 0 && i < 64; a, i = dd.parent(a), i+1 {
+		if t := dd.nodeType(a); t == 9 || t == 11 {
+			break
+		}
+		if dd.nodeName(a) == "LABEL" {
+			if f, ok := dd.rawAttr(a, "for"); ok && f != "" {
+				if id, _ := dd.rawAttr(ni, "id"); f != id {
+					return -1
+				}
+			}
+			return a
+		}
+	}
+	return -1
 }
 
 // rawRect returns a node's layout box in document coordinates.
@@ -449,6 +519,9 @@ func (dd *domDoc) contentOrigin(ni int) (x, y float64, vis bool) {
 type builder struct {
 	raw  *Raw
 	tree *Tree
+	// standIns are the labels drawn in place of hidden checkboxes and
+	// radios: their text is the control's name, so it is not printed again.
+	standIns map[NodeKey]bool
 }
 
 // Build joins the accessibility trees and layout data of a capture into a
@@ -482,7 +555,26 @@ func Build(raw *Raw) *Tree {
 	}
 	t.Root = root
 	markClickables(root)
+	if len(b.standIns) > 0 {
+		hideStandInText(root, b.standIns, false)
+	}
 	return t
+}
+
+// hideStandInText hides the text of the labels in standIns (outside any
+// control inside them), which already names the control the label stands in for.
+func hideStandInText(n *Node, standIns map[NodeKey]bool, inLabel bool) {
+	inLabel = inLabel || standIns[n.Key]
+	for _, c := range n.Children {
+		if inLabel && c.Role == "StaticText" {
+			c.Visible = false
+			continue
+		}
+		if c.Interactive {
+			continue
+		}
+		hideStandInText(c, standIns, inLabel)
+	}
 }
 
 func (b *builder) addDocs(sd *sessionDocs) {
@@ -647,6 +739,22 @@ func (b *builder) walk(sd *sessionDocs, dd *domDoc, frame string, nodes map[stri
 			case "file":
 				n.Role = "file-input"
 				n.Value = ""
+			case "checkbox", "radio":
+				// A styled checkbox or radio hides its input and draws its
+				// label instead; a person clicks the label. List the input
+				// where its label is, so it gets a ref and its state (click
+				// and check reach it through the label).
+				if !n.Visible {
+					if li := dd.labelOf(ni); li >= 0 {
+						if v, r, ok := dd.visible(li); v && ok {
+							n.Visible, n.Rect, n.HasRect = true, r, true
+							if b.standIns == nil {
+								b.standIns = map[NodeKey]bool{}
+							}
+							b.standIns[NodeKey{FrameID: frame, LoaderID: dd.loaderID, Backend: int64(dd.d.Nodes.BackendNodeID[li])}] = true
+						}
+					}
+				}
 			}
 		}
 		if dd.clickable[ni] {

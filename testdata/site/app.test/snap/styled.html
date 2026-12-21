@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Styled controls</title>
+<style>
+body{font:15px sans-serif;margin:16px}
+.sr{position:absolute;opacity:0;width:1px;height:1px;clip:rect(0 0 0 0)}
+.ci{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+label{display:inline-block;margin:4px;padding:4px 8px;border:1px solid #444;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Styled controls</h1>
+<fieldset><legend>Owned?</legend>
+  <input type="radio" name="own" id="own-yes" class="sr"><label for="own-yes">Yes</label>
+  <input type="radio" name="own" id="own-no" class="sr"><label for="own-no">No</label>
+</fieldset>
+<label><input type="checkbox" id="agree" class="ci"> I agree</label>
+<div id="host"></div>
+<input type="checkbox" id="trap" class="sr" aria-label="Trap">
+<input type="checkbox" id="ghost" class="sr"><label for="ghost" style="display:none">Ghost</label>
+<script>
+var root = document.getElementById('host').attachShadow({mode: 'open'});
+root.innerHTML = '<style>.sr{position:absolute;opacity:0;width:1px;height:1px}label{padding:4px 8px;border:1px solid #444}</style>' +
+  '<input type="radio" name="entity" id="corp" class="sr"><label for="corp">Corporation</label>';
+</script>
+</body>
+</html>

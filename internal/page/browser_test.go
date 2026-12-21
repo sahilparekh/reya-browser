@@ -50,6 +50,7 @@ func TestBrowserForms(t *testing.T) {
 		{"FillFormats", testFillFormats},
 		{"FillRefusals", testFillRefusals},
 		{"SelectAndCheck", testSelectAndCheck},
+		{"ClickStyledControl", testClickStyledControl},
 		{"Batch", testBatch},
 		{"Stealth", testStealth},
 	})
@@ -253,6 +254,28 @@ func testFillRefusals(t *testing.T, e *env) {
 	mustFail(t, p.Fill(ctx, FillOptions{Locator: Locator{Target: "#combo"}, Text: "Apple"}), action.CodeNotASelect)
 	r := p.Click(ctx, ClickOptions{Locator: Locator{Target: "#locked"}, Common: Common{TimeoutMS: 300}})
 	mustFail(t, r, action.CodeNotEnabled)
+}
+
+// testClickStyledControl clicks checkboxes and radios whose input is hidden
+// behind the label a person clicks: the click goes to the label.
+func testClickStyledControl(t *testing.T, e *env) {
+	p := e.open(t, site+"/snap/styled.html")
+	ctx := tctx(t)
+	for _, target := range []string{"#own-no", "#agree"} {
+		r := mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: target}}))
+		if !hasNotice(r, "clicked_label") {
+			t.Errorf("%s: no clicked_label notice", target)
+		}
+	}
+	var states []bool
+	evalIso(t, p, `function(){return [document.getElementById('own-yes').checked,document.getElementById('own-no').checked,
+		document.getElementById('agree').checked]}`, &states)
+	if fmt.Sprint(states) != "[false true true]" {
+		t.Errorf("states %v", states)
+	}
+	// No label to click: still refused as hidden, never clicked blind.
+	mustFail(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: "#trap"}, Common: Common{TimeoutMS: 500}}), action.CodeNotVisible)
+	mustFail(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: "#ghost"}, Common: Common{TimeoutMS: 500}}), action.CodeNotVisible)
 }
 
 func testSelectAndCheck(t *testing.T, e *env) {
