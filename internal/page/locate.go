@@ -43,6 +43,28 @@ func targetSink(ctx context.Context) func(ResolvedTarget) {
 	return f
 }
 
+type passwordSinkKey struct{}
+
+// WithPasswordSink returns a context whose actions report to sink every text they are asked to
+// put into a password field, as the agent sent it (placeholders unexpanded), once the field is
+// known and before anything is typed: a call that fails later has reported it too.
+func WithPasswordSink(ctx context.Context, sink func(text string)) context.Context {
+	return context.WithValue(ctx, passwordSinkKey{}, sink)
+}
+
+// reportPassword gives the password sink of ctx, if any, a text meant for the field f, when f
+// is a password field: as it was sent, and as the field will hold it when that differs.
+func reportPassword(ctx context.Context, f field, text string) {
+	sink, _ := ctx.Value(passwordSinkKey{}).(func(string))
+	if sink == nil || f.Type != "password" || text == "" {
+		return
+	}
+	sink(text)
+	if v := sensitiveValue(f, text); v != text {
+		sink(v)
+	}
+}
+
 // locateTimeout bounds the wait for one element's locator data: a page that answers slowly gets
 // an entry without a bundle rather than a slower action. The script bounds its own work too.
 const locateTimeout = 300 * time.Millisecond

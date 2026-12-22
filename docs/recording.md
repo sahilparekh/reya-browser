@@ -40,6 +40,11 @@ Each logged command is also published as an `action.done` event, kept apart from
 
 - Everything in the log goes through the same masking as what agents see, before it is written. A secret typed as
   `<secret>NAME</secret>` is stored as that placeholder, never as its value. See [Secrets](secrets.md#masking).
+- Text an agent types into a password field without a placeholder is stored as `[secret:typed]`, and is hidden for
+  the rest of the session wherever else the log, the DOM recording, a trace or the saved network log would show it (an
+  address, a title, a request). Outside the typing call's own arguments, a text under 4 characters or a word the log
+  itself uses (such as `password`) is not hidden. What was written before the text was typed stays as it is, and so do
+  the arguments of a call that failed before it found the field.
 - Screenshots are taken through the masked screenshot path; when it cannot mask a page, the entry says the picture
   was skipped.
 - While a person has a session under a private pause (signing in, or holding a takeover), entries record only the

@@ -282,7 +282,9 @@ func (pin evalPin) origin(ctx context.Context, p *Page) (string, error) {
 // run runs the agent's script, as it is, in the pinned context, with the
 // protocol's own wait for a promise. With a target, a function is called
 // with the element as this and as its argument; an expression or a
-// statement list sees the element as this and as el, and nothing else.
+// statement list sees the element as this and as el, and nothing else. A
+// statement list is one with a return of its own (topLevelReturn); it runs as
+// a function body, with a target or without.
 func (pin evalPin) run(ctx context.Context, p *Page, expr string) (jsonv2.Value, error) {
 	t := true
 	var res *runtime.RemoteObject
@@ -290,12 +292,12 @@ func (pin evalPin) run(ctx context.Context, p *Page, expr string) (jsonv2.Value,
 	if pin.obj != "" {
 		decl := expr
 		switch {
-		case reFunction.MatchString(expr):
-		case looksLikeStatements(expr):
+		case topLevelReturn(expr):
 			// In a block, so the statements may declare el themselves.
 			decl = "function(el){{" + expr + "\n}}"
+		case reFunction.MatchString(expr):
 		default:
-			decl = "function(el){return (" + expr + "\n)}"
+			decl = "function(el){return (" + strings.TrimRight(expr, "; \t\r\n") + "\n)}"
 		}
 		r, err := cdproto.Call(ctx, pin.sess, runtime.CallFunctionOn, runtime.CallFunctionOnParams{FunctionDeclaration: decl, ObjectID: pin.obj,
 			Arguments: []*runtime.CallArgument{{ObjectID: pin.obj}}, AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})
@@ -304,6 +306,9 @@ func (pin evalPin) run(ctx context.Context, p *Page, expr string) (jsonv2.Value,
 		}
 		res, ex = r.Result, r.ExceptionDetails
 	} else {
+		if topLevelReturn(expr) {
+			expr = "(function(){" + expr + "\n})()"
+		}
 		r, err := cdproto.Call(ctx, pin.sess, runtime.Evaluate, runtime.EvaluateParams{Expression: expr, ContextID: pin.ctxID,
 			AwaitPromise: &t, ReturnByValue: &t, ObjectGroup: p.group})
 		if err != nil {
@@ -393,22 +398,8 @@ func evalGone(err error, isolated bool) error {
 	return evalErr(err, isolated)
 }
 
-// looksLikeStatements reports whether expr is a statement list with a
-// return, rather than an expression.
-func looksLikeStatements(expr string) bool {
-	if reFunction.MatchString(expr) {
-		return false
-	}
-	return reStatements.MatchString(expr)
-}
-
-var (
-	// reFunction matches a function expression or an arrow function.
-	reFunction = regexp.MustCompile(`^(async\s+)?(function\b|\(?[\w$\s,]*\)?\s*=>)`)
-	// reStatements finds a return statement at the start or after a
-	// statement boundary.
-	reStatements = regexp.MustCompile(`(^|[;\n])\s*return\b`)
-)
+// reFunction matches a function expression or an arrow function.
+var reFunction = regexp.MustCompile(`^(async\s+)?(function\b|\(?[\w$\s,]*\)?\s*=>)`)
 
 // evalErr turns a script exception into EVAL_ERROR with its first line.
 func evalErr(err error, isolated bool) error {

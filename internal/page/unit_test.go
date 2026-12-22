@@ -134,8 +134,35 @@ func TestEvalForms(t *testing.T) {
 		"function(){\n  return 1\n}":          false,
 		"(n) => { return n }":                 false,
 		"async function(){ var x; return x }": false,
+		// A return inside a function of the script is that function's.
+		"(() => 5)()":                                    false,
+		"(() => {\n  return 5;\n})()":                    false,
+		"(async () => {\n  return 5;\n})()":              false,
+		"(function () {\n  return 5;\n})()":              false,
+		"(function f(a, b) { var x;\n return a })(1, 2)": false,
+		"!function(){;return 1}()":                       false,
+		"[1,2].map(x => { if (x) { return x } })":        false,
+		"({ m() { return 1 }, get n() { return 2 } })":   false,
+		"(class { static m(a) { return a } }).m(3)":      false,
+		// These have one of their own, whatever functions stand before it.
+		"return 5;": true,
+		"const f = () => { return 1 }; return f()":        true,
+		"function f(){ return 1 }\nreturn f()":            true,
+		"if (el) { return 1 } else { return 2 }":          true,
+		"for (const a of [1]) { return a }":               true,
+		"try { return 1 } catch (e) { return 2 }":         true,
+		"var s = `a${(() => { return 1 })()}b`; return s": true,
+		"var r = /[/}]{2}\\//; return r.source":           true,
+		// The word where it is no statement.
+		"'; return 1'":          false,
+		"`; return ${1} `":      false,
+		"x // ; return 1":       false,
+		"x /*\n return 1 */":    false,
+		"({return: 1}).return":  false,
+		"a / 2; b / 3":          false,
+		"/;return 1/.test('a')": false,
 	} {
-		if got := looksLikeStatements(in); got != want {
+		if got := topLevelReturn(in); got != want {
 			t.Errorf("%q = %v", in, got)
 		}
 	}

@@ -101,6 +101,7 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 		if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil {
 			return err
 		}
+		reportPassword(ctx, f, o.Text)
 		switch f.Kind {
 		case "checkbox", "radio", "ariacheck", "ariaradio":
 			want, ok := parseBool(o.Text)

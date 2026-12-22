@@ -146,6 +146,7 @@ func (p *Page) Type(ctx context.Context, o TypeOptions) *action.Result {
 		}
 		var f field
 		_ = p.callOn(ctx, h.sess, h.obj, jsField, nil, &f)
+		reportPassword(ctx, f, o.Text)
 		// Typing adds to what a field holds: never into one that holds a
 		// typed secret, or text the tool does not know in a tab one may have
 		// reached. Each character is checked again as it goes, in case the

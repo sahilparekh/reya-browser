@@ -27,11 +27,16 @@ func (s *Service) Replays() replay.Library { return replay.Library{Root: Replays
 
 // recMasker is the agent channel's masker, as the recording uses it: every stored string goes
 // through MaskClipped (whole values, in every spelling masking knows), and every stored
-// line through MaskBytes once more.
+// line through MaskBytes once more. The passwords agents typed as plain text are hidden after
+// that (plainpass.go).
 type recMasker struct{ s *Service }
 
-func (m recMasker) MaskString(v string) string { return m.s.MaskClipped(v) }
-func (m recMasker) MaskBytes(b []byte) []byte  { return m.s.MaskBytes(b) }
+func (m recMasker) MaskString(v string) string {
+	return m.s.passwords.table.Load().MaskString(m.s.MaskClipped(v))
+}
+func (m recMasker) MaskBytes(b []byte) []byte {
+	return m.s.passwords.table.Load().MaskBytes(m.s.MaskBytes(b))
+}
 
 // Ready reports whether the masker's secret sources are still open: once the service starts
 // closing them, the store withholds what it would write or read back.
@@ -132,7 +137,7 @@ func (rt *Session) writeHAR(ctx context.Context, w io.Writer, bodies string) (in
 	if err != nil {
 		return 0, err
 	}
-	res, err := rt.Recorder.WriteHAR(ctx, w, flt, network.HAROptions{Bodies: bodies, Version: rt.svc.o.Version})
+	res, err := rt.Recorder.WriteHAR(ctx, w, flt, network.HAROptions{Bodies: bodies, Version: rt.svc.o.Version, MaskJSON: rt.svc.maskPasswords})
 	return res.Entries, err
 }
 
@@ -165,7 +170,7 @@ func (s *Service) writeEvents(id string, w io.Writer) (int, error) {
 	for n < maxTraceEvents {
 		pg := s.bus.Read(f, since, events.MaxReadLimit)
 		for _, e := range pg.Events {
-			e.Data = s.MaskBytes(e.Data)
+			e.Data = s.maskPasswords(s.MaskBytes(e.Data))
 			b, err := json.Marshal(e)
 			if err != nil || !s.known.Fresh(e.Stamp) { // looked at after the mask (package epoch)
 				continue
