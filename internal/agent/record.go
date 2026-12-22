@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/shot"
 	"github.com/sahilparekh/reya-browser/internal/tools"
+	"github.com/sahilparekh/reya-browser/internal/vault"
 )
 
 // The action log: every command an agent sends is logged once it has returned, in the session it
@@ -45,6 +47,7 @@ type recCall struct {
 	after       []byte
 	notes       []string
 	steps       []*recStep
+	passwords   map[string]bool // texts the call sent to password fields
 }
 
 // recStep is one step of a batch.
@@ -145,6 +148,15 @@ func (a *Agent) recBefore(ctx context.Context, c *tools.Call, rc *recCall, b *ru
 	rc.began = true
 	rc.sessionID, rc.sessionName, rc.profile = rt.ID(), rt.Name(), rt.Profile()
 	rc.mu.Unlock()
+	ctx = page.WithPasswordSink(ctx, func(text string) {
+		rt.NotePassword(text)
+		rc.mu.Lock()
+		defer rc.mu.Unlock()
+		if rc.passwords == nil {
+			rc.passwords = map[string]bool{}
+		}
+		rc.passwords[text] = true
+	})
 	if !first {
 		return ctx
 	}
@@ -320,7 +332,7 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 	private := rc.private || a.privateNow(ref.ID)
 	owner := CallerOf(ctx, c).Owner
 	e := &record.Entry{TS: rc.start, Source: record.SourceOf(owner), Caller: owner, Tool: rc.tool,
-		Args: argsJSON(c), MS: time.Since(rc.start).Milliseconds(), OK: !r.IsError(), Notes: rc.notes}
+		Args: hidePasswords(argsJSON(c), rc.passwords), MS: time.Since(rc.start).Milliseconds(), OK: !r.IsError(), Notes: rc.notes}
 	// The entry is stamped with the clock's count the call began at, before its arguments were
 	// judged: a call a change overtook is logged as from before it.
 	if cs, ok := ctx.Value(stampKey{}).(*callStamp); ok {
@@ -354,18 +366,18 @@ func (a *Agent) logCall(ctx context.Context, c *tools.Call, rc *recCall, r *tool
 		return nil
 	}
 	for _, s := range rc.steps {
-		a.logStep(st, ref, id, owner, s, private, e.Stamp)
+		a.logStep(st, ref, id, owner, s, rc.passwords, private, e.Stamp)
 	}
 	return nil
 }
 
 // logStep writes the entry of one batch step. stamp is the batch's own (Entry.Stamp): a step's
 // arguments came in with the batch and were judged with it.
-func (a *Agent) logStep(st *record.Store, ref record.SessionRef, parent, owner string, s *recStep, private bool, stamp uint64) {
+func (a *Agent) logStep(st *record.Store, ref record.SessionRef, parent, owner string, s *recStep, passwords map[string]bool, private bool, stamp uint64) {
 	i := s.i + 1 // counted from 1, as batch reports its steps
 	args, _ := json.Marshal(s.args)
 	e := &record.Entry{TS: s.start, Source: record.SourceOf(owner), Caller: owner, Tool: s.tool, Parent: parent, Step: &i,
-		Args: args, MS: s.ms, OK: s.res != nil && !s.res.IsError(), Stamp: stamp}
+		Args: hidePasswords(args, passwords), MS: s.ms, OK: s.res != nil && !s.res.IsError(), Stamp: stamp}
 	if v, ok := s.args["action"].(string); ok {
 		e.Action = v
 	}
@@ -482,6 +494,56 @@ func argsJSON(c *tools.Call) json.RawMessage {
 		return nil
 	}
 	return c.Args
+}
+
+// hidePasswords replaces the texts a call sent to password fields where its arguments carry
+// typed text (value, text, and the values of fields; in the steps of a batch too). The store
+// hides them wherever else they show, but only as far as a value can be told from other text
+// (not "abc" or "password"); here it is known what they are. A text with a placeholder names its
+// secret and is left to the store.
+func hidePasswords(args json.RawMessage, passwords map[string]bool) json.RawMessage {
+	if len(passwords) == 0 || len(args) == 0 {
+		return args
+	}
+	d := json.NewDecoder(bytes.NewReader(args))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return args // the store drops what it cannot read
+	}
+	hide := func(v any, s string) any {
+		if passwords[s] && !vault.HasPlaceholder(s) {
+			return vault.Marker(runtime.PlainPasswordName)
+		}
+		return v
+	}
+	var walk func(v any, typed bool) any
+	walk = func(v any, typed bool) any {
+		switch t := v.(type) {
+		case string:
+			if typed {
+				return hide(v, t)
+			}
+		case json.Number:
+			if typed {
+				return hide(v, t.String())
+			}
+		case []any:
+			for i := range t {
+				t[i] = walk(t[i], typed)
+			}
+		case map[string]any:
+			for k := range t {
+				t[k] = walk(t[k], k == "value" || k == "text" || k == "fields" || typed && k != "target")
+			}
+		}
+		return v
+	}
+	out, err := json.Marshal(walk(v, false))
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 func actionOf(c *tools.Call) string {

@@ -147,6 +147,46 @@ main:
 			t.Errorf("full:\n%s", full)
 		}
 	})
+	t.Run("StandIns", func(t *testing.T) {
+		// Every hidden control is listed where the page draws something in
+		// its place, whatever way it is hidden, and nothing else is.
+		for _, mode := range []Mode{Interactive, Full} {
+			txt, tr := load(t, "standin.html", mode, "In a component")
+			for _, w := range []string{`radio "Not rendered" @e`, `radio "Invisible" @e`, `radio "Off the page" @e`, `radio "Wrapped" @e`,
+				`radio "Wrapped deeper" @e`, `checkbox "Laid over" @e`, `checkbox "Named beside" @e`, `checkbox "Second label" @e`,
+				`checkbox "In a component" @e`, `checkbox "Cut away" @e`, `checkbox "Cut by a path" @e`, `combobox "Laid over list" @e`, `combobox "Replaced list" @e`, `textbox "Code" @e`,
+				`textbox "Clipped text" @e`, `textbox "Opens on click" @e`, `"Day" @e`, `slider "Volume" @e`, `file-input "Attach" @e`,
+				`checkbox "Switched off" @e`, `combobox "Country" @e`, `checkbox "Own widget" @e`} {
+				if strings.Count(txt, w) != 1 {
+					t.Errorf("%v: %d of %q", mode, strings.Count(txt, w), w)
+				}
+			}
+			if strings.Contains(txt, "Trap") {
+				t.Errorf("%v: a hidden control with nothing in its place is listed", mode)
+			}
+			states := map[string]Flag{"Invisible": FlagChecked, "Not rendered": 0, "Switched off": FlagDisabled}
+			tr.Walk(func(n *Node) {
+				if want, ok := states[n.Name]; ok && n.Tag == "INPUT" && n.Flags&(FlagChecked|FlagDisabled) != want {
+					t.Errorf("%v: %q has flags %v", mode, n.Name, n.Flags)
+				}
+				if n.Name == "Replaced list" && n.Value != "One" {
+					t.Errorf("%v: the list shows %q", mode, n.Value)
+				}
+			})
+			// What is drawn is not listed again beside its control.
+			for _, once := range []string{"Wrapped deeper", "Small size", "Red color", "Cut away"} {
+				if strings.Count(txt, once) != 1 {
+					t.Errorf("%v: %q is printed %d times", mode, once, strings.Count(txt, once))
+				}
+			}
+			if strings.Contains(txt, "generic @e") || strings.Contains(txt, "clickable @e") {
+				t.Errorf("%v: a stand-in is listed as a control of its own", mode)
+			}
+			if t.Failed() {
+				t.Fatalf("%v:\n%s", mode, txt)
+			}
+		}
+	})
 	t.Run("Shadow", func(t *testing.T) {
 		txt, _ := load(t, "shadow.html", Interactive, "Closed button")
 		for _, w := range []string{`button "Open button" @e`, `button "Closed button" @e`, `textbox "Closed field" @e`, `button "Light button" @e`} {

@@ -2,6 +2,7 @@ package network
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -39,6 +40,9 @@ type HAROptions struct {
 	MaxTotalBodyBytes int64
 	// Version is written as the creator version.
 	Version string
+	// MaskJSON, if set, is applied to every JSON document the file is made of (its head, each
+	// entry) just before it is written; it must return valid JSON.
+	MaskJSON func([]byte) []byte
 }
 
 // HARResult describes an export.
@@ -430,8 +434,10 @@ func (r *Recorder) BuildHAR(ctx context.Context, f *Filter, opts HAROptions) (*H
 // writeHAR streams a HAR document to w one entry at a time, so at most one
 // entry's bodies are held in memory.
 func (r *Recorder) writeHAR(ctx context.Context, w io.Writer, pl *harPlan, res *HARResult) error {
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
+	mask := pl.opts.MaskJSON
+	if mask == nil {
+		mask = func(b []byte) []byte { return b }
+	}
 	head, err := json.Marshal(struct {
 		Version string     `json:"version"`
 		Creator HARCreator `json:"creator"`
@@ -440,6 +446,7 @@ func (r *Recorder) writeHAR(ctx context.Context, w io.Writer, pl *harPlan, res *
 	if err != nil {
 		return err
 	}
+	head = mask(head)
 	// {"log":{"version":…,"creator":…,"pages":[…],"entries":[ … ]}}
 	if _, err := io.WriteString(w, `{"log":`); err != nil {
 		return err
@@ -456,7 +463,13 @@ func (r *Recorder) writeHAR(ctx context.Context, w io.Writer, pl *harPlan, res *
 				return err
 			}
 		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
 		if err := enc.Encode(r.planEntry(ctx, pl, i, res)); err != nil {
+			return err
+		}
+		if _, err := w.Write(append(mask(bytes.TrimRight(buf.Bytes(), "\n")), '\n')); err != nil {
 			return err
 		}
 	}

@@ -367,6 +367,7 @@ func (rt *Session) close() {
 	rt.Console.Close()
 	rt.Recorder.Close()
 	rt.svc.codes.drop(rt.id)
+	rt.dropPasswords()
 	rt.dropHeld()
 }
 

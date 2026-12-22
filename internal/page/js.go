@@ -146,7 +146,7 @@ if((` + jsEditable + `)(a))return a.innerText.replace(/\n$/,'');return ''}`
 
 // jsSetValue sets a field's value through the native setter and fires
 // input and change, as a person's edit would.
-const jsSetValue = `function(v){var el=this;var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+const jsSetValue = `function(v){if(v==null)v='';var el=this;var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
 var d=Object.getOwnPropertyDescriptor(proto,'value');if((` + jsEditable + `)(el)&&!('value' in el)){el.textContent=v}else if(d&&d.set){d.set.call(el,v)}else{el.value=v}
 el.dispatchEvent(new Event('input',{bubbles:true,composed:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
 return ('value' in el)?String(el.value):el.textContent}`
@@ -219,8 +219,10 @@ var p=el.getAttribute('aria-pressed');if(p==='true'||p==='false'||p==='mixed')re
 var inner=el.querySelector&&el.querySelector('input[type=checkbox],input[type=radio]');if(inner)return String(inner.checked);
 return ''}`
 
-// jsLabelOf returns the element's label (or the label wrapping it).
-const jsLabelOf = `function(){return (this.labels&&this.labels[0])||(this.closest&&this.closest('label'))||null}`
+// jsLabelOf returns the element's label, the first that can be seen when it
+// has several (or the label wrapping it).
+const jsLabelOf = `function(){var l=this.labels||[];for(var i=0;i<l.length;i++){if((` + jsVisible + `).call(l[i]))return l[i]}
+return l[0]||(this.closest&&this.closest('label'))||null}`
 
 // jsCenter scrolls the element to the middle of its scroll containers.
 const jsCenter = `function(){this.scrollIntoView({block:'center',inline:'center'});return true}`
@@ -305,12 +307,14 @@ return Math.max(0,x2-x1)*Math.max(0,y2-y1)}`
 
 // jsValueIs compares the element's text with v without returning it (for
 // fields holding a secret): exact, or equal with whitespace folded.
-const jsValueIs = `function(v){var el=this,x;if('value' in el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))x=String(el.value);
+const jsValueIs = `function(v){if(v==null)v='';var el=this,x;if('value' in el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))x=String(el.value);
 else if((` + jsEditable + `)(el))x=el.innerText.replace(/\n$/,'');else x=el.textContent||'';
 function f(s){return s.replace(/\s+/g,' ').trim()}return x===v||f(x)===f(v)}`
 
+// (An empty string argument is left out of the protocol message and arrives as undefined.)
+
 // jsFocusedValueIs is jsValueIs for the deep active element.
-const jsFocusedValueIs = `function(v){var a=document.activeElement;
+const jsFocusedValueIs = `function(v){if(v==null)v='';var a=document.activeElement;
 for(var i=0;i<20&&a;i++){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadowRoot.activeElement;continue}break}
 if(!a)return v==='';var x='';if('value' in a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))x=String(a.value);
 else if((` + jsEditable + `)(a))x=a.innerText.replace(/\n$/,'');

@@ -5,18 +5,29 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
-## [Unreleased]
+## [0.1.4] - 2026-12-22
 
 ### Fixed
 
-- `snapshot` lists a checkbox or radio whose input is hidden behind a visible label, the common
-  way to style one (an input with `opacity: 0`, 1 px and clipped, then `<label for>` or a label
-  around it, also inside shadow roots). It was left out with its label, so an agent could not see
-  the choice. It is listed where the label is, with its state, and in `full` mode the label's text
-  is not printed again next to it. A hidden checkbox or radio with no visible label is still not
+- `snapshot` lists every native form control a page hides and draws something in place of: checkboxes,
+  radios, selects, text, date and file inputs and sliders, however they are hidden (`display: none`,
+  `visibility`, `opacity`, clipped, off the page) and whatever stands in for them (a label, a box
+  that takes clicks, a drawing the transparent input lies over), in shadow roots too. They were left
+  out or shown as plain text, so an agent could not see the choice. Each is listed where its stand-in
+  is, with its role, name, state and value. A hidden control with nothing in its place is still not
   listed ([docs/concepts.md](docs/concepts.md#snapshots-and-refs), [#2](https://github.com/sahilparekh/reya-browser/issues/2)).
-- `click` on such a checkbox or radio clicks its label, as `check` already did, with a
-  `clicked_label` notice. It was refused as not visible.
+- `click`, `check` and `fill` on such a control go to its stand-in, with a `clicked_stand_in` notice
+  when it was clicked. They were refused as not visible.
+- The action log no longer keeps text an agent types into a password field without a placeholder. It is
+  stored as `[secret:typed]` in the call's arguments, and is hidden for the rest of the session where the
+  log, the DOM recording, a trace or the saved network log would show it again. A replay script is not
+  saved from a range that holds one ([docs/recording.md](docs/recording.md#privacy), [#5](https://github.com/sahilparekh/reya-browser/issues/5)).
+  Recordings made by earlier versions keep what they hold until `record.retention_days` deletes them.
+- `eval` returns the value of an immediately invoked function whose body has a `return`; it returned
+  `null` when a `target` was given. Statements with a `return` of their own now also run without a
+  `target`, and statements with no `return` of their own are an error with a `target`, not a silent
+  `null` ([#3](https://github.com/sahilparekh/reya-browser/issues/3)).
+- `fill` with an empty text clears a password field. It failed with an internal `TypeError`.
 
 ## [0.1.3] - 2026-12-20
 

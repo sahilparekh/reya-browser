@@ -134,10 +134,13 @@ type Service struct {
 	// codes are the one-time codes typed in live sessions; strikes counts the values found
 	// outside their secrets' own sites; held are the tabs under the secret rules and typing the
 	// sessions' typing windows, both for readers that take no lock (strike.go).
-	codes   *codeTable
-	strikes *secretlog.Strikes
-	held    sync.Map
-	typing  sync.Map
+	codes *codeTable
+	// passwords are the texts typed as they are into password fields of live sessions, hidden
+	// in what is recorded (plainpass.go).
+	passwords *codeTable
+	strikes   *secretlog.Strikes
+	held      sync.Map
+	typing    sync.Map
 	// strikeGen counts the strikes of every session (see Service.StrikeGen).
 	strikeGen atomic.Uint64
 	// written are the names and settings agents gave that the service's lists repeat
@@ -394,6 +397,7 @@ func (s *Service) openSecrets() error {
 		s.secrets = vs
 	}
 	s.codes = newCodeTable()
+	s.passwords = newCodeTable()
 	s.masker = outMasker{inner: s.secrets, codes: s.codes, written: s}
 	if s.o.Dirs.Data != "" {
 		s.strikes = secretlog.OpenStrikes(s.o.Dirs.Data)

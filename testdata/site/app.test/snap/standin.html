@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Stand-ins</title>
+<style>
+body{font:15px sans-serif;margin:16px}
+.a{position:absolute;opacity:0;width:1px;height:1px;clip:rect(0 0 0 0)} .b{display:none} .c{visibility:hidden;position:absolute}
+.d{position:absolute;left:-9999px} .e{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0}
+.k{position:relative;display:inline-block;min-width:140px;height:26px;border:1px solid #444}
+.p{cursor:pointer} section>*{margin:4px}
+</style></head>
+<body>
+<section>
+<p><input type="radio" name="r1" id="i1" class="b"><label for="i1">Not rendered</label></p>
+<p><input type="radio" name="r1" id="i2" class="c" checked><label for="i2">Invisible</label></p>
+<p><input type="radio" name="r1" id="i3" class="d"><label for="i3">Off the page</label></p>
+<div class="k p" data-toggle><input type="radio" name="r2" class="a"><span>Wrapped</span></div>
+<div class="k" data-toggle><div><input type="radio" name="r2" class="b"><i></i></div><span>Wrapped deeper</span></div>
+<div class="k"><input type="checkbox" class="e"><span>Laid over</span></div>
+<div><input type="checkbox" class="a" aria-labelledby="n1"><span id="n1" class="k p" data-toggle-prev>Named beside</span></div>
+<p><label for="i4" class="b">Second label</label><input type="checkbox" class="a" id="i4"><label for="i4">Second label</label></p>
+<p><input type="checkbox" id="i8" style="position:absolute;clip:rect(0,0,0,0);pointer-events:none"><label for="i8" class="p">Cut away</label></p>
+<p><input type="checkbox" id="i9" style="position:absolute;clip-path:inset(50%)"><label for="i9">Cut by a path</label></p>
+<div id="host"></div>
+</section>
+<section>
+<div class="k"><select class="e" aria-label="Laid over list"><option>One<option>Two</select><span>One</span></div>
+<div><select class="b" aria-label="Replaced list"><option>One<option>Two</select><div class="k p">One</div></div>
+<div><select class="b"><option>Small size<option>Large size</select><div class="p" tabindex="0"><span>Small size</span></div></div>
+<div><select class="b"><option>Red color<option>Blue color</select><a class="p"><span>Red color</span></a></div>
+<div class="k"><input class="e" aria-label="Code" maxlength="6"><span>_ _ _ _ _ _</span></div>
+<p><input class="a" id="i5"><label for="i5">Clipped text</label></p>
+<div class="k p" onclick="var i=this.querySelector('input');i.style.display='inline';i.focus()"><input class="b" aria-label="Opens on click"><span>Find</span></div>
+<div class="k"><input type="date" class="e" aria-label="Day"><span>Pick a day</span></div>
+<div><input type="range" class="a" aria-label="Volume" min="0" max="100"><div class="k p"></div></div>
+<p><input type="file" class="b" id="i6"><label for="i6">Attach</label></p>
+<fieldset disabled><p><input type="checkbox" class="b" id="i7"><label for="i7">Switched off</label></p></fieldset>
+</section>
+<section>
+<p><input type="checkbox" aria-label="Trap seven" style="position:absolute;clip:rect(1px,1px,1px,1px)"></p>
+<!-- Nobody can see these, or the page offers something else in their place. -->
+<p><input type="checkbox" class="a" aria-label="Trap one"></p>
+<div>Please leave this empty <input class="b" name="website" aria-label="Trap two"></div>
+<div class="d"><label for="t3">Trap three</label><input id="t3"></div>
+<div class="k p">Menu<div class="b">Filters <input type="checkbox" aria-label="Trap four"></div></div>
+<div><label for="t5">Country</label><select id="t5" class="a" aria-label="Trap five"><option>x</select><div role="combobox" tabindex="0" aria-label="Country" class="k p">x</div></div>
+<div role="checkbox" aria-checked="false" tabindex="0" class="k p">Own widget<input type="checkbox" class="b" aria-label="Trap six"></div>
+</section>
+<script>
+document.querySelectorAll('[data-toggle]').forEach(function(e){e.addEventListener('click',function(v){var i=e.querySelector('input');if(v.target!==i)i.checked=true})});
+document.querySelectorAll('[data-toggle-prev]').forEach(function(e){e.addEventListener('click',function(){var i=e.previousElementSibling;i.checked=!i.checked})});
+document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<style>.b{display:none}</style><p><input type="checkbox" id="q" class="b"><label for="q">In a component</label></p>';
+</script>
+</body></html>
