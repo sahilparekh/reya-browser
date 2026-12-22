@@ -117,7 +117,7 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 		}
 		sp = spec{raw: h.label(), kind: kindRef, ref: h.ref, nth: -1}
 		if f.Kind == "select" || f.Kind == "direct" {
-			rd, err := p.actionable(ctx, sp, actOpts{timeout: timeout, enabled: true})
+			rd, err := p.actionableControl(ctx, h, actOpts{timeout: timeout, enabled: true})
 			if err != nil {
 				return err
 			}
@@ -125,6 +125,9 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text}, time.Now().Add(timeout+p.selectBudget(ctx)))
 			}
 			return p.fillDirect(ctx, r, rd.h, f, o.Text)
+		}
+		if err := p.reveal(ctx, r, h, actOpts{timeout: timeout, hit: true, enabled: true, force: o.Force}); err != nil {
+			return err
 		}
 		rd, err := p.actionable(ctx, sp, actOpts{timeout: timeout, hit: true, enabled: true, force: o.Force})
 		if err != nil {
@@ -725,10 +728,15 @@ func (p *Page) Select(ctx context.Context, o SelectOptions) *action.Result {
 		if len(o.Values) == 0 {
 			return action.InvalidArgs("select", "values", "is empty", `one option value or label, such as ["Canada"]`)
 		}
-		rd, err := p.actionable(ctx, sp, actOpts{timeout: o.timeout(defaultActionTimeout), enabled: true})
+		first, err := p.resolveWait(ctx, sp, o.timeout(defaultActionTimeout))
 		if err != nil {
 			return err
 		}
+		rd, err := p.actionableControl(ctx, first, actOpts{timeout: o.timeout(defaultActionTimeout), enabled: true})
+		if err != nil {
+			return err
+		}
+		rd.h.rebound = rd.h.rebound || first.rebound
 		p.noteHandle(ctx, r, rd.h)
 		var f field
 		if err := p.callOn(ctx, rd.h.sess, rd.h.obj, jsField, nil, &f); err != nil {
@@ -803,33 +811,22 @@ func (p *Page) setChecked(ctx context.Context, r *action.Result, h *handle, f fi
 	}
 	timeout := c.timeout(defaultActionTimeout)
 	sp := spec{raw: h.label(), kind: kindRef, ref: h.ref, nth: -1}
-	// Custom checkboxes hide the input and draw a styled label: when the
-	// input has no box at all, go to the label without waiting.
-	var vis bool
-	if err := p.callOn(ctx, h.sess, h.obj, jsVisible, nil, &vis); err != nil {
-		return err
-	}
-	var area float64
-	if vis {
-		if err := p.callOn(ctx, h.sess, h.obj, jsClipArea, nil, &area); err != nil {
-			return err
+	// Custom checkboxes hide the input and draw something in its place: go
+	// there without waiting for the input to show.
+	opts := actOpts{timeout: timeout, hit: true, enabled: true, force: force}
+	var at *handle
+	if p.hiddenControl(ctx, h) {
+		s, direct := p.standIn(ctx, h)
+		if s == nil && !direct {
+			return action.NotVisible(h.desc(), "hidden")
 		}
-	}
-	var rd *ready
-	err = action.NotVisible(h.desc(), "hidden")
-	if vis && area >= 4 {
-		rd, err = p.actionable(ctx, sp, actOpts{timeout: timeout, hit: true, enabled: true, force: force})
+		at = s
 	}
 	labelRef := ""
-	if err != nil && action.CodeOf(err) == action.CodeNotVisible {
-		lh, lerr := p.labelOf(ctx, h)
-		if lerr != nil || lh == nil {
-			return err
-		}
-		labelRef = lh.label()
-		rd, err = p.actionable(ctx, spec{raw: labelRef, kind: kindRef, ref: lh.ref, nth: -1},
-			actOpts{timeout: timeout, hit: true, enabled: true, force: force})
+	if at != nil {
+		labelRef, sp = at.label(), refSpec(at)
 	}
+	rd, err := p.actionable(ctx, sp, opts)
 	if err != nil {
 		return err
 	}

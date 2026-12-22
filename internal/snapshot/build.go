@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 // this order.
 var CaptureStyles = []string{
 	"display", "visibility", "opacity", "overflow-x", "overflow-y", "position",
-	"border-left-width", "border-top-width", "padding-left", "padding-top",
+	"border-left-width", "border-top-width", "padding-left", "padding-top", "cursor", "clip", "clip-path",
 }
 
 const (
@@ -27,6 +28,9 @@ const (
 	stBorderT
 	stPadL
 	stPadT
+	stCursor
+	stClip
+	stClipPath
 )
 
 // maxFrameDepth bounds how deep frames are stitched.
@@ -52,6 +56,7 @@ type domDoc struct {
 	inputValue map[int]string
 
 	labelsFor map[string][]int // <label for=…> value → label nodes; built on first use
+	widgets   []int            // widgets per subtree; built on first use
 
 	ox, oy  float64 // viewport position of the document origin
 	hidden  bool    // the frame's owner is not visible
@@ -154,11 +159,13 @@ func (dd *domDoc) treeRoot(ni int) int {
 	return ni
 }
 
-// labelOf returns the <label> that operates the form control ni: the one
-// whose for= names its id in the same document or shadow root, else the one
-// around it (unless that one names another control). -1 when there is none.
-func (dd *domDoc) labelOf(ni int) int {
-	if id, ok := dd.rawAttr(ni, "id"); ok && id != "" {
+// labelsOf returns the <label>s that operate the form control ni: those
+// whose for= names its id in the same document or shadow root, then the one
+// around it (unless that one names another control).
+func (dd *domDoc) labelsOf(ni int) []int {
+	var out []int
+	id, _ := dd.rawAttr(ni, "id")
+	if id != "" {
 		if dd.labelsFor == nil {
 			dd.labelsFor = map[string][]int{}
 			for li := range dd.d.Nodes.ParentIndex {
@@ -173,24 +180,26 @@ func (dd *domDoc) labelOf(ni int) int {
 		root := dd.treeRoot(ni)
 		for _, li := range dd.labelsFor[id] {
 			if dd.treeRoot(li) == root {
-				return li
+				out = append(out, li)
 			}
 		}
 	}
-	for a, i := dd.parent(ni), 0; a >= 0 && i < 64; a, i = dd.parent(a), i+1 {
+	for a := dd.parent(ni); a >= 0; a = dd.parent(a) {
 		if t := dd.nodeType(a); t == 9 || t == 11 {
 			break
 		}
 		if dd.nodeName(a) == "LABEL" {
-			if f, ok := dd.rawAttr(a, "for"); ok && f != "" {
-				if id, _ := dd.rawAttr(ni, "id"); f != id {
-					return -1
-				}
+			if f, _ := dd.rawAttr(a, "for"); f == "" {
+				out = append(out, a)
 			}
-			return a
+			break
 		}
 	}
-	return -1
+	return out
+}
+
+func rareHas(d *domsnapshot.RareBooleanData, ni int) bool {
+	return d != nil && slices.Contains(d.Index, int64(ni))
 }
 
 // rawRect returns a node's layout box in document coordinates.
@@ -519,9 +528,7 @@ func (dd *domDoc) contentOrigin(ni int) (x, y float64, vis bool) {
 type builder struct {
 	raw  *Raw
 	tree *Tree
-	// standIns are the labels drawn in place of hidden checkboxes and
-	// radios: their text is the control's name, so it is not printed again.
-	standIns map[NodeKey]bool
+	docs []treeDoc // every document captured
 }
 
 // Build joins the accessibility trees and layout data of a capture into a
@@ -554,31 +561,14 @@ func Build(raw *Raw) *Tree {
 		root = &Node{Role: "RootWebArea", Visible: true}
 	}
 	t.Root = root
+	b.listHidden(root)
 	markClickables(root)
-	if len(b.standIns) > 0 {
-		hideStandInText(root, b.standIns, false)
-	}
 	return t
-}
-
-// hideStandInText hides the text of the labels in standIns (outside any
-// control inside them), which already names the control the label stands in for.
-func hideStandInText(n *Node, standIns map[NodeKey]bool, inLabel bool) {
-	inLabel = inLabel || standIns[n.Key]
-	for _, c := range n.Children {
-		if inLabel && c.Role == "StaticText" {
-			c.Visible = false
-			continue
-		}
-		if c.Interactive {
-			continue
-		}
-		hideStandInText(c, standIns, inLabel)
-	}
 }
 
 func (b *builder) addDocs(sd *sessionDocs) {
 	for _, dd := range sd.docs {
+		b.docs = append(b.docs, treeDoc{sd, dd})
 		backends := make(map[int64]bool, len(dd.byBackend))
 		for k := range dd.byBackend {
 			backends[k] = true
@@ -739,22 +729,6 @@ func (b *builder) walk(sd *sessionDocs, dd *domDoc, frame string, nodes map[stri
 			case "file":
 				n.Role = "file-input"
 				n.Value = ""
-			case "checkbox", "radio":
-				// A styled checkbox or radio hides its input and draws its
-				// label instead; a person clicks the label. List the input
-				// where its label is, so it gets a ref and its state (click
-				// and check reach it through the label).
-				if !n.Visible {
-					if li := dd.labelOf(ni); li >= 0 {
-						if v, r, ok := dd.visible(li); v && ok {
-							n.Visible, n.Rect, n.HasRect = true, r, true
-							if b.standIns == nil {
-								b.standIns = map[NodeKey]bool{}
-							}
-							b.standIns[NodeKey{FrameID: frame, LoaderID: dd.loaderID, Backend: int64(dd.d.Nodes.BackendNodeID[li])}] = true
-						}
-					}
-				}
 			}
 		}
 		if dd.clickable[ni] {

@@ -219,8 +219,10 @@ var p=el.getAttribute('aria-pressed');if(p==='true'||p==='false'||p==='mixed')re
 var inner=el.querySelector&&el.querySelector('input[type=checkbox],input[type=radio]');if(inner)return String(inner.checked);
 return ''}`
 
-// jsLabelOf returns the element's label (or the label wrapping it).
-const jsLabelOf = `function(){return (this.labels&&this.labels[0])||(this.closest&&this.closest('label'))||null}`
+// jsLabelOf returns the element's label, the first that can be seen when it
+// has several (or the label wrapping it).
+const jsLabelOf = `function(){var l=this.labels||[];for(var i=0;i<l.length;i++){if((` + jsVisible + `).call(l[i]))return l[i]}
+return l[0]||(this.closest&&this.closest('label'))||null}`
 
 // jsCenter scrolls the element to the middle of its scroll containers.
 const jsCenter = `function(){this.scrollIntoView({block:'center',inline:'center'});return true}`

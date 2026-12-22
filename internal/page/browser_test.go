@@ -263,8 +263,8 @@ func testClickStyledControl(t *testing.T, e *env) {
 	ctx := tctx(t)
 	for _, target := range []string{"#own-no", "#agree"} {
 		r := mustOK(t, p.Click(ctx, ClickOptions{Locator: Locator{Target: target}}))
-		if !hasNotice(r, "clicked_label") {
-			t.Errorf("%s: no clicked_label notice", target)
+		if !hasNotice(r, "clicked_stand_in") {
+			t.Errorf("%s: no clicked_stand_in notice", target)
 		}
 	}
 	var states []bool

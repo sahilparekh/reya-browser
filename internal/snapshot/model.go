@@ -135,6 +135,11 @@ type Node struct {
 	Visible bool
 	VP      Viewport
 
+	// StandIn is the element drawn in place of a hidden form control (its
+	// label, or a box that takes its clicks), where the control is listed
+	// and what a pointer must reach; zero for every other node.
+	StandIn NodeKey
+
 	// Interactive marks nodes that get a ref. Clickable marks generic
 	// elements that only listen for clicks.
 	Interactive bool
