@@ -98,6 +98,10 @@ link "Learn more" @e1
     link "34567" @e3 col:"Policy No"
     link "PDF" @e4 col:"Agent Copy"
   ```
+- A styled checkbox or radio that hides its input and shows a label instead is listed where
+  its label is, with its state (`radio "Yes" @e5 [checked]`). `click` and `check` on it click
+  the label, as a person would, and the result says so (`clicked_label`). A hidden checkbox
+  or radio with no visible label is not listed.
 - Actions return what changed: by default a diff against the previous snapshot (`observe:
   "diff"`), or a whole snapshot (`"snapshot"`), or nothing (`"none"`). A new `snapshot` call is
   rarely needed.

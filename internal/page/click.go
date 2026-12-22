@@ -113,12 +113,30 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 		if err := p.middlePaste(ctx, btn); err != nil {
 			return err
 		}
+		var via, first *handle
+		if o.Position == nil {
+			var lsp spec
+			var ok bool
+			if first, lsp, ok = p.labelStandIn(ctx, sp); ok {
+				via, sp = first, lsp
+			}
+		}
 		rd, err := p.actionable(ctx, sp, actOpts{timeout: o.timeout(defaultActionTimeout), hit: true, enabled: true,
 			force: o.Force, position: o.Position})
 		if err != nil {
 			return err
 		}
-		p.noteHandle(ctx, r, rd.h)
+		if via != nil {
+			// Report the control, not its label: the agent asked for the control.
+			p.noteHandle(ctx, r, via)
+			r.AddNotice("clicked_label", fmt.Sprintf("%s is hidden; clicked its label %s", via.desc(), rd.h.label()), nil)
+		} else {
+			if first != nil && first.rebound {
+				// The look above re-bound the ref; say so as if this one had.
+				rd.h.rebound = true
+			}
+			p.noteHandle(ctx, r, rd.h)
+		}
 		// A press on a locked number field would step its value (see fieldlock.go).
 		if err := p.pressLock(ctx, rd.point); err != nil {
 			return err
@@ -130,6 +148,36 @@ func (p *Page) Click(ctx context.Context, o ClickOptions) *action.Result {
 	})
 	p.repeatGuard(r, "click", o.Target)
 	return r
+}
+
+// labelStandIn returns the label to click in place of a hidden checkbox or
+// radio (a styled control draws its label and hides the input, so a person
+// clicks the label). ok is false for anything else, which is clicked as is.
+// h is the target as resolved here (nil when it did not resolve).
+func (p *Page) labelStandIn(ctx context.Context, sp spec) (h *handle, label spec, ok bool) {
+	h, err := p.resolve(ctx, sp)
+	if err != nil {
+		return nil, sp, false
+	}
+	var f field
+	if err := p.callOn(ctx, h.sess, h.obj, jsField, nil, &f); err != nil || (f.Kind != "checkbox" && f.Kind != "radio") {
+		return h, sp, false
+	}
+	var vis bool
+	if err := p.callOn(ctx, h.sess, h.obj, jsVisible, nil, &vis); err != nil {
+		return h, sp, false
+	}
+	if vis {
+		var area float64
+		if err := p.callOn(ctx, h.sess, h.obj, jsClipArea, nil, &area); err != nil || area >= 4 {
+			return h, sp, false
+		}
+	}
+	lh, err := p.labelOf(ctx, h)
+	if err != nil || lh == nil {
+		return h, sp, false
+	}
+	return h, spec{raw: lh.label(), kind: kindRef, ref: lh.ref, nth: -1}, true
 }
 
 // Hover moves the pointer over an element.

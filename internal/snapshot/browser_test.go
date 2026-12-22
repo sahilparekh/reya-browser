@@ -126,6 +126,27 @@ main:
 			t.Errorf("hidden file input not listed:\n%s", txt)
 		}
 	})
+	t.Run("StyledControls", func(t *testing.T) {
+		// A checkbox or radio hidden behind the label a person clicks is
+		// listed, with its state; one with no visible label is not.
+		txt, _ := load(t, "styled.html", Interactive, "Corporation")
+		for _, w := range []string{`radio "Yes" @e`, `radio "No" @e`, `checkbox "I agree" @e`, `radio "Corporation" @e`} {
+			if !strings.Contains(txt, w) {
+				t.Errorf("missing %q:\n%s", w, txt)
+			}
+		}
+		for _, hidden := range []string{"Trap", "Ghost"} {
+			if strings.Contains(txt, hidden) {
+				t.Errorf("%q listed:\n%s", hidden, txt)
+			}
+		}
+		// In full mode a label's text is not printed again next to the
+		// control it names.
+		full, _ := load(t, "styled.html", Full, "Corporation")
+		if strings.Count(full, "Yes") != 1 || strings.Count(full, "I agree") != 1 || !strings.Contains(full, `group "Owned?":`) {
+			t.Errorf("full:\n%s", full)
+		}
+	})
 	t.Run("Shadow", func(t *testing.T) {
 		txt, _ := load(t, "shadow.html", Interactive, "Closed button")
 		for _, w := range []string{`button "Open button" @e`, `button "Closed button" @e`, `textbox "Closed field" @e`, `button "Light button" @e`} {

@@ -5,6 +5,19 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [Unreleased]
+
+### Fixed
+
+- `snapshot` lists a checkbox or radio whose input is hidden behind a visible label, the common
+  way to style one (an input with `opacity: 0`, 1 px and clipped, then `<label for>` or a label
+  around it, also inside shadow roots). It was left out with its label, so an agent could not see
+  the choice. It is listed where the label is, with its state, and in `full` mode the label's text
+  is not printed again next to it. A hidden checkbox or radio with no visible label is still not
+  listed ([docs/concepts.md](docs/concepts.md#snapshots-and-refs), [#2](https://github.com/sahilparekh/reya-browser/issues/2)).
+- `click` on such a checkbox or radio clicks its label, as `check` already did, with a
+  `clicked_label` notice. It was refused as not visible.
+
 ## [0.1.3] - 2026-12-20
 
 ### Added
