@@ -502,6 +502,7 @@ func (dd *domDoc) controlNode(ni int, key NodeKey, session string) *Node {
 		}
 		walk(ni)
 		n.Value = strings.Join(chosen, ", ")
+		dd.addOptions(ni, n)
 	}
 	if role, _ := dd.rawAttr(ni, "role"); interactiveRoles[strings.ToLower(role)] {
 		n.Role = strings.ToLower(role)
@@ -518,6 +519,37 @@ func (dd *domDoc) controlNode(ni int, key NodeKey, session string) *Node {
 	}
 	n.Name = dd.controlName(ni)
 	return n
+}
+
+// addOptions gives n, the node of the select ni, its options from the markup, for a select whose
+// options the accessibility tree does not hold. They are listed with the select (see choices in
+// render.go) and are nothing to act on themselves.
+func (dd *domDoc) addOptions(ni int, n *Node) {
+	var walk func(x int, off bool)
+	walk = func(x int, off bool) {
+		for _, c := range dd.children[x] {
+			if _, hidden := dd.rawAttr(c, "hidden"); hidden {
+				continue
+			}
+			_, own := dd.rawAttr(c, "disabled")
+			if dd.nodeName(c) != "OPTION" {
+				walk(c, off || own)
+				continue
+			}
+			o := &Node{Role: "option", Key: dd.key(c), SessionID: n.SessionID, Tag: "OPTION", Attrs: dd.attrs(c), Parent: n, VP: n.VP}
+			if o.Name, _ = dd.rawAttr(c, "label"); o.Name == "" {
+				o.Name = dd.text(c, -1, false)
+			}
+			if off || own {
+				o.Flags |= FlagDisabled
+			}
+			if rareHas(dd.d.Nodes.OptionSelected, c) {
+				o.Flags |= FlagSelected
+			}
+			n.Children = append(n.Children, o)
+		}
+	}
+	walk(ni, false)
 }
 
 // controlName is the accessible name of a control, from what names one in markup.

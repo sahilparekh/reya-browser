@@ -94,19 +94,20 @@ type RenderOptions struct {
 
 // out is a line under construction.
 type out struct {
-	n      *Node
-	role   string
-	name   string
-	ref    int
-	flags  []string
-	value  string
-	url    string
-	hint   string
-	col    string // col:"<header>" for a control in a table cell
-	suffix string // "(host)" for frames
-	text   string // preformatted text (full-mode text runs, rows)
-	kind   LineKind
-	kids   []*out
+	n       *Node
+	role    string
+	name    string
+	ref     int
+	flags   []string
+	value   string
+	url     string
+	hint    string
+	col     string // col:"<header>" for a control in a table cell
+	options string // options:"A|B" for a native select
+	suffix  string // "(host)" for frames
+	text    string // preformatted text (full-mode text runs, rows)
+	kind    LineKind
+	kids    []*out
 }
 
 type renderer struct {
@@ -213,6 +214,9 @@ func (r *renderer) emit(n *Node) []*out {
 		if !leafRoles[displayRole(n)] {
 			o.kids = r.children(n)
 		}
+		if len(o.kids) == 0 {
+			r.choices(o)
+		}
 		return []*out{o}
 	}
 	kids := r.children(n)
@@ -298,6 +302,90 @@ func (r *renderer) emit(n *Node) []*out {
 		}
 	}
 	return kids
+}
+
+// How much of a select's options its own line prints: their number, and the
+// runes of one and of all.
+const (
+	maxOptions     = 15
+	maxOption      = 60
+	maxOptionsText = 200
+)
+
+// choices prints the options of a native select. The browser draws their list
+// outside the page, so they take no clicks and get no refs: they are chosen by
+// text, with fill. They go on the select's own line, shortened when they are
+// long or many; a snapshot scoped to the select lists each on a line, whole.
+// A select whose value is hidden does not say what it may be.
+func (r *renderer) choices(o *out) {
+	if o.n.Tag != "SELECT" || o.n.Password {
+		return
+	}
+	var list []*Node
+	for _, c := range optionsIn(o.n) {
+		if cleanText(c.Name, 0) != "" {
+			list = append(list, c)
+		}
+	}
+	off := func(c *Node) bool { return c.Has(FlagDisabled) && !o.n.Has(FlagDisabled) }
+	if r.o.Scope == o.n {
+		for _, c := range list {
+			k := &out{n: c, role: "option", name: cleanText(c.Name, maxText)}
+			if c.Has(FlagSelected) {
+				k.flags = append(k.flags, "selected")
+			}
+			if off(c) {
+				k.flags = append(k.flags, "disabled")
+			}
+			o.kids = append(o.kids, k)
+		}
+		return
+	}
+	var parts []string
+	size, short := 0, false
+	for _, c := range list {
+		whole := cleanText(c.Name, 0)
+		part := cleanText(whole, maxOption)
+		size += len([]rune(part)) + 1
+		if len(parts) == maxOptions || size > maxOptionsText {
+			break
+		}
+		short = short || part != whole
+		if off(c) {
+			part += " [disabled]"
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return
+	}
+	o.options = "options:" + strconv.Quote(strings.Join(parts, "|"))
+	what := ""
+	if len(parts) < len(list) {
+		what = fmt.Sprintf("%d of %d", len(parts), len(list))
+	} else if short {
+		what = "shortened"
+	}
+	if what != "" {
+		o.options += " (" + what + "; snapshot scope=" + RefLabel(o.ref) + " for all)"
+	}
+}
+
+// optionsIn returns the options under a select, in order, without those marked
+// hidden: the browser reports them, but its list does not show them.
+func optionsIn(n *Node) []*Node {
+	var list []*Node
+	for _, c := range n.Children {
+		if _, hidden := c.Attrs["hidden"]; hidden {
+			continue
+		}
+		if c.Role == "option" || c.Role == "MenuListOption" {
+			list = append(list, c)
+		} else {
+			list = append(list, optionsIn(c)...)
+		}
+	}
+	return list
 }
 
 // keepRefs drops non-ref lines (headings print their own name).
@@ -451,6 +539,10 @@ func (o *out) format() string {
 	if h := o.hints(); h != "" {
 		b.WriteString(" ")
 		b.WriteString(h)
+	}
+	if o.options != "" {
+		b.WriteString(" ")
+		b.WriteString(o.options)
 	}
 	if o.suffix != "" {
 		b.WriteString(" ")

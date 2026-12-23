@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Selects</title>
+<style>
+body{font:15px sans-serif;margin:16px}
+.k{position:relative;display:inline-block;min-width:140px;height:26px;border:1px solid #444;cursor:pointer}
+.b{display:none} .e{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0}
+</style></head>
+<body>
+<label>Property deductible
+  <select name="ded">
+    <option value="">Please Select</option>
+    <option>$250</option>
+    <option>$500</option>
+    <option selected>$1,000</option>
+  </select>
+</label>
+<label>Size <select><option></option><option>Small</option><option disabled>Huge</option><option label="Extra large">XL</option><option hidden>Retired</option></select></label>
+<label>City <select><optgroup label="Islands"><option>Bora Bora</option></optgroup><optgroup label="Closed" disabled><option>Walla Walla</option></optgroup></select></label>
+<label>Locked <select disabled><option>Fixed</option><option>Other</option></select></label>
+<label>State <select id="state"></select></label>
+<label>Cover <select id="cover"></select></label>
+<label>Extras <select multiple size="3"><option>Glass</option><option selected>Towing</option></select></label>
+<div><select class="b" aria-label="Not rendered list"><option>One</option><option disabled>Two</option></select><div class="k">One</div></div>
+<div class="k"><select class="e" aria-label="Laid over list"><option>Three</option><option>Four</option></select><span>Three</span></div>
+<div><select class="b" multiple aria-label="Not rendered choices"><option selected>Five</option><option>Six</option></select><div class="k">Five</div></div>
+<div role="combobox" aria-expanded="true" aria-controls="fruits" aria-label="Fruit" tabindex="0">Pick a fruit</div>
+<ul role="listbox" id="fruits" aria-label="Fruits"><li role="option" aria-selected="false">Apple</li><li role="option" aria-selected="false">Pear</li></ul>
+<script>
+for (var i = 1; i <= 51; i++) document.getElementById('state').add(new Option('State ' + i));
+['Actual cash value of the property less depreciation, as agreed in writing', 'Replacement cost'].forEach(function (t) {
+  document.getElementById('cover').add(new Option(t));
+});
+</script>
+</body>
+</html>

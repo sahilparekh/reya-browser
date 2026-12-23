@@ -174,9 +174,14 @@ main:
 				}
 			})
 			// What is drawn is not listed again beside its control.
-			for _, once := range []string{"Wrapped deeper", "Small size", "Red color", "Cut away"} {
+			for _, once := range []string{"Wrapped deeper", `"Small size"`, `"Red color"`, "Cut away"} {
 				if strings.Count(txt, once) != 1 {
 					t.Errorf("%v: %q is printed %d times", mode, once, strings.Count(txt, once))
+				}
+			}
+			for _, w := range []string{`options:"One|Two"`, `options:"Small size|Large size"`, `options:"Red color|Blue color"`} {
+				if !strings.Contains(txt, w) {
+					t.Errorf("%v: missing %s", mode, w)
 				}
 			}
 			if strings.Contains(txt, "generic @e") || strings.Contains(txt, "clickable @e") {
@@ -186,6 +191,50 @@ main:
 				t.Fatalf("%v:\n%s", mode, txt)
 			}
 		}
+	})
+	t.Run("Select", func(t *testing.T) {
+		check := func(t *testing.T, txt string, want ...string) {
+			t.Helper()
+			for _, w := range want {
+				if !regexp.MustCompile(`(?m)^\s*` + w + `$`).MatchString(txt) {
+					t.Errorf("lacks %q", w)
+				}
+			}
+			if t.Failed() {
+				t.Fatalf("got:\n%s", txt)
+			}
+		}
+		var tr *Tree
+		for _, mode := range []Mode{Interactive, Full} {
+			var txt string
+			txt, tr = load(t, "select.html", mode, "State 1|")
+			check(t, txt,
+				`combobox "Property deductible" @e\d+ \[collapsed\] = "\$1,000" options:"Please Select\|\$250\|\$500\|\$1,000"`,
+				`combobox "Size" @e\d+ \[collapsed\] options:"Small\|Huge \[disabled\]\|Extra large"`,
+				`combobox "City" @e\d+ \[collapsed\] = "Bora Bora" options:"Bora Bora\|Walla Walla \[disabled\]"`,
+				`combobox "Locked" @e\d+ \[collapsed, disabled\] = "Fixed" options:"Fixed\|Other"`,
+				`combobox "State" @e(\d+) \[collapsed\] = "State 1" options:"State 1\|.*\|State 15" \(15 of 51; snapshot scope=@e\d+ for all\)`,
+				`combobox "Cover" .* options:"Actual cash value .*…\|Replacement cost" \(shortened; snapshot scope=@e\d+ for all\)`,
+				`combobox "Not rendered list" @e\d+ = "One" options:"One\|Two \[disabled\]"`,
+				`combobox "Laid over list" @e\d+ \[collapsed\] = "Three" options:"Three\|Four"`,
+				`listbox "Not rendered choices" @e\d+ = "Five" options:"Five\|Six"`,
+				// These list their options by themselves, each with a ref.
+				`listbox "Extras" @e\d+:\n\s*option "Glass" @e\d+\n\s*option "Towing" @e\d+ \[selected\]`,
+				`combobox "Fruit" @e\d+ \[expanded\].*`, `option "Apple" @e\d+`)
+			if strings.Contains(txt, "Retired") {
+				t.Errorf("a hidden option is listed:\n%s", txt)
+			}
+		}
+		scoped := func(name string) string {
+			n := tr.Find(func(n *Node) bool { return n.Tag == "SELECT" && n.Name == name })
+			if n == nil {
+				t.Fatalf("no select %q", name)
+			}
+			return Render(tr, reg, RenderOptions{Seq: 98, Scope: n}).Text(TextOptions{}).Text
+		}
+		check(t, scoped("State"), `option "State 1" \[selected\]`, `option "State 51"`)
+		check(t, scoped("Cover"), `option "Actual cash value of the property less depreciation, as agreed in writing" \[selected\]`)
+		check(t, scoped("Not rendered list"), `option "One" \[selected\]\n\s*option "Two" \[disabled\]`)
 	})
 	t.Run("Shadow", func(t *testing.T) {
 		txt, _ := load(t, "shadow.html", Interactive, "Closed button")
