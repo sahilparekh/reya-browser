@@ -51,6 +51,10 @@ func TestChromeLoadsFixtures(t *testing.T) {
 			"--no-default-browser-check",
 			"--disable-gpu",
 			"--no-sandbox", // CI containers lack user namespaces; this is a throwaway test profile
+			// Never the real keychain: without these macOS raises a "wants to use Chromium Safe Storage"
+			// password prompt for every launch (four were left queued on the host on 2026-12-23).
+			"--use-mock-keychain",
+			"--password-store=basic",
 			"--dump-dom",
 		}, s.ChromeFlags()...)
 		out, err := exec.CommandContext(ctx, chrome, append(args, u)...).Output()
