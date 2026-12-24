@@ -355,7 +355,8 @@ func (v *Vault) resealLocked(keys2 *keySet) (*vaultFile, map[string]*record, []*
 		if err != nil {
 			continue
 		}
-		nr := &retiredRec{name: rr.name, kind: rr.kind, version: rr.version, retiredAt: rr.retiredAt, since: rr.since}
+		nr := &retiredRec{name: rr.name, kind: rr.kind, version: rr.version, retiredAt: rr.retiredAt, since: rr.since,
+			scoped: rr.scoped, domains: rr.domains, embed: rr.embed}
 		nr.nonce, nr.ct = keys2.seal(pt, aad)
 		wipe(pt)
 		retired = append(retired, nr)

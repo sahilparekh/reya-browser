@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ func (offSource) Hits([]byte) []vault.Hit                  { return nil }
 func (offSource) scope(_, _ string) (domains, embed []vault.Pattern, ok bool) {
 	return nil, nil, false
 }
+func (offSource) known(string) []vault.KnownScope { return nil }
 
 // ---- host-supplied secrets ----
 
@@ -92,6 +94,21 @@ type hostEntry struct {
 	uses    atomic.Uint64
 }
 
+// retiredHost is a value that was replaced or forgotten: still masked, never typed, and with the
+// scope it had, so that its own sites stay its own.
+type retiredHost struct {
+	vault.MaskEntry
+	scopes []vault.KnownScope // each scope it was handed over with
+}
+
+func (e *hostEntry) scope() vault.KnownScope {
+	return vault.KnownScope{Domains: e.domains, Embed: e.embed, Unguessable: vault.Unguessable(e.kind, e.value)}
+}
+
+func sameScope(a, b vault.KnownScope) bool {
+	return slices.Equal(patternStrings(a.Domains), patternStrings(b.Domains)) && slices.Equal(patternStrings(a.Embed), patternStrings(b.Embed))
+}
+
 // HostSecrets is the in-memory store of host-supplied secrets. Every secret belongs to one
 // session: set for it by session id ([HostSecrets.Set], the operator channel), or granted to an
 // agent connection ([HostSecrets.Grant], the start-up hand-over) and attached to each session that
@@ -111,7 +128,7 @@ type HostSecrets struct {
 	attached  map[string]map[string]bool // session id -> owners whose grants it received
 	names     map[string]string          // live session id -> its name
 	ids       map[string]string          // lower-cased name -> the live session id that has it
-	retired   []vault.MaskEntry
+	retired   []retiredHost
 	table     atomic.Pointer[vault.MaskTable]
 	// masked are the values the table hides, by their hash, each with the clock's count from
 	// which it is known; clock is told when the table comes to hide a value it did not
@@ -404,22 +421,23 @@ func wipeEntries(m map[string]*hostEntry) {
 // the entries.
 func (h *HostSecrets) retireLocked(m map[string]*hostEntry) {
 	for _, e := range m {
-		known := false
-		for _, r := range h.retired {
-			if r.Name == e.name && bytes.Equal(r.Value, e.value) {
-				known = true
-				break
-			}
-		}
-		if !known {
-			h.retired = append(h.retired, vault.MaskEntry{Name: e.name, Value: append([]byte(nil), e.value...), Open: e.kind == vault.KindUsername})
+		sc := e.scope()
+		i := slices.IndexFunc(h.retired, func(r retiredHost) bool { return r.Name == e.name && bytes.Equal(r.Value, e.value) })
+		if i < 0 {
+			h.retired = append(h.retired, retiredHost{MaskEntry: vault.MaskEntry{Name: e.name,
+				Value: append([]byte(nil), e.value...), Open: e.kind == vault.KindUsername}, scopes: []vault.KnownScope{sc}})
+		} else if r := &h.retired[i]; !slices.ContainsFunc(r.scopes, func(k vault.KnownScope) bool { return sameScope(k, sc) }) {
+			r.scopes = append(r.scopes, sc)
 		}
 	}
 	wipeEntries(m)
 }
 
 func (h *HostSecrets) rebuildLocked() {
-	es := append([]vault.MaskEntry(nil), h.retired...)
+	es := make([]vault.MaskEntry, 0, len(h.retired))
+	for _, r := range h.retired {
+		es = append(es, r.MaskEntry)
+	}
 	for _, m := range h.bySession {
 		for _, e := range m {
 			es = append(es, vault.MaskEntry{Name: e.name, Value: e.value, Open: e.kind == vault.KindUsername})
@@ -678,6 +696,29 @@ func (h *HostSecrets) scope(session, name string) (domains, embed []vault.Patter
 	return e.domains, e.embed, true
 }
 
+func (h *HostSecrets) known(name string) []vault.KnownScope {
+	n, err := vault.NormalizeName(name)
+	if err != nil {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var out []vault.KnownScope
+	for _, sets := range []map[string]map[string]*hostEntry{h.bySession, h.byOwner} {
+		for _, m := range sets {
+			if e := m[n]; e != nil {
+				out = append(out, e.scope())
+			}
+		}
+	}
+	for _, r := range h.retired {
+		if r.Name == n {
+			out = append(out, r.scopes...)
+		}
+	}
+	return out
+}
+
 func (h *HostSecrets) Hits(b []byte) []vault.Hit {
 	if len(b) == 0 {
 		return nil
@@ -857,4 +898,8 @@ func (l *layered) scope(session, name string) (domains, embed []vault.Pattern, o
 		return d, e, true
 	}
 	return l.vault.scope(session, name)
+}
+
+func (l *layered) known(name string) []vault.KnownScope {
+	return append(l.host.known(name), l.vault.known(name)...)
 }

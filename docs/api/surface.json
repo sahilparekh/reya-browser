@@ -4244,6 +4244,7 @@
       "stealth.wall_cleared",
       "tab.closed",
       "tab.crashed",
+      "tab.new",
       "tab.opened",
       "tabs.internal_error",
       "target.attached",

@@ -180,8 +180,11 @@ patterns as the vault), `any_domain` and `embed_origins`.
   open session; `DELETE` on the same route removes them. The agent token is refused. Without the host source the
   route answers `HOST_SECRETS_OFF`.
 
-Replaced or forgotten values stay in the mask table until the process ends, because a page or log may still show
-them; they can no longer be typed.
+Replaced or forgotten values stay known until the service process ends, not only while a session holds them,
+because a page or log may still show them. They can no longer be typed, but they are still masked, and a tool call
+that holds one is still refused. Both apply to every session of the service, also to one that was never handed the
+secret. A value keeps the sites it was handed over with, so its own site can go on showing it (see
+[Masking](#masking)).
 
 Hand a session its secrets before the agent works in it. A value the service did not hold yet, handed over while
 sessions run, takes what all of the service's sessions captured so far away from agents, and a call that is
@@ -318,6 +321,19 @@ sent a request, the address a response came from, the page that wrote a console 
 - **In the arguments of a tool call**, in any argument of any tool (the steps of a `batch` too), the call is
   refused before anything runs with `SECRET_INPUT_REFUSED`, which names neither the secret nor the argument, and a
   strike is recorded. Type a stored value with its placeholder; a placeholder is not a value.
+
+  One place is left out, for sign-in pages that take a key in their address: the address a call opens (the `url` of
+  `open`, of `tabs` with `action: "new"` and of `human` with `action: "login"`, in a `batch` too). The call runs,
+  with no strike, when the address is on one of the secret's own sites, the value is not in its host or login part,
+  and the value cannot be found by guessing: 20 characters or more, with letters and digits and at least ten
+  different characters. A shorter value is refused there as anywhere, since the label on the page that opens would
+  tell a right guess from a wrong one. So is the value of a secret allowed on every site, which has no site of its
+  own. When the active tab shows a page of another site, the address opens in a new tab. If the site sends the
+  value on to a site outside the secret's scope, that is a strike as always.
+- **On a secret's own site, in a session that was not given it** (a host secret of another session, or a value
+  replaced, forgotten or deleted that is still masked), a value that cannot be guessed, as above, is labelled with
+  no strike. A shorter one is withheld and counted. After a restart the service no longer knows the sites of a
+  vault value deleted before it, and withholds that value everywhere until it is forgotten (24 hours).
 - **In files only an operator reads** (HAR exports, traces, DOM recordings, the action log, logs, webhooks), the
   value is replaced by `[secret:NAME]`. What was withheld from the agent, or dropped from the network and console
   logs, is not in these files either.
@@ -1021,7 +1037,7 @@ The limits, which the rules above do not close:
   Long random values are not affected.
 - **On the secret's own sites a label is given without a strike**, so text there that the agent can write
   answers guesses for free: a label says which of the guesses in it is the value. The agent cannot write such
-  text with what it types or opens (a stored value there is refused and counted), nor with script once a secret
+  text with what it types or opens (a stored value there is refused and counted, unless it is too long to guess), nor with script once a secret
   has reached the site (script is refused there), and a page or a window of another site that sends the site an
   address or a form is counted as that site's. It can where the allowed site displays what reaches it some other
   way: a message, a comment or a shared document written through another account or another program, text
@@ -1094,9 +1110,9 @@ The limits, which the rules above do not close:
   field that holds a secret shows as many bullets as it has characters; and a page that shows the value's length,
   its character classes or a strength meter shows those.
 - A stored value is recognised in a later session of a kept profile, and in any session, only while the service
-  knows it: vault values always; a host secret while it is handed to a session of the running service; a
+  knows it: vault values always; a host secret from when it is handed over until the service process ends; a
   one-time code only in the session that typed it. A site of a kept profile that kept a host secret and shows it
-  in a later session that was not handed that secret shows it unmasked in fields the rules do not hide (the
+  after the service was restarted without that secret shows it unmasked in fields the rules do not hide (the
   profile's secret sites still keep script and field contents away, see
   [Once a secret is typed](#once-a-secret-is-typed)).
 - A value the allowed site itself sends to another site (in an address, a form, a frame, or `window.name` in a tab

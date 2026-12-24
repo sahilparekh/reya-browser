@@ -104,7 +104,7 @@ var hints = map[action.Code]string{
 	CodePlaintextDenied:       "use the <secret>NAME</secret> placeholder",
 	CodeEvaluateBlocked:       "use snapshot, refs, click and fill here; scripts stay refused on this tab and site for the session",
 	CodeOutputWithheld:        "close the tab with tabs(action=close) and go on in a new one; the user can read what happened with `reya-browser secret log`",
-	CodeInputRefused:          "type a stored secret with <secret>NAME</secret>, never its value; the user can read what happened with `reya-browser secret log`",
+	CodeInputRefused:          "type a stored secret with <secret>NAME</secret>, never its value (only a long random value may stand in an address to open, on the secret's own site); the user can read what happened with `reya-browser secret log`",
 	CodeSecretsChanged:        "what the call did was done; look at the page again with snapshot, or repeat the call if it only read something",
 	CodeLocked:                "ask the user: an operator unlocks it with `reya-browser secret unlock NAME`",
 	CodeFieldEditRefused:      "fill the field again to replace the whole value",

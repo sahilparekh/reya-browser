@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -148,6 +149,31 @@ func WeakValue(v []byte) string {
 		return "it is one lowercase word"
 	}
 	return ""
+}
+
+// Unguessable reports whether a value of the given kind is far too long and mixed to be found by
+// listing candidates, however many calls that takes: 20 characters or more, letters and digits,
+// at least ten different characters. It is stricter than an empty [WeakOf], which also passes a
+// 12-character password a person chose. A user name or a TOTP seed never counts.
+func Unguessable(kind Kind, value []byte) bool {
+	switch kind {
+	case KindUsername, KindTOTPSeed:
+		return false
+	case KindBasicAuth:
+		_, p, err := splitBasicAuth(value)
+		if err != nil {
+			return false
+		}
+		value = p
+	}
+	letters, digits := false, false
+	seen := map[rune]bool{}
+	for _, c := range string(value) {
+		letters = letters || unicode.IsLetter(c)
+		digits = digits || unicode.IsDigit(c)
+		seen[c] = true
+	}
+	return utf8.RuneCount(value) >= 20 && letters && digits && len(seen) >= 10
 }
 
 // WeakWarning is the one-line warning for a secret whose value WeakValue calls easy to guess.

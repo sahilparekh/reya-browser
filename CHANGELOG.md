@@ -5,9 +5,20 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
-## [0.1.5] - 2026-12-23
+## [0.1.5] - 2026-12-24
 
 ### Fixed
+
+- A sign-in page that takes a key in its address can be opened: a stored value in the address of `open`,
+  `tabs` (`new`) or `human` (`login`) no longer refuses the call and counts a strike when the address is on one of
+  the secret's own sites and the value is too long and random to guess (20 characters or more). Shorter values, and
+  values anywhere else in a call, are refused as before
+  ([docs/secrets.md](docs/secrets.md#masking), [#9](https://github.com/sahilparekh/reya-browser/issues/9)).
+- A secret's own site showing its value no longer closes the tab and counts a strike in a session that was not
+  handed that secret, or after the secret was forgotten or deleted, for values that long. A user name handed to
+  one session can be typed as plain text on its own site in the others.
+- An address that holds a stored value is loaded in a new tab only once the tab is ready, and in a new tab when the
+  active one shows another site: the request was counted as that page's, or as nobody's.
 
 - `snapshot` lists the options of a native `<select>` on its line, in both modes and without a click:
   `combobox "Deductible" @e1 [collapsed] = "$500" options:"$250|$500|$1,000 [disabled]"`. Only the
