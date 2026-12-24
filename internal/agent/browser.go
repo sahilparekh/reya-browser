@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/session"
 	"github.com/sahilparekh/reya-browser/internal/stealth/pace"
@@ -41,9 +42,26 @@ func (a *Agent) tabsCore(ctx context.Context, b *runtime.Browser, p tools.TabsPa
 		}
 		paced = n
 	}
-	res, err := b.Tabs.HandleTabs(ctx, tabs.TabsRequest{Action: p.Action, Tab: p.Tab, URL: p.URL, Follow: p.Follow})
+	req := tabs.TabsRequest{Action: p.Action, Tab: p.Tab, URL: p.URL, Follow: p.Follow}
+	late := p.Action == "new" && b.HoldsValue(p.URL)
+	if late {
+		req.URL = ""
+	}
+	res, err := b.Tabs.HandleTabs(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if late {
+		pg, _, err := b.Page(res.Active)
+		if err != nil {
+			return nil, err
+		}
+		if nav := pg.Navigate(ctx, page.NavigateOptions{Common: page.Common{Observe: "none"}, URL: p.URL}); nav.Error != nil {
+			return nil, nav.Error
+		}
+		if res, err = b.Tabs.HandleTabs(ctx, tabs.TabsRequest{Action: "list"}); err != nil {
+			return nil, err
+		}
 	}
 	r := &tools.Result{OK: true, Tab: res.Active, Data: res, Text: renderTabs(res)}
 	if p.Action == "new" || p.Action == "close" || (p.Action == "switch" && res.Active != before) {

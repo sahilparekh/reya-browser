@@ -1045,6 +1045,10 @@ func (rt *Session) noteTypedOn(name string, origins []string) {
 // names (an origin its domain patterns match). A secret allowed on every site names none: its
 // own sites are the ones the service typed it on, in this session or an earlier one of a kept
 // profile. No place is nobody's own.
+//
+// A secret this session was not given (a host secret of another session, or a value that was
+// forgotten or deleted and is still masked) has its own sites all the same: its site showing it
+// is no guess. That holds only for values nobody can find by guessing (inEveryScope).
 func (rt *Session) ownPlaces(names []string, places []string) bool {
 	if len(places) == 0 || len(names) == 0 {
 		return false
@@ -1054,36 +1058,42 @@ func (rt *Session) ownPlaces(names []string, places []string) bool {
 		return false
 	}
 	for _, n := range names {
-		d, embed, ok := src.scope(rt.name, n)
-		if !ok {
+		in := func(k vault.KnownScope) bool { return rt.inScope(n, k, places) }
+		if d, embed, ok := src.scope(rt.name, n); ok {
+			if !in(vault.KnownScope{Domains: d, Embed: embed}) {
+				return false
+			}
+		} else if !inEveryScope(src.known(n), true, in) {
 			return false
 		}
-		every := false
-		for _, p := range d {
-			every = every || p.IsAny()
+	}
+	return true
+}
+
+// inScope reports whether every place is one of the own sites the scope k gives the secret n.
+func (rt *Session) inScope(n string, k vault.KnownScope, places []string) bool {
+	every := anySite(k.Domains)
+	for _, pl := range places {
+		origin := placeOrigin(pl)
+		if origin == "" {
+			return false
 		}
-		for _, pl := range places {
-			origin := placeOrigin(pl)
-			if origin == "" {
+		if every {
+			if s, ok := siteOf(origin); !ok || s == "" || !rt.typedNames.has(n, s) {
 				return false
 			}
-			if every {
-				if s, ok := siteOf(origin); !ok || s == "" || !rt.typedNames.has(n, s) {
-					return false
-				}
-				continue
-			}
-			o, err := vault.ParseOrigin(origin)
-			if err != nil {
-				return false
-			}
-			if matchPatterns(d, o) == vault.Matched {
-				continue
-			}
-			// A place above the text's own may also be one the secret is typed inside.
-			if !strings.HasPrefix(pl, abovePlace) || matchPatterns(embed, o) != vault.Matched {
-				return false
-			}
+			continue
+		}
+		o, err := vault.ParseOrigin(origin)
+		if err != nil {
+			return false
+		}
+		if matchPatterns(k.Domains, o) == vault.Matched {
+			continue
+		}
+		// A place above the text's own may also be one the secret is typed inside.
+		if !strings.HasPrefix(pl, abovePlace) || matchPatterns(k.Embed, o) != vault.Matched {
+			return false
 		}
 	}
 	return true

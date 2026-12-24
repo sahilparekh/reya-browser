@@ -9,6 +9,7 @@ import (
 
 	"github.com/sahilparekh/reya-browser/internal/action"
 	"github.com/sahilparekh/reya-browser/internal/epoch"
+	"github.com/sahilparekh/reya-browser/internal/page"
 	"github.com/sahilparekh/reya-browser/internal/runtime"
 	"github.com/sahilparekh/reya-browser/internal/tools"
 	"github.com/sahilparekh/reya-browser/internal/vault"
@@ -23,6 +24,8 @@ import (
 //     before anything runs, with one error that says nothing of which secret or where, and a
 //     strike is recorded: an agent that sends a value, or a list of guesses with the value
 //     among them, learned it somewhere or is searching for it. A placeholder is not a value.
+//     One place is left out: the address a call opens, when it is on the secret's own site and
+//     the value is too long to be guessed (ownAddresses). Some sign-in pages take a key there.
 //   - what a call returns: a result that holds a stored value is judged by the place its text
 //     came from (the document it was read from, the page the tab shows). Where that is one of
 //     the secret's own sites the value is labelled. Anywhere else the whole result is replaced
@@ -86,6 +89,54 @@ func (a *Agent) inputNames(args []byte) []string {
 	return names
 }
 
+// refusedNames returns the stored secrets whose value the arguments of a call to tool hold where
+// it may not stand: anywhere but in an address to open on the secret's own site.
+func (a *Agent) refusedNames(tool string, args []byte) []string {
+	names := a.inputNames(args)
+	if len(names) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	var m map[string]any
+	if dec.Decode(&m) != nil || !a.ownAddresses(tool, m) {
+		return names
+	}
+	rest, err := json.Marshal(m)
+	if err != nil {
+		return names
+	}
+	return a.inputNames(rest)
+}
+
+// ownAddresses empties, in the arguments of a call to tool, each address the call opens that
+// holds stored values and may be sent them (runtime.Service.OwnAddress), and reports whether
+// there was one.
+func (a *Agent) ownAddresses(tool string, args map[string]any) bool {
+	switch tool {
+	case "open", "tabs", "human":
+		s, _ := args["url"].(string)
+		if s == "" || !a.svc.OwnAddress(page.NormalizeURL(s), a.svc.StrictNames(s)) {
+			return false
+		}
+		args["url"] = ""
+		return true
+	case "batch":
+		found := false
+		steps, _ := args["steps"].([]any)
+		for _, st := range steps {
+			m, _ := st.(map[string]any)
+			name, _ := m["tool"].(string)
+			sa, _ := m["args"].(map[string]any)
+			if name != "batch" && sa != nil && a.ownAddresses(name, sa) {
+				found = true
+			}
+		}
+		return found
+	}
+	return false
+}
+
 // guardInput wraps a handler with the check of what a call sends. The refusal is written to the
 // action log by next's own logging, with the arguments left out.
 func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Handler) tools.Handler {
@@ -103,7 +154,7 @@ func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Han
 		cs := &callStamp{began: known.Now()}
 		cs.at.Store(cs.began)
 		ctx = epoch.With(context.WithValue(ctx, stampKey{}, cs), cs.began)
-		names := a.inputNames(c.Args)
+		names := a.refusedNames(c.Tool, c.Args)
 		if len(names) == 0 {
 			res, err := run(ctx, c)
 			// A value that became known while the call ran was not there when the arguments
@@ -111,7 +162,7 @@ func (a *Agent) guardInput(logged func(tools.Handler) tools.Handler, h tools.Han
 			// come a moment later: a call that holds the value is a strike all the same. What
 			// the call returns is not changed by it, so the strike answers nothing.
 			if !known.Fresh(cs.began) {
-				if late := a.inputNames(c.Args); len(late) > 0 {
+				if late := a.refusedNames(c.Tool, c.Args); len(late) > 0 {
 					a.svc.InputStrike(c.Session, late)
 				}
 			}

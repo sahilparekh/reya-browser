@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -58,6 +59,9 @@ type SecretSource interface {
 	Hits(b []byte) []vault.Hit
 	// scope returns the site patterns a session's secret may be used under.
 	scope(session, name string) (domains, embed []vault.Pattern, ok bool)
+	// known returns the scope of every value the source masks under name, whichever session
+	// it was given to, replaced and forgotten ones included. A scope that cannot be told is empty.
+	known(name string) []vault.KnownScope
 }
 
 // ---- vault ----
@@ -166,6 +170,13 @@ func (s *vaultSource) scope(_, name string) (domains, embed []vault.Pattern, ok 
 	return d, e, true
 }
 
+func (s *vaultSource) known(name string) []vault.KnownScope {
+	if s.v == nil {
+		return nil
+	}
+	return s.v.KnownScopes(name)
+}
+
 func (s *vaultSource) MaskString(t string) string {
 	if s.v == nil || t == "" {
 		return t
@@ -244,6 +255,82 @@ func (rt *Session) lockedIn(text string) error {
 	return nil
 }
 
+// inEveryScope reports whether in holds for the scope of every value known under a name. It is
+// asked for a value the session itself was not given (another session's, or one that was
+// replaced or forgotten): which of the values was found is not told, so all have to agree. With
+// hard, each also has to be one nobody can find by guessing: a session that was not given a
+// secret gets no label for one it could be searching for.
+func inEveryScope(ks []vault.KnownScope, hard bool, in func(vault.KnownScope) bool) bool {
+	for _, k := range ks {
+		if (hard && !k.Unguessable) || !in(k) {
+			return false
+		}
+	}
+	return len(ks) > 0
+}
+
+// OwnAddress reports whether address, given in a tool call to be opened, is one the values of
+// names may be sent to: an http(s) address on a site of every one of them, that holds nothing
+// of them in its host or login part. Only values that cannot be found by guessing count: what
+// the page then shows is labelled, which would tell a guess of a shorter one apart, for free.
+// A secret allowed on every site has no site of its own to be sent to.
+func (s *Service) OwnAddress(address string, names []string) bool {
+	if s.secrets == nil || len(names) == 0 {
+		return false
+	}
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || len(s.strictNames([]byte(u.Host))) > 0 {
+		return false
+	}
+	o, err := vault.ParseOrigin(u.Scheme + "://" + u.Host)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if !inEveryScope(s.secrets.known(n), true, func(k vault.KnownScope) bool {
+			return !anySite(k.Domains) && matchPatterns(k.Domains, o) == vault.Matched
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// HoldsValue reports whether an address a call opens holds a stored value. In a new tab it is
+// loaded once the tab is known to be the agent's: a request sent while the tab is still being
+// opened is one of a tab nobody is known to have opened.
+func (b *Browser) HoldsValue(address string) bool {
+	return len(b.rt.svc.strictNames([]byte(address))) > 0
+}
+
+// NeedsOwnTab reports whether address holds stored values and the active tab shows a page that is
+// not one of their own, or is linked to one. The browser does not tell a navigation the agent
+// asked for from one the page starts, so the request would be judged as that page's: such an
+// address is opened in a new tab.
+func (b *Browser) NeedsOwnTab(address string) bool {
+	names := b.rt.svc.strictNames([]byte(address))
+	if len(names) == 0 {
+		return false
+	}
+	tab := b.Tabs.ActiveTab()
+	v, ok := b.rt.tabLive.Load(tab)
+	if !ok {
+		return true
+	}
+	var places []string
+	for _, p := range b.rt.placesNow(b.inst.Targets, b.Tabs, v.(*liveTarget)) {
+		if p != agentPlace {
+			places = append(places, p)
+		}
+	}
+	places = b.rt.withLinked(tab, places)
+	return len(places) > 0 && !b.rt.ownPlaces(names, places)
+}
+
+func anySite(ps []vault.Pattern) bool {
+	return slices.ContainsFunc(ps, func(p vault.Pattern) bool { return p.IsAny() })
+}
+
 // checkPlaintext refuses literal text that contains a known secret value (or a retired one) on
 // a field outside that secret's scope.
 func (rt *Session) checkPlaintext(origins []string, text string) error {
@@ -255,6 +342,11 @@ func (rt *Session) checkPlaintext(origins []string, text string) error {
 		d, e, ok := src.scope(rt.name, h.Name)
 		if ok && CheckFrameChain(h.Name, d, e, origins) == nil {
 			continue
+		}
+		if !ok && inEveryScope(src.known(h.Name), !h.Open, func(k vault.KnownScope) bool {
+			return CheckFrameChain(h.Name, k.Domains, k.Embed, origins) == nil
+		}) {
+			continue // another session's, on its own site
 		}
 		return action.New(vault.CodePlaintextDenied,
 			fmt.Sprintf("the text holds the value of %s in clear, and this field is outside its sites", h.Name),

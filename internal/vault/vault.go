@@ -129,6 +129,10 @@ type retiredRec struct {
 	retiredAt time.Time
 	nonce, ct []byte
 	since     uint64 // as record.since, for the value while it was current
+	// scoped, domains and embed are the scope the value had while it was current. They are
+	// kept in memory only: a value read back from the file has none.
+	scoped         bool
+	domains, embed []Pattern
 }
 
 type fileStamp struct {
@@ -820,7 +824,8 @@ func (v *Vault) retireLocked(r *record, now time.Time) error {
 		return newErr(CodeCorrupt, "secret "+r.name+" cannot be decrypted")
 	}
 	defer wipe(pt)
-	rr := &retiredRec{name: r.name, kind: r.kind, version: r.version, retiredAt: now, since: r.since}
+	rr := &retiredRec{name: r.name, kind: r.kind, version: r.version, retiredAt: now, since: r.since,
+		scoped: true, domains: slices.Clone(r.domains), embed: slices.Clone(r.embed)}
 	rr.nonce, rr.ct = v.keys.seal(pt, retiredAAD(v.vaultID, rr))
 	cutoff := now.Add(-RetiredTTL)
 	kept := make([]*retiredRec, 0, len(v.retired)+1)
@@ -831,6 +836,47 @@ func (v *Vault) retireLocked(r *record, now time.Time) error {
 	}
 	v.retired = append(kept, rr)
 	return nil
+}
+
+// KnownScope is the scope of one value that is masked under a name.
+type KnownScope struct {
+	Domains, Embed []Pattern
+	// Unguessable is [Unguessable] of the value.
+	Unguessable bool
+}
+
+// KnownScopes returns the scope of every value masked under name: the current one, and those
+// replaced or deleted within [RetiredTTL]. A value whose scope cannot be told has an empty one,
+// which allows no site.
+func (v *Vault) KnownScopes(name string) []KnownScope {
+	name, err := NormalizeName(name)
+	if err != nil {
+		return nil
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed || v.keys == nil {
+		return nil
+	}
+	var out []KnownScope
+	add := func(told bool, kind Kind, nonce, ct, aad []byte, domains, embed []Pattern) {
+		var k KnownScope
+		if pt, err := v.keys.open(nonce, ct, aad); told && err == nil {
+			k = KnownScope{Domains: slices.Clone(domains), Embed: slices.Clone(embed), Unguessable: Unguessable(kind, pt)}
+			wipe(pt)
+		}
+		out = append(out, k)
+	}
+	if r := v.records[name]; r != nil {
+		add(r.readable && !r.stale, r.kind, r.nonce, r.ct, recordAAD(v.vaultID, &r.meta), r.domains, r.embed)
+	}
+	cutoff := v.now().UTC().Add(-RetiredTTL)
+	for _, rr := range v.retired {
+		if rr.name == name && rr.retiredAt.After(cutoff) {
+			add(rr.scoped, rr.kind, rr.nonce, rr.ct, retiredAAD(v.vaultID, rr), rr.domains, rr.embed)
+		}
+	}
+	return out
 }
 
 // UpdateScope changes a secret's metadata without touching its value. The record is

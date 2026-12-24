@@ -112,6 +112,18 @@ func (a *Agent) openCore(ctx context.Context, b *runtime.Browser, p tools.OpenPa
 	}
 	budget := a.budget(p.MaxTokens)
 	ctx = withPace(ctx, p.Pace)
+	if !p.NewTab && p.URL != "" && b.NeedsOwnTab(p.URL) {
+		p.NewTab = true
+		if note == nil {
+			note = &tools.Notice{Type: "tab.new", Text: "opened in a new tab: the address holds a stored secret, and the page in the tab before is not on the secret's own site"}
+		}
+	}
+	if p.NewTab && p.URL != "" && b.HoldsValue(p.URL) {
+		if _, err := b.Tabs.Open(ctx, "about:blank", false); err != nil {
+			return nil, err
+		}
+		p.NewTab = false // it is the active tab now
+	}
 	if p.NewTab {
 		if p.URL == "" {
 			return nil, invalid(`new_tab needs "url"`, `add "url", or use go without new_tab`)
