@@ -151,8 +151,8 @@ type Node struct {
 	ValueLen int
 
 	// Tag is the DOM element name (upper case), InputType an input's type,
-	// and Attrs a few identifying attributes (id, name, data-testid, type)
-	// and a table cell's spans.
+	// and Attrs a few identifying attributes (id, name, data-testid, type),
+	// a table cell's spans and hidden.
 	Tag       string
 	InputType string
 	Attrs     map[string]string

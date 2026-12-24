@@ -120,7 +120,8 @@ func (dd *domDoc) attrs(ni int) map[string]string {
 		switch k {
 		case "id", "name", "data-testid", "data-test", "data-qa", "data-test-id", "type", "maxlength",
 			"autocomplete", "class", "aria-label", "placeholder", "title", "src",
-			"colspan", "aria-colspan", "rowspan", "aria-rowspan": // a table cell's spans, to find its column
+			"colspan", "aria-colspan", "rowspan", "aria-rowspan", // a table cell's spans, to find its column
+			"hidden": // an option its list leaves out
 			if out == nil {
 				out = map[string]string{}
 			}
@@ -756,6 +757,9 @@ func (b *builder) walk(sd *sessionDocs, dd *domDoc, frame string, nodes map[stri
 		n.Children = append(kids, n.Children...)
 	} else {
 		n.Children = kids
+	}
+	if n.Tag == "SELECT" && len(optionsIn(n)) == 0 {
+		dd.addOptions(ni, n)
 	}
 	classifyInteractive(n)
 }

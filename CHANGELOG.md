@@ -5,6 +5,17 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [0.1.5] - 2026-12-23
+
+### Fixed
+
+- `snapshot` lists the options of a native `<select>` on its line, in both modes and without a click:
+  `combobox "Deductible" @e1 [collapsed] = "$500" options:"$250|$500|$1,000 [disabled]"`. Only the
+  selected option was shown, so an agent had to guess the others. A long list is shortened and says how
+  many options there are; a snapshot with the select as its `scope` prints each on a line, whole. A
+  select whose value is hidden as a secret does not list its options
+  ([docs/concepts.md](docs/concepts.md#snapshots-and-refs), [#7](https://github.com/sahilparekh/reya-browser/issues/7)).
+
 ## [0.1.4] - 2026-12-22
 
 ### Fixed

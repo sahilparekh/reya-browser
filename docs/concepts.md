@@ -104,6 +104,16 @@ link "Learn more" @e1
   that takes clicks, or what a transparent control lies over. `click`, `check` and `fill` on the ref
   go to it, as a person would; a click there adds a `clicked_stand_in` notice. A hidden control with
   nothing in its place is not listed, nor is one beside a widget that replaces it (the widget is).
+- A native `<select>` lists its options on its own line, open or closed, since the browser draws their
+  list outside the page. Pass the text of one to `fill`; the options have no refs. A list that is long
+  is shortened, and says how many options there are: a snapshot with the select as its `scope` prints
+  each on a line, whole. A select that shows its options in the page (`multiple`, `size`) and a custom
+  dropdown list them as elements with refs instead.
+
+  ```text
+  combobox "Deductible" @e6 [collapsed] = "$500" options:"$250|$500|$1,000 [disabled]"
+  combobox "State" @e7 [collapsed] options:"Alabama|Alaska|…|Iowa" (15 of 51; snapshot scope=@e7 for all)
+  ```
 - Actions return what changed: by default a diff against the previous snapshot (`observe:
   "diff"`), or a whole snapshot (`"snapshot"`), or nothing (`"none"`). A new `snapshot` call is
   rarely needed.
