@@ -714,7 +714,7 @@ an element with the role of a text box or a search box, or anything the browser 
 
 - Snapshots show a locked field like a password (`••••••`), with the text inside it emptied, and take its text out
   of the names the browser computed from it (a label around the field, a table row, an element named by
-  `aria-labelledby`).
+  `aria-labelledby`) and of the placeholders it prints.
 - Screenshots cover every text input and text area that holds text and every editable element, the ones the tool
   filled included. Check boxes, radio buttons, buttons, sliders and lists are drawn as they are.
 - `read` never writes what a field holds, and leaves out the text of editable elements too; where a field's own

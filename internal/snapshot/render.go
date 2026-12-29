@@ -103,6 +103,7 @@ type out struct {
 	url     string
 	hint    string
 	col     string // col:"<header>" for a control in a table cell
+	holder  string // placeholder:"<text>" for a text field whose name does not say it
 	options string // options:"A|B" for a native select
 	suffix  string // "(host)" for frames
 	text    string // preformatted text (full-mode text runs, rows)
@@ -496,7 +497,37 @@ func (r *renderer) line(n *Node) *out {
 	if r.o.URLs && n.Role == "link" && n.URL != "" {
 		o.url = r.shortURL(n.URL)
 	}
+	if h := placeholder(n); h != "" && !strings.EqualFold(h, nameText(n.Name, 0)) {
+		o.holder = "placeholder:" + strconv.Quote(cleanText(h, maxName))
+	}
 	return o
+}
+
+// placeholder returns what a text field shows while it is empty, whole, "" for any other element.
+func placeholder(n *Node) string {
+	switch n.Tag {
+	case "INPUT":
+		switch n.InputType {
+		case "date", "month", "week", "time", "datetime-local":
+			return "" // they show their format instead
+		}
+		if untypedInputs[n.InputType] {
+			return ""
+		}
+	case "TEXTAREA":
+	case "SELECT":
+		return ""
+	default:
+		if !n.Has(FlagEditable) && !textRoles[n.Role] {
+			return ""
+		}
+	}
+	for _, k := range PlaceholderAttrs {
+		if h := nameText(n.Attrs[k], 0); h != "" {
+			return h
+		}
+	}
+	return ""
 }
 
 func (r *renderer) shortURL(u string) string {
@@ -539,6 +570,10 @@ func (o *out) format() string {
 	if h := o.hints(); h != "" {
 		b.WriteString(" ")
 		b.WriteString(h)
+	}
+	if o.holder != "" {
+		b.WriteString(" ")
+		b.WriteString(o.holder)
 	}
 	if o.options != "" {
 		b.WriteString(" ")

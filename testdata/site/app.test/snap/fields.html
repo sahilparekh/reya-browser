@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fields</title>
+<style>
+body{font:15px sans-serif;margin:16px} p{margin:4px 0} [contenteditable]{border:1px solid #444;min-height:20px}
+.k{position:relative;display:inline-block;min-width:140px;height:26px;border:1px solid #444;cursor:pointer}
+.b{display:none}
+</style></head>
+<body>
+<!-- Typing works: aria-readonly on a native field is only said to assistive technology. -->
+<p><label for="a">Search</label> <input id="a" role="combobox" aria-readonly="true" placeholder="Enter name or code"></p>
+<p><label for="b">Reference</label> <input id="b" aria-readonly="true" placeholder="AB-12345"></p>
+<p><label for="notes">Notes</label> <textarea id="notes" aria-readonly="true"></textarea></p>
+<p><label for="amount">Amount</label> <input id="amount" type="number" aria-readonly="true"></p>
+<p><label for="day">Day</label> <input id="day" type="date" aria-readonly="true"></p>
+<!-- Typing does not. -->
+<p><label for="c">Locked list</label> <input id="c" role="combobox" readonly value="kept"></p>
+<p><label for="d">Locked text</label> <input id="d" readonly value="kept"></p>
+<p><label for="lsearch">Locked search</label> <input id="lsearch" type="search" readonly value="kept"></p>
+<p><label for="larea">Locked area</label> <textarea id="larea" readonly placeholder="Filled in later">kept</textarea></p>
+<p><label for="lnum">Locked number</label> <input id="lnum" type="number" readonly value="7"></p>
+<p><label for="lday">Locked day</label> <input id="lday" type="date" readonly value="2026-01-02"></p>
+<div id="custom" role="textbox" contenteditable="true" aria-readonly="true" aria-label="Locked custom" aria-placeholder="Write here">kept</div>
+<div id="customlist" role="combobox" contenteditable="true" aria-readonly="true" aria-expanded="false" aria-label="Locked custom list">kept</div>
+<div><input class="b" role="combobox" readonly aria-label="Locked behind" placeholder="Pick one"><div class="k">Pick</div></div>
+<!-- The browser gives readonly no meaning on these. -->
+<p><label><input id="tick" type="checkbox" readonly> Tick</label></p>
+<p><label for="level">Level</label> <input id="level" type="range" readonly min="0" max="100"></p>
+<p><label for="pick">Pick</label> <select id="pick" readonly aria-readonly="true"><option>One</option><option>Two</option></select></p>
+<!-- Placeholders. -->
+<p><input id="only" placeholder="Only a placeholder"></p>
+<p><label for="same">Your  Email</label> <input id="same" type="email" placeholder="Your email"></p>
+<p><label for="pw">Password</label> <input id="pw" type="password" placeholder="8 characters or more"></p>
+<div id="editor" contenteditable="true" role="textbox" aria-label="Message" aria-placeholder="Say something"></div>
+</body>
+</html>
