@@ -5,6 +5,20 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [0.1.6] - 2026-12-29
+
+### Fixed
+
+- `fill` types in a native field that only has `aria-readonly="true"`, and `wait` counts it as `editable`: the
+  browser accepts typing there. It was refused with `NOT_EDITABLE`. A real `readonly`, and `aria-readonly` on an
+  element that is not a native field, are refused as before
+  ([docs/concepts.md](docs/concepts.md#snapshots-and-refs), [#11](https://github.com/sahilparekh/reya-browser/issues/11)).
+- `fill` refuses a date or time field with `readonly`. It set the value by script, which no person could do.
+- `snapshot` shows `[readonly]` on every kind of locked text field: comboboxes and search, number, date and time
+  fields lacked it, and a native field with only `aria-readonly` had it.
+- `snapshot` shows a text field's placeholder when its name does not say the same:
+  `combobox "Search" @e1 placeholder:"Enter name or code"`. It is masked like the names are.
+
 ## [0.1.5] - 2026-12-24
 
 ### Fixed

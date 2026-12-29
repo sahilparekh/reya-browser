@@ -119,7 +119,7 @@ func (dd *domDoc) attrs(ni int) map[string]string {
 		k := strings.ToLower(dd.str(a[ni][i]))
 		switch k {
 		case "id", "name", "data-testid", "data-test", "data-qa", "data-test-id", "type", "maxlength",
-			"autocomplete", "class", "aria-label", "placeholder", "title", "src",
+			"autocomplete", "class", "aria-label", "placeholder", "aria-placeholder", "title", "src",
 			"colspan", "aria-colspan", "rowspan", "aria-rowspan", // a table cell's spans, to find its column
 			"hidden": // an option its list leaves out
 			if out == nil {
@@ -158,6 +158,26 @@ func (dd *domDoc) treeRoot(ni int) int {
 		ni = p
 	}
 	return ni
+}
+
+// setReadonly marks n, the node of the element ni, read-only when it is a field nobody can type in:
+// a native one by its readonly attribute, on the types that have one, whatever aria-readonly says;
+// any other by aria-readonly. The accessibility tree does not do for this: it leaves the state out
+// for a combobox and for a search, number or date field, and for a native text box it goes by
+// aria-readonly too.
+func (dd *domDoc) setReadonly(ni int, n *Node) {
+	switch n.Tag {
+	case "INPUT", "TEXTAREA", "SELECT":
+		n.Flags &^= FlagReadonly
+		_, locked := dd.rawAttr(ni, "readonly")
+		if locked && n.Tag != "SELECT" && (n.Tag != "INPUT" || !untypedInputs[dd.inputType(ni)]) {
+			n.Flags |= FlagReadonly
+		}
+	default:
+		if v, _ := dd.rawAttr(ni, "aria-readonly"); v == "true" && (n.Has(FlagEditable) || textRoles[n.Role]) {
+			n.Flags |= FlagReadonly
+		}
+	}
 }
 
 // labelsOf returns the <label>s that operate the form control ni: those
@@ -732,6 +752,7 @@ func (b *builder) walk(sd *sessionDocs, dd *domDoc, frame string, nodes map[stri
 				n.Value = ""
 			}
 		}
+		dd.setReadonly(ni, n)
 		if dd.clickable[ni] {
 			n.Clickable = true // provisional: confirmed by markClickables
 		}

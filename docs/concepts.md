@@ -114,6 +114,16 @@ link "Learn more" @e1
   combobox "Deductible" @e6 [collapsed] = "$500" options:"$250|$500|$1,000 [disabled]"
   combobox "State" @e7 [collapsed] options:"Alabama|Alaska|…|Iowa" (15 of 51; snapshot scope=@e7 for all)
   ```
+- A text field shows its placeholder when its name does not say the same, and `[readonly]` when nobody can
+  type in it. For a native `<input>` or `<textarea>` that is a real `readonly` attribute, whatever the field's
+  role: the browser ignores `aria-readonly` there, and so do `fill` and `wait`. On an element that is not a
+  native field (`role="textbox"`), `aria-readonly="true"` means locked. `fill` refuses a locked field with
+  `NOT_EDITABLE`.
+
+  ```text
+  combobox "Search" @e8 placeholder:"Enter name or code"
+  textbox "Reference" @e9 [readonly] = "AB-12345"
+  ```
 - Actions return what changed: by default a diff against the previous snapshot (`observe:
   "diff"`), or a whole snapshot (`"snapshot"`), or nothing (`"none"`). A new `snapshot` call is
   rarely needed.

@@ -507,11 +507,12 @@ func (dd *domDoc) controlNode(ni int, key NodeKey, session string) *Node {
 	if role, _ := dd.rawAttr(ni, "role"); interactiveRoles[strings.ToLower(role)] {
 		n.Role = strings.ToLower(role)
 	}
-	for name, f := range map[string]Flag{"disabled": FlagDisabled, "required": FlagRequired, "readonly": FlagReadonly} {
+	for name, f := range map[string]Flag{"disabled": FlagDisabled, "required": FlagRequired} {
 		if has(name) {
 			n.Flags |= f
 		}
 	}
+	dd.setReadonly(ni, n)
 	for x := dd.parent(ni); x >= 0; x = dd.parent(x) {
 		if _, off := dd.rawAttr(x, "disabled"); off && dd.nodeName(x) == "FIELDSET" {
 			n.Flags |= FlagDisabled

@@ -272,6 +272,18 @@ var interactiveRoles = map[string]bool{
 	"Date": true, "DateTime": true, "InputTime": true, "file-input": true, "MenuListOption": true,
 }
 
+// textRoles are the roles of elements that take text.
+var textRoles = map[string]bool{"textbox": true, "searchbox": true, "combobox": true, "spinbutton": true}
+
+// untypedInputs are the types of <input> nobody types in: readonly and placeholder mean nothing there.
+var untypedInputs = map[string]bool{
+	"checkbox": true, "radio": true, "range": true, "color": true, "file": true, "hidden": true,
+	"button": true, "submit": true, "reset": true, "image": true,
+}
+
+// PlaceholderAttrs are the attributes that hold a field's placeholder, the first with text counts.
+var PlaceholderAttrs = []string{"placeholder", "aria-placeholder"}
+
 // genericRoles are roles that say nothing on their own.
 var genericRoles = map[string]bool{
 	"generic": true, "none": true, "presentation": true, "GenericContainer": true, "group": true,

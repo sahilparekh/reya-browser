@@ -124,6 +124,9 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 			if f.Kind == "select" {
 				return p.selectOptions(ctx, r, rd.h, f, []string{o.Text}, time.Now().Add(timeout+p.selectBudget(ctx)))
 			}
+			if f.Readonly {
+				return readOnly(rd.h)
+			}
 			return p.fillDirect(ctx, r, rd.h, f, o.Text)
 		}
 		if err := p.reveal(ctx, r, h, actOpts{timeout: timeout, hit: true, enabled: true, force: o.Force}); err != nil {
@@ -135,11 +138,16 @@ func (p *Page) Fill(ctx context.Context, o FillOptions) *action.Result {
 		}
 		h = rd.h
 		if f.Readonly {
-			return action.New(action.CodeNotEditable, h.desc()+" is read-only. Nothing was typed.",
-				"It may be filled by another control, such as a date picker; look for one next to it.")
+			return readOnly(h)
 		}
 		return p.typeInto(ctx, r, rd, f, o)
 	})
+}
+
+// readOnly refuses to fill a field the browser lets nobody type in.
+func readOnly(h *handle) error {
+	return action.New(action.CodeNotEditable, h.desc()+" is read-only. Nothing was typed.",
+		"It may be filled by another control, such as a date picker; look for one next to it.")
 }
 
 func parseBool(s string) (bool, bool) {

@@ -236,6 +236,31 @@ main:
 		check(t, scoped("Cover"), `option "Actual cash value of the property less depreciation, as agreed in writing" \[selected\]`)
 		check(t, scoped("Not rendered list"), `option "One" \[selected\]\n\s*option "Two" \[disabled\]`)
 	})
+	t.Run("Fields", func(t *testing.T) {
+		// A field's own line says what it takes and whether it is locked, whatever its role.
+		for _, mode := range []Mode{Interactive, Full} {
+			txt, _ := load(t, "fields.html", mode, "Message")
+			for _, w := range []string{
+				`combobox "Search" @e\d+( \[collapsed\])? placeholder:"Enter name or code"`, `textbox "Reference" @e\d+ placeholder:"AB-12345"`,
+				`combobox "Locked list" @e\d+ \[(collapsed, )?readonly\] = "kept"`, `textbox "Locked text" @e\d+ \[readonly\] = "kept"`,
+				`searchbox "Locked search" @e\d+ \[readonly\] = "kept"`, `spinbutton "Locked number" @e\d+ \[readonly\] = "7"`,
+				`textbox "Locked area" @e\d+ \[readonly\] = "kept" placeholder:"Filled in later"`, `datefield "Locked day" @e\d+ \[readonly\] = .*`,
+				`textbox "Locked custom" @e\d+ \[readonly\] = "kept" placeholder:"Write here"`,
+				`combobox "Locked custom list" @e\d+ \[collapsed, readonly\].*`,
+				`combobox "Locked behind" @e\d+ \[readonly\] placeholder:"Pick one"`,
+				`checkbox "Tick" @e\d+`, `slider "Level" @e\d+ = "50"`, `combobox "Pick" @e\d+ \[collapsed\] = "One" options:"One\|Two"`,
+				`textbox "Only a placeholder" @e\d+`, `textbox "Your Email" @e\d+`, `textbox "Password" @e\d+ placeholder:"8 characters or more"`,
+				`textbox "Message" @e\d+ placeholder:"Say something"`,
+			} {
+				if !regexp.MustCompile(`(?m)^\s*` + w + `$`).MatchString(txt) {
+					t.Errorf("%s: lacks %q", mode, w)
+				}
+			}
+			if t.Failed() {
+				t.Fatalf("got:\n%s", txt)
+			}
+		}
+	})
 	t.Run("Shadow", func(t *testing.T) {
 		txt, _ := load(t, "shadow.html", Interactive, "Closed button")
 		for _, w := range []string{`button "Open button" @e`, `button "Closed button" @e`, `textbox "Closed field" @e`, `button "Light button" @e`} {

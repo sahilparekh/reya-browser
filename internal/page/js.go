@@ -43,7 +43,9 @@ return {disabled:dis,required:req}}`
 const jsEditable = `function(e){if(!e||e.nodeType!==1)return false;if(e.isContentEditable)return true;
 try{var w=e.ownerDocument&&e.ownerDocument.defaultView,m=w&&w.getComputedStyle(e).webkitUserModify;return !!m&&m.indexOf('read-write')===0}catch(x){return false}}`
 
-// jsField describes what kind of field the element is.
+// jsField describes what kind of field the element is. Whether it is read-only is what the browser
+// allows: a native field is locked by its readonly attribute, on the types that have one, and not by
+// aria-readonly, which only assistive technology is told. Any other element has only the latter.
 const jsField = `function(){
 var el=this,tag=el.tagName||'',t=(el.type||'').toLowerCase(),role=(el.getAttribute&&el.getAttribute('role'))||'';
 var text={'':1,text:1,email:1,password:1,search:1,tel:1,url:1,number:1};
@@ -58,7 +60,9 @@ else if(role==='checkbox'||role==='switch'||role==='menuitemcheckbox')kind='aria
 else if(role==='radio'||role==='menuitemradio')kind='ariaradio';
 else if(role==='combobox'||role==='listbox')kind='custom-select';
 var ac=(el.getAttribute&&el.getAttribute('autocomplete'))||'';
-return {kind:kind,tag:tag.toLowerCase(),type:t,role:role,readonly:!!el.readOnly||el.getAttribute&&el.getAttribute('aria-readonly')==='true',
+var ro=tag==='INPUT'||tag==='TEXTAREA'?!!el.readOnly&&(kind==='text'||kind==='textarea'||kind==='direct'&&t!=='color'&&t!=='range'):
+tag!=='SELECT'&&!!el.getAttribute&&el.getAttribute('aria-readonly')==='true';
+return {kind:kind,tag:tag.toLowerCase(),type:t,role:role,readonly:ro,
 multiple:!!el.multiple,maxlength:(el.maxLength>0?el.maxLength:0),otp:ac==='one-time-code',
 restricted:!!(el.getAttribute&&(el.getAttribute('pattern')||el.getAttribute('inputmode')))}}`
 

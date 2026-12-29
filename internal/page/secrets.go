@@ -488,9 +488,10 @@ const (
 
 // hiddenNames takes the text of hidden fields out of the names the browser computed from them.
 // The accessible name of an element can include what a field inside it holds (a label around a
-// field, a table cell or a row, an element named by aria-labelledby), and so can a title or an
-// aria-label a page copies the value into. The names are still as the page has them here, so
-// the field's text is looked for as it is, and with its white space folded as a name has it.
+// field, a table cell or a row, an element named by aria-labelledby), and so can a title, an
+// aria-label or a placeholder a page copies the value into. The names are still as the page has
+// them here, so the field's text is looked for as it is, and with its white space folded as a
+// name has it.
 // Text nodes are left alone: page text is masked by the masker's own rules.
 func hiddenNames(t *snapshot.Tree, hidden []hiddenField) {
 	var any []string
@@ -527,12 +528,15 @@ func hiddenNames(t *snapshot.Tree, hidden []hiddenField) {
 	}
 	sort.SliceStable(any, func(i, j int) bool { return len(any[i]) > len(any[j]) })
 	t.Walk(func(n *snapshot.Node) {
-		if n.Role == "StaticText" || n.Name == "" {
+		if n.Role == "StaticText" {
 			return
 		}
 		for _, x := range any {
-			if strings.Contains(n.Name, x) {
-				n.Name = strings.ReplaceAll(n.Name, x, snapshot.MaskedValue)
+			n.Name = strings.ReplaceAll(n.Name, x, snapshot.MaskedValue)
+			for _, k := range snapshot.PlaceholderAttrs {
+				if v := n.Attrs[k]; strings.Contains(v, x) {
+					n.Attrs[k] = strings.ReplaceAll(v, x, snapshot.MaskedValue)
+				}
 			}
 		}
 	})
