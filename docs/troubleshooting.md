@@ -194,7 +194,7 @@ Each error carries a `hint` that says what to do; the table adds context. All co
 | `NAVIGATION_FAILED` | the browser could not load the address | check the address and the network (or the session's proxy) |
 | `NAVIGATION_TIMEOUT` | the page did not respond in time | retry, or open with `wait_until` set to `domcontentloaded` or `none` |
 | `DIALOG_OPEN` | a JavaScript dialog blocks the page | answer it with `dialog` (`accept` or `dismiss`) |
-| `TAB_HIDDEN` | the tab is in the background of a headed window that does not have the focus | bring the window forward, or set `browser.raise_window = true` |
+| `TAB_HIDDEN` | another tab of a headed window is selected and the window does not have the focus, or the window is minimized; one that other windows cover takes input | restore the window and bring it forward, or set `browser.raise_window = true` |
 | `SESSION_NOT_FOUND` | no session of yours has that name or id (it closed, or belongs to another API key) | list sessions with `session` `{"action":"list"}` |
 | `SESSION_LEASED` | another live agent holds the session | create your own session; the operator can close it with `DELETE /v1/sessions/{id}?force=true` and the operator token |
 | `SESSION_LIMIT` | `sessions.max` sessions run and none can be evicted | close one of yours, or raise `sessions.max` |

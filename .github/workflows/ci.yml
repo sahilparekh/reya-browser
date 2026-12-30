@@ -89,6 +89,12 @@ jobs:
           go-version-file: go.mod
       - name: vet
         run: go vet ./...
+      - name: a browser behind another window
+        # Opens visible windows, which only this check needs: Chrome hides covered windows on Windows.
+        env:
+          CGO_ENABLED: "0"
+          REYA_TEST_STEALTH_HEADED: "1"
+        run: go test -count=1 -timeout 10m -v -run 'TestCoveredWindowTakesInput' ./internal/page/
       - name: test
         env:
           CGO_ENABLED: "0"

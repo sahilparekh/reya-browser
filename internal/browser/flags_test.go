@@ -22,7 +22,7 @@ func TestBuildFlagsExact(t *testing.T) {
 		"--no-default-browser-check",
 		"--hide-crash-restore-bubble",
 		"--disable-blink-features=AutomationControlled",
-		"--disable-features=RenderDocument",
+		"--disable-features=RenderDocument,CalculateNativeWinOcclusion",
 	}
 	bigShm := int64(2 << 30)
 	cases := []struct {
@@ -54,7 +54,7 @@ func TestBuildFlagsExact(t *testing.T) {
 			[]string{
 				"--remote-debugging-pipe", "--user-data-dir=" + udd, "--no-first-run", "--no-default-browser-check",
 				"--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled,Foo",
-				"--disable-features=RenderDocument,Translate,MediaRouter",
+				"--disable-features=RenderDocument,CalculateNativeWinOcclusion,Translate,MediaRouter",
 				"--window-size=1280,900", "--password-store=basic", "--lang=de-DE", "--force-dark-mode",
 			}},
 	}
@@ -265,7 +265,7 @@ func TestMergeListSwitches(t *testing.T) {
 	for _, a := range MergeListSwitches(append(f.Args, "--disable-features=Other")) {
 		if strings.HasPrefix(a, "--disable-features=") {
 			n++
-			if a != "--disable-features=RenderDocument,Other" {
+			if a != "--disable-features=RenderDocument,CalculateNativeWinOcclusion,Other" {
 				t.Fatalf("merged switch %q", a)
 			}
 		}
