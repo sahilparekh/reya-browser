@@ -22,6 +22,7 @@ go test ./...
 - **Agent surface:** keep the MCP tool count small. Every error carries a stable `code` and an actionable `hint`.
 - **Tests:** unit tests need no browser. Integration tests use the local multi-host fixture site, never live websites
   (live-site tests are tagged `external`).
+- **Before a release:** run `go test ./...` on a Mac. GitHub tests each pull request on Linux and Windows only.
 - Commits: small and focused, with a clear message.
 
 By contributing you agree your contributions are licensed under the [Apache-2.0 License](LICENSE).

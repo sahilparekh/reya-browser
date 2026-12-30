@@ -311,11 +311,11 @@ func TestPoolRealBrowserFasterAndIndistinguishable(t *testing.T) {
 		}
 		// Timing: the page's clock starts at its own navigation, never at the browser's start.
 		// A clock started with the browser would read at least idle on a warm run, so the
-		// bound sits a second below that; how long a page takes to load (over two seconds
-		// for a cold browser on a slow runner) is not what is checked.
+		// bound sits a second below that, and holds for warm runs only: how long a page takes
+		// to load (over five seconds for a cold browser on a slow runner) is not what is checked.
 		maxLag := float64((idle - time.Second).Milliseconds())
 		for _, k := range []string{"timeOriginLag", "perfNow", "timelineNow"} {
-			if f, ok := r.seen[k].(float64); !ok || f < 0 || f > maxLag {
+			if f, ok := r.seen[k].(float64); !ok || f < 0 || kind == "warm" && f > maxLag {
 				t.Errorf("%s run %d: %s = %v ms (the browser was idle %v before)", kind, i%runs, k, r.seen[k], idle)
 			}
 		}

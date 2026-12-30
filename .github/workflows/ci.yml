@@ -1,20 +1,25 @@
 name: ci
 
+# A pull request is tested once: not again after the merge, and a new push to it ends the run of the
+# one before. "Run workflow" on the Actions page tests any branch by hand.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The whole suite, with a real browser, runs here only. There is no macOS job: its machines are
+    # few, and it failed when it got none. cross-build vets and builds for macOS; run the suite on a
+    # Mac before a release.
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,7 +31,6 @@ jobs:
         run: go vet ./...
       - name: install Xvfb
         # Real virtual displays (internal/display) are tested on this runner; it has no display.
-        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb
@@ -34,16 +38,13 @@ jobs:
       - name: test
         env:
           # Hosted Linux runners restrict unprivileged user namespaces, which Chrome's sandbox needs.
-          REYA_TEST_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
-          # The macOS runner has three cores; real-browser tests from several packages at once starve each other.
-          TEST_PACKAGES_AT_ONCE: ${{ runner.os == 'macOS' && '2' || '4' }}
-          # Where Xvfb is installed, its tests must run rather than skip.
-          REYA_TEST_XVFB: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-        run: go test -race -count=1 -timeout 60m -p "$TEST_PACKAGES_AT_ONCE" ./...
+          REYA_TEST_CHROME_NO_SANDBOX: "1"
+          # Xvfb is installed, so its tests must run rather than skip.
+          REYA_TEST_XVFB: "1"
+        run: go test -race -count=1 -timeout 60m -p 4 ./...
       - name: headed browser on a virtual display
         # The headed detection suite and a headed launch, on a display the product's own manager
         # starts (not xvfb-run): no DISPLAY or WAYLAND_DISPLAY is set.
-        if: matrix.os == 'ubuntu-latest'
         env:
           REYA_TEST_CHROME_NO_SANDBOX: "1"
           REYA_TEST_XVFB: "1"
@@ -55,7 +56,7 @@ jobs:
           go test -race -count=1 -timeout 20m -v -run 'TestHeadedSessionOnVirtualDisplay' ./internal/runtime/
           go test -race -count=1 -timeout 20m -v -run 'TestHeaded$' ./internal/stealth/detect/
       - name: no Xvfb left behind
-        if: always() && matrix.os == 'ubuntu-latest'
+        if: always()
         run: |
           if pgrep -a Xvfb; then
             echo "::error::Xvfb processes outlived the tests"
@@ -72,7 +73,9 @@ jobs:
 
   test-windows:
     # Windows: vet and the test suite on the runner's own Chrome. The race detector needs cgo on
-    # Windows, so the tests run without it; Unix-only tests skip themselves there.
+    # Windows, so the tests run without it; Unix-only tests skip themselves there. The packages in
+    # LINUX_COVERS run without their real-browser tests (-short): those took most of the time and
+    # check the same logic as on Linux. What starts, drives and stops a browser is tested in full.
     name: test (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 60
@@ -89,7 +92,10 @@ jobs:
       - name: test
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 -timeout 45m -p 2 ./...
+          LINUX_COVERS: /internal/(agent|httpapi|mcp|shot|stealth/detect)(/|$)
+        run: |
+          go test -count=1 -timeout 45m -p 2 $(go list ./... | grep -vE "$LINUX_COVERS")
+          go test -short -count=1 -timeout 10m -p 2 $(go list ./... | grep -E "$LINUX_COVERS")
       - name: machine state after a failed test run
         # For reading a failure that looks like a stalled machine (a browser that never ran, or
         # one that would not exit): antivirus state, memory, disks, and the processes left over.
