@@ -9,10 +9,10 @@ All notable changes to Reya Browser are recorded here. The format follows
 
 ### Fixed
 
-- On Windows, `click`, `fill` and `act` work while another application's window covers the browser, or the screen
-  is locked. Chrome hides the pages of such a window there, so every action failed with `TAB_HIDDEN` until a person
-  uncovered it. The browser is started with that Chrome feature off (`CalculateNativeWinOcclusion`); it stays behind
-  the other window ([#14](https://github.com/sahilparekh/reya-browser/issues/14)).
+- On Windows, `click`, `fill` and `act` work while another application's window covers the browser. Chrome hides the
+  pages of such a window there, so every action failed with `TAB_HIDDEN` until a person uncovered it. The browser is
+  started with that Chrome feature off (`CalculateNativeWinOcclusion`); it stays behind the other window
+  ([#14](https://github.com/sahilparekh/reya-browser/issues/14)).
 - `TAB_HIDDEN` says what is left of it: another tab of the window is selected, or the window is minimized.
 
 ## [0.1.6] - 2026-12-29
