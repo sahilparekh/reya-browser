@@ -30,7 +30,9 @@ import (
 // window where it is. There is no call that makes a tab active inside a
 // window that is behind another application without raising it. The
 // active tab of a window that is behind other applications stays visible
-// and takes input, so only tab switches are affected.
+// and takes input, so only tab switches are affected. On Windows that holds
+// because every launch turns off the feature that hides covered windows
+// (browser.DisabledFeatures); a minimized window is hidden everywhere.
 type Activation string
 
 const (
@@ -275,8 +277,8 @@ func tabBehind(tab string) *action.Error {
 		tab = "the tab"
 	}
 	return action.New(action.CodeTabHidden,
-		tab+" is in the background of a window that is not in front; switching to it would bring the browser in front of the person's work",
-		"Switch to the tab first (select it), which brings its window forward, or ask the user to bring the browser window to the front.")
+		tab+" is not shown, and its window is not in front: another tab of the window is selected, or the window is minimized; showing it would bring the browser in front of the person's work",
+		"Switch to the tab first (select it), which brings its window forward, or ask the user to restore the browser window and bring it to the front.")
 }
 
 // windowFocused reports whether the page's window has the focus: one of

@@ -75,7 +75,7 @@ type Flags struct {
 //
 //	--remote-debugging-pipe, --user-data-dir=<dir>, --no-first-run, --no-default-browser-check,
 //	--hide-crash-restore-bubble, --disable-blink-features=AutomationControlled[,<user features>],
-//	--disable-features=RenderDocument[,<user features>],
+//	--disable-features=RenderDocument,CalculateNativeWinOcclusion[,<user features>],
 //	--headless=new (headless only), --window-size=W,H, --window-position=X,Y (headful, if given),
 //	--use-mock-keychain (macOS) / --password-store=basic (Linux) unless RealKeychain,
 //	--no-sandbox (Linux as root only), --disable-dev-shm-usage (Linux with a small /dev/shm only),
@@ -179,7 +179,13 @@ func BuildFlags(o FlagOptions) (Flags, error) {
 // geometry, so the first inline script can read window.outerWidth and outerHeight as 0, which
 // detection scripts look for. Turning the feature off removes that race for same-site opens. A
 // cross-site popup still swaps processes on commit and can occasionally read 0.
-var DisabledFeatures = []string{"RenderDocument"}
+//
+// CalculateNativeWinOcclusion: Chrome on Windows hides the pages of a window that another
+// application's window covers, and of every window while the screen is locked. A hidden page takes
+// no input (TAB_HIDDEN), so an agent could not act while a person worked in front of its browser.
+// With the feature off such a page stays as it is in an uncovered window, as on the other systems,
+// which do not have the feature and ignore its name. A minimized window still hides its pages.
+var DisabledFeatures = []string{"RenderDocument", "CalculateNativeWinOcclusion"}
 
 // appendList adds the comma-separated items of val to list, skipping empty items and ones
 // already present.

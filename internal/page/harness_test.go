@@ -54,7 +54,12 @@ func newEnv(t *testing.T) *env {
 	chrometest.Require(t)
 	browserslot.Acquire(t) // before the browser starts, so it closes before the slot is given back
 	site := testsite.Start(t)
-	b := chrometest.Launch(t, chrometest.Options(t, site))
+	return envOn(t, site, chrometest.Launch(t, chrometest.Options(t, site)))
+}
+
+// envOn is the env of a browser that runs already.
+func envOn(t *testing.T, site *testsite.Site, b *launcher.Browser) *env {
+	t.Helper()
 	e := &env{site: site, b: b, handlers: map[string]http.HandlerFunc{}}
 	e.m = targets.New(b.Conn(), targets.Options{})
 	t.Cleanup(e.m.Close)

@@ -89,6 +89,15 @@ jobs:
           go-version-file: go.mod
       - name: vet
         run: go vet ./...
+      - name: a browser behind another window
+        # Opens visible windows, which only this check needs: Chrome hides covered windows on Windows.
+        # A desktop where nothing can be covered would skip the test, which must not pass for it.
+        env:
+          CGO_ENABLED: "0"
+          REYA_TEST_STEALTH_HEADED: "1"
+        run: |
+          go test -count=1 -timeout 10m -v -run 'TestCoveredWindowTakesInput' ./internal/page/ | tee "$RUNNER_TEMP/covered.log"
+          grep -q -- '--- PASS: TestCoveredWindowTakesInput/AsLaunched' "$RUNNER_TEMP/covered.log"
       - name: test
         env:
           CGO_ENABLED: "0"

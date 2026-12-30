@@ -111,8 +111,9 @@ func TestReviewBaseFlagsNeverForbidden(t *testing.T) {
 			}
 			for _, a := range f.Args {
 				n, v, _ := splitSwitch(a)
-				// The only feature turned off is the one that makes new tabs read a zero outer
-				// window size; it changes nothing a page can see otherwise.
+				// The only features turned off are the one that makes new tabs read a zero outer
+				// window size and the one that hides the pages of a covered window on Windows;
+				// a page sees nothing else of either.
 				if n == "disable-features" && v == strings.Join(DisabledFeatures, ",") {
 					continue
 				}
