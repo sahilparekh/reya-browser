@@ -140,10 +140,13 @@ type Node struct {
 	// and what a pointer must reach; zero for every other node.
 	StandIn NodeKey
 
-	// Interactive marks nodes that get a ref. Clickable marks generic
-	// elements that only listen for clicks.
+	// Interactive marks nodes that get a ref. Clickable marks those that get
+	// it only because they listen for clicks.
 	Interactive bool
 	Clickable   bool
+	// TextNamed marks a clickable node the page gives no name: Name is its
+	// Text, whole, so that it is masked before it is shortened to be printed.
+	TextNamed bool
 	// Password marks a password field; its value is never printed.
 	Password bool
 	// ValueLen is the length of a password field's value (0 when empty);
@@ -291,6 +294,30 @@ var genericRoles = map[string]bool{
 	"StaticText": true, "Abbr": true, "emphasis": true, "strong": true,
 }
 
+// structureRoles are roles that a click listener does not replace: the element
+// keeps its role and what it holds, and gets a ref beside them. Any other
+// element that listens for clicks is printed as "clickable", with its text.
+// Landmarks and live regions are kept too (see Structural).
+var structureRoles = map[string]bool{
+	"heading": true, "row": true, "cell": true, "gridcell": true, "columnheader": true, "rowheader": true,
+	"table": true, "grid": true, "treegrid": true, "rowgroup": true, "LayoutTable": true, "list": true,
+	"article": true, "tabpanel": true, "menu": true, "menubar": true, "toolbar": true, "tablist": true, "tree": true,
+}
+
+// unclickableRoles never get a ref for a click listener: a document, a frame
+// (a click in it goes to the page it shows), a label (its control is listed),
+// and parts of text.
+var unclickableRoles = map[string]bool{
+	"RootWebArea": true, "WebArea": true, "Iframe": true, "LabelText": true, "LineBreak": true, "ListMarker": true,
+}
+
+// Structural reports an element that has a ref only for its click listener
+// and is printed with its own role and content. A click on a text inside it
+// belongs on that text: the listener may serve the whole of a table.
+func Structural(n *Node) bool {
+	return n.Clickable && (structureRoles[n.Role] || landmarkRoles[n.Role] || liveRoles[n.Role])
+}
+
 // leafRoles are interactive roles whose descendants are never printed: their
 // name already says what they contain.
 var leafRoles = map[string]bool{
@@ -316,8 +343,10 @@ var liveRoles = map[string]bool{
 // displayRole returns the role as printed.
 func displayRole(n *Node) string {
 	switch {
-	case n.Clickable:
+	case n.Clickable && !Structural(n):
 		return "clickable"
+	case n.Clickable && n.Role == "LayoutTable":
+		return "table"
 	case n.Role == "MenuListOption":
 		return "option"
 	case n.Role == "Iframe":
@@ -380,7 +409,7 @@ func nameText(s string, max int) string {
 }
 
 // DisplayRole returns the role a node is printed with ("clickable" for
-// click-listening generic elements, "option", "iframe", …).
+// click-listening elements with no role to keep, "option", "iframe", …).
 func DisplayRole(n *Node) string { return displayRole(n) }
 
 // CleanName normalizes a name the way snapshot lines print it.

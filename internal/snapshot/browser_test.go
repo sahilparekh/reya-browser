@@ -299,6 +299,62 @@ main:
 			t.Errorf("full mode lacks text:\n%s", full)
 		}
 	})
+	t.Run("Clicks", func(t *testing.T) {
+		// Every element with a click listener of its own has a ref, whatever its role, and
+		// one whose role says something keeps the role and what it holds.
+		refs := regexp.MustCompile(`@e\d+`)
+		lines := func(mode Mode) string {
+			txt, _ := load(t, "clicks.html", mode, "Inner button")
+			return refs.ReplaceAllString(body(txt), "@")
+		}
+		want := `clickable "Lookup" @
+clickable "Reports" @
+clickable "Settings" @
+clickable "Layout row" @
+heading "Heading three" @ [h3]
+article "Blue mug In stock" @:
+  heading "Blue mug" [h4]
+navigation "Go up" @
+clickable "Term" @
+clickable "Definition" @
+clickable "A quotation that is a good deal longer than the eighty characters a name is pri…" @
+clickable "Figure one" @
+clickable "go test" @
+columnheader "Policy" @
+row "34567 Acme LLC Open" @
+cell "Closed" @
+button "Edit" @
+table "City Code Pune P-1 Nashik N-2 Mumbai M-3" @
+list "First item Second item" @
+dialog "Notice" @
+iframe "Framed" (app.test):
+  button "Inner button" @
+  textbox "Inner field" @
+`
+		if got := lines(Interactive); got != want {
+			t.Errorf("interactive mode:\n%s\nwant:\n%s", got, want)
+		}
+		// A name made from text is held whole: secrets are masked in it before it is shortened.
+		_, tr := load(t, "clicks.html", Interactive, "Inner button")
+		if q := tr.Find(func(n *Node) bool { return n.Tag == "BLOCKQUOTE" }); q == nil || !strings.HasSuffix(q.Name, "to its last word") {
+			t.Errorf("the quotation's name was cut before it is printed: %+v", q)
+		}
+		full := lines(Full)
+		for _, w := range []string{
+			// Full mode prints all text once: whole under a name that was shortened.
+			"pri…\" @:\n  text: A quotation that is a good deal longer than the eighty characters a name is printed with, to its last word\n",
+			"\nclickable \"Reports\" @\n", "\ntext: Only a label\n",
+			"\nrow: Policy | Insured | State:\n  columnheader \"Policy\" @\nrow @: 34567 | Acme LLC | Open\n",
+			"\nrow: 45678 | Jane Roe | Closed:\n  cell \"Closed\" @ col:\"State\"\n",
+			"M-3\" @:\n  row: City | Code\n  row: Pune | P-1\n  row: Nashik | N-2\n  row: Mumbai | M-3\n",
+			"Second item\" @:\n  listitem: First item\n  listitem: Second item\n",
+			"\ndialog \"Notice\" @:\n  text: Saved for later\n",
+		} {
+			if !strings.Contains(full, w) {
+				t.Errorf("full mode lacks %q:\n%s", w, full)
+			}
+		}
+	})
 	t.Run("Table", func(t *testing.T) {
 		full, _ := load(t, "table.html", Full, "Agent Copy", "C-2")
 		t.Log("\n" + full)

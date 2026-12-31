@@ -218,7 +218,20 @@ func (p *Page) scrubTree(t *snapshot.Tree, locked bool) {
 			n.Frame.URL = clean(from, n.Frame.URL)
 		}
 	})
+	// A clickable element with no name of its own is named by its text: where a value in pieces
+	// is hidden in that text, the name is made again from what the text shows now.
+	texts := map[*snapshot.Node]string{}
+	t.Walk(func(n *snapshot.Node) {
+		if n.TextNamed {
+			texts[n] = n.Text()
+		}
+	})
 	hideSplitTextFrom(t, at, clean)
+	for n, was := range texts {
+		if text := n.Text(); text != was {
+			n.Name = clean(at(n), text)
+		}
+	}
 }
 
 // maskFromLocked is the output masker for text read from the documents at from (see

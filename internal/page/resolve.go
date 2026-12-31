@@ -411,7 +411,7 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 	// Names are compared as the agent is shown them (masked): whether text= or a role's name
 	// matches must not tell whether a name holds a secret the snapshot hides.
 	equal := func(got, want string) bool { return got == want }
-	var exact, partial []*snapshot.Node
+	var exact, partial, structural []*snapshot.Node
 	t.Walk(func(n *snapshot.Node) {
 		if n.Key.IsZero() || !(n.Visible || n.Role == "file-input") {
 			return
@@ -431,6 +431,13 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 			if !n.Interactive && n.Role != "StaticText" && n.Role != "heading" {
 				return
 			}
+			if snapshot.Structural(n) && n.Role != "heading" {
+				// A row or table that listens for clicks is meant only when no text in it is.
+				if p.nameMatch(n.Name, want, equal) {
+					structural = append(structural, n)
+				}
+				return
+			}
 			if p.nameMatch(n.Name, want, equal) {
 				exact = append(exact, n)
 			} else if n.Interactive && p.nameMatch(n.Name, want, strings.Contains) {
@@ -444,6 +451,9 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 		partial = liftToInteractive(partial)
 	}
 	list := exact
+	if len(list) == 0 {
+		list = structural
+	}
 	if len(list) == 0 {
 		list = partial
 	}
@@ -482,14 +492,16 @@ func (p *Page) resolveAX(ctx context.Context, sp spec) (*handle, error) {
 }
 
 // liftToInteractive replaces text and heading matches by their nearest
-// interactive ancestor (or keeps them), without duplicates.
+// interactive ancestor (or keeps them), without duplicates. A row, table or
+// other structure that listens for clicks is not one: its middle may be
+// another row, and a click on the text reaches its listener.
 func liftToInteractive(list []*snapshot.Node) []*snapshot.Node {
 	seen := map[*snapshot.Node]bool{}
 	var out []*snapshot.Node
 	for _, n := range list {
 		x := n
 		for a := n; a != nil; a = a.Parent {
-			if a.Interactive {
+			if a.Interactive && !snapshot.Structural(a) {
 				x = a
 				break
 			}

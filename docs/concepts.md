@@ -98,6 +98,16 @@ link "Learn more" @e1
     link "34567" @e3 col:"Policy No"
     link "PDF" @e4 col:"Agent Copy"
   ```
+- An element that is no control but listens for clicks itself has a ref too, unless an element with a ref is
+  inside or around it. A heading, a row or cell, a table, a list, a dialog or a section of the page keeps
+  its role and what it holds; any other element is printed as `clickable`, with its text. `text=` still
+  means the text itself inside a row or a table that listens as a whole.
+
+  ```text
+  clickable "Reports" @e2
+  heading "Billing" @e5 [h3]
+  row @e6: 34567 | Acme LLC | Open
+  ```
 - A form control that is hidden and has something drawn in its place (a styled checkbox, radio,
   select, date or file input) is listed where that stand-in is, with its own role, state and value
   (`radio "Yes" @e5 [checked]`). The stand-in is a visible label, a box around or beside the control
