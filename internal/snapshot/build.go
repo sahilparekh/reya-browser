@@ -915,8 +915,8 @@ func classifyInteractive(n *Node) {
 	}
 }
 
-// markClickables keeps the click-listener mark only on generic elements
-// with no interactive ancestor or descendant, and names them from their text.
+// markClickables keeps the click-listener mark only on elements with no
+// interactive ancestor or descendant, and names them from their text.
 func markClickables(root *Node) {
 	var walk func(n *Node, underInteractive bool) bool // returns: subtree has interactive
 	walk = func(n *Node, under bool) bool {
@@ -927,13 +927,13 @@ func markClickables(root *Node) {
 			}
 		}
 		if n.Clickable {
-			ok := !under && !has && !n.Interactive && n.Visible && genericRoles[n.Role] &&
-				n.Tag != "BODY" && n.Tag != "HTML" && n.Role != "LabelText" && n.Tag != "LABEL"
+			ok := !under && !has && !n.Interactive && n.Visible && !unclickableRoles[n.Role] &&
+				n.Tag != "BODY" && n.Tag != "HTML" && n.Tag != "LABEL"
 			n.Clickable = ok
 			if ok {
 				n.Interactive = true
 				if n.Name == "" {
-					n.Name = subtreeText(n, 80)
+					n.Name, n.TextNamed = n.Text(), true
 				}
 			}
 		}
@@ -942,12 +942,15 @@ func markClickables(root *Node) {
 	walk(root, false)
 }
 
-// subtreeText joins the text of a subtree, up to max runes.
+// Text joins the text under a node, whole.
+func (n *Node) Text() string { return subtreeText(n, 0) }
+
+// subtreeText joins the text of a subtree, up to max runes (0 for all of it).
 func subtreeText(n *Node, max int) string {
 	var b strings.Builder
 	var walk func(x *Node)
 	walk = func(x *Node) {
-		if b.Len() > max*4 {
+		if max > 0 && b.Len() > max*4 {
 			return
 		}
 		if x.Role == "StaticText" {

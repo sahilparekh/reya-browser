@@ -5,6 +5,20 @@ All notable changes to Reya Browser are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
 [docs/versioning.md](docs/versioning.md). Breaking changes are listed under "Breaking" with what to do instead.
 
+## [0.1.8] - 2026-12-31
+
+### Fixed
+
+- `snapshot` gives a ref to every visible element with a click listener of its own, whatever its role: table cells
+  and rows, headings, articles, `dt`, `dd`, `blockquote`, `figure`, `code` and others were printed without one, or
+  left out. As before, a label, a frame and an element with a control inside or around it get none. Headings, rows,
+  cells, tables, lists, dialogs and sections keep their role and content (`row @e6: 34567 | Acme LLC | Open`);
+  other elements are printed as `clickable "Reports" @e2`
+  ([docs/concepts.md](docs/concepts.md#snapshots-and-refs), [#16](https://github.com/sahilparekh/reya-browser/issues/16)).
+- `snapshot` in full mode prints the whole text of a `clickable` element under it when its name had to be shortened.
+- The name of a `clickable` element is masked before it is shortened, and shows no part of a secret that the page
+  has in pieces. The start of a stored value could show where the name was cut.
+
 ## [0.1.7] - 2026-12-30
 
 ### Fixed

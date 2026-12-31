@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Clicks</title></head>
+<body>
+<!-- Elements that listen for clicks and are no controls. A click is written to #log as
+     "<listener>:<what was hit>". -->
+<table id="menu" cellspacing="0" cellpadding="0"><tbody>
+  <tr><td onclick="hit('menu',event)">Lookup</td></tr>
+  <tr><td onclick="hit('menu',event)">Reports</td></tr>
+  <tr><td id="added">Settings</td></tr>
+</tbody></table>
+<table cellspacing="0" cellpadding="0"><tbody><tr onclick="hit('layout-row',event)"><td>Layout row</td></tr></tbody></table>
+<h3 onclick="hit('h3',event)">Heading three</h3>
+<article onclick="hit('article',event)"><h4>Blue mug</h4><p>In stock</p></article>
+<nav onclick="hit('nav',event)"><span>Go up</span></nav>
+<dl><dt onclick="hit('dt',event)">Term</dt><dd onclick="hit('dd',event)">Definition</dd></dl>
+<blockquote onclick="hit('quote',event)">A quotation that is a good deal longer than the eighty characters a name is printed with, to its last word</blockquote>
+<figure onclick="hit('figure',event)">Figure one</figure>
+<code onclick="hit('code',event)">go test</code>
+<label onclick="hit('label',event)">Only a label</label>
+<table>
+  <thead><tr><th onclick="hit('th',event)">Policy</th><th>Insured</th><th>State</th></tr></thead>
+  <tbody>
+    <tr onclick="hit('row',event)"><td>34567</td><td>Acme LLC</td><td>Open</td></tr>
+    <tr><td>45678</td><td>Jane Roe</td><td onclick="hit('cell',event)">Closed</td></tr>
+    <tr onclick="hit('row',event)"><td>56789</td><td>John Doe</td><td><button>Edit</button></td></tr>
+  </tbody>
+</table>
+<!-- One listener serves the whole table, list or dialog. -->
+<table id="whole" onclick="hit('whole',event)">
+  <thead><tr><th>City</th><th>Code</th></tr></thead>
+  <tbody><tr><td>Pune</td><td>P-1</td></tr><tr><td>Nashik</td><td>N-2</td></tr><tr><td>Mumbai</td><td>M-3</td></tr></tbody>
+</table>
+<ul onclick="hit('list',event)"><li>First item</li><li>Second item</li></ul>
+<div role="dialog" aria-label="Notice" onclick="hit('dialog',event)"><p>Saved for later</p></div>
+<iframe title="Framed" src="inner.html" onclick="hit('frame',event)" width="300" height="80"></iframe>
+<output id="log"></output>
+<script>
+function hit(who, e){ document.getElementById('log').textContent = who + ':' + e.target.textContent.trim(); }
+document.getElementById('added').addEventListener('click', function(e){ hit('added', e); });
+</script>
+</body>
+</html>

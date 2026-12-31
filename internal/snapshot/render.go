@@ -212,6 +212,10 @@ func (r *renderer) emit(n *Node) []*out {
 		if n.Has(FlagFocused) {
 			o.kind |= KindFocused
 		}
+		if n.Clickable {
+			r.clickable(o)
+			return []*out{o}
+		}
 		if !leafRoles[displayRole(n)] {
 			o.kids = r.children(n)
 		}
@@ -227,10 +231,7 @@ func (r *renderer) emit(n *Node) []*out {
 	switch {
 	case role == "heading":
 		o := r.line(n)
-		o.kind |= KindHeading
-		if n.Level > 0 {
-			o.flags = append([]string{"h" + strconv.Itoa(n.Level)}, o.flags...)
-		}
+		o.heading()
 		o.kids = keepRefs(kids)
 		return []*out{o}
 	case liveRoles[role]:
@@ -303,6 +304,53 @@ func (r *renderer) emit(n *Node) []*out {
 		}
 	}
 	return kids
+}
+
+// heading marks the line of a heading, with its level.
+func (o *out) heading() {
+	o.kind |= KindHeading
+	if o.n.Level > 0 {
+		o.flags = append([]string{"h" + strconv.Itoa(o.n.Level)}, o.flags...)
+	}
+}
+
+// clickable completes the line of an element that has a ref only because it
+// listens for clicks. One with a role to keep holds what it held without the
+// ref; any other is one line. Text that the line already says is not repeated
+// under it, and full mode prints the text that the line had to shorten.
+func (r *renderer) clickable(o *out) {
+	n := o.n
+	said := says(o.name, n.Text())
+	if !Structural(n) {
+		if r.o.Mode == Full && !said {
+			o.kids = r.children(n)
+		}
+		return
+	}
+	switch {
+	case n.Role == "heading":
+		o.heading()
+	case liveRoles[n.Role]:
+		o.kind |= KindLive
+	case n.Role == "row" && r.o.Mode == Full:
+		text, cut := rowText(n)
+		o.text = "row " + RefLabel(o.ref) + ": " + text
+		if !cut {
+			return
+		}
+		said = false
+	}
+	for _, k := range r.children(n) {
+		if !said || k.role != "text" {
+			o.kids = append(o.kids, k)
+		}
+	}
+}
+
+// says reports whether a printed name holds all of text, however it is spaced.
+func says(name, text string) bool {
+	tight := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	return strings.Contains(tight(name), tight(text))
 }
 
 // How much of a select's options its own line prints: their number, and the
